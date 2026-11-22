@@ -1,0 +1,106 @@
+@import "tailwindcss";
+
+@source "../views";
+@source "../js";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Jetons de couleur — esprit UniFi : surfaces neutres, bleu d'accent, états francs */
+:root {
+    --nm-bg: #f4f5f7;
+    --nm-surface: #ffffff;
+    --nm-surface-2: #f8f9fb;
+    --nm-hover: #eef1f5;
+    --nm-line: #e3e6eb;
+    --nm-fg: #1d2129;
+    --nm-muted: #6b7280;
+    --nm-primary: #006fff;
+    --nm-primary-soft: #e6f0ff;
+    --nm-ok: #16a34a;
+    --nm-warn: #f59e0b;
+    --nm-bad: #ef4444;
+    --nm-port-off: #d7dbe1;
+    --nm-port-100: #f59e0b;
+    --nm-port-1g: #22c55e;
+    --nm-port-10g: #3b82f6;
+}
+
+.dark {
+    --nm-bg: #111214;
+    --nm-surface: #1a1b1e;
+    --nm-surface-2: #202125;
+    --nm-hover: #26282c;
+    --nm-line: #2c2e33;
+    --nm-fg: #e7e9ec;
+    --nm-muted: #9097a1;
+    --nm-primary: #3d8bff;
+    --nm-primary-soft: #16233a;
+    --nm-ok: #22c55e;
+    --nm-warn: #fbbf24;
+    --nm-bad: #f87171;
+    --nm-port-off: #34373d;
+    --nm-port-100: #d97706;
+    --nm-port-1g: #16a34a;
+    --nm-port-10g: #2563eb;
+}
+
+@theme inline {
+    --color-bg: var(--nm-bg);
+    --color-surface: var(--nm-surface);
+    --color-surface-2: var(--nm-surface-2);
+    --color-hover: var(--nm-hover);
+    --color-line: var(--nm-line);
+    --color-fg: var(--nm-fg);
+    --color-muted: var(--nm-muted);
+    --color-primary: var(--nm-primary);
+    --color-primary-soft: var(--nm-primary-soft);
+    --color-ok: var(--nm-ok);
+    --color-warn: var(--nm-warn);
+    --color-bad: var(--nm-bad);
+    --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+html,
+body {
+    background: var(--nm-bg);
+    color: var(--nm-fg);
+    font-size: 14px;
+}
+
+* {
+    border-color: var(--nm-line);
+}
+
+::selection {
+    background: var(--nm-primary-soft);
+}
+
+.nm-table {
+    @apply w-full text-left text-[13px];
+}
+.nm-table th {
+    @apply px-4 py-2.5 text-xs font-medium text-muted uppercase tracking-wide border-b border-line bg-surface-2 whitespace-nowrap;
+}
+.nm-table td {
+    @apply px-4 py-2.5 border-b border-line whitespace-nowrap;
+}
+.nm-table tbody tr {
+    @apply transition-colors;
+}
+.nm-table tbody tr.clickable {
+    @apply cursor-pointer hover:bg-hover;
+}
+
+.nm-input {
+    @apply w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-fg outline-none transition
+        placeholder:text-muted focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:opacity-60;
+}
+
+.nm-label {
+    @apply mb-1 block text-xs font-medium text-muted;
+}
+
+.nm-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+}

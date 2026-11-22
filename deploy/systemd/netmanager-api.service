@@ -1,0 +1,19 @@
+[Unit]
+Description=netManager - API interne du moteur (catalogue des plug-ins)
+After=network-online.target mariadb.service
+Wants=network-online.target
+
+[Service]
+User=netmanager
+Group=netmanager
+EnvironmentFile=/etc/netmanager/engine.env
+WorkingDirectory=@APP@/engine
+ExecStart=@APP@/engine/.venv/bin/uvicorn netmanager_engine.api:app --host 127.0.0.1 --port @API_PORT@
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

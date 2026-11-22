@@ -1,0 +1,250 @@
+from __future__ import annotations
+
+import pytest
+
+from netmanager_engine.sdk import GuardrailError, PluginError
+
+
+def base_tables(board: str, version: str) -> dict:
+    return {
+        "/system/resource": [{"board-name": board, "version": version, "uptime": "1w2d3h4m5s", "cpu-load": 7}],
+        "/system/identity": [{"name": board.lower()}],
+        "/system/routerboard": [{"serial-number": "ABC123", "model": board}],
+        "/interface": [
+            {"name": f"ether{i}", "type": "ether", "running": i <= 3, "disabled": False,
+             "mac-address": f"AA:00:00:00:00:0{i}", "rx-byte": 1000 * i, "tx-byte": 500 * i}
+            for i in range(1, 6)
+        ] + [{"name": "bridge", "type": "bridge", "running": True, "disabled": False}],
+        "/interface/ethernet": [{"name": f"ether{i}", "disabled": False} for i in range(1, 6)],
+        "/ip/neighbor": [
+            {"interface": "ether1,bridge", "identity": "core-sw", "address": "10.0.0.2",
+             "mac-address": "bb:00:00:00:00:01", "platform": "MikroTik", "board": "CRS118-8P-4S"},
+            {"interface": "ether3", "identity": "cap-salon", "mac-address": "cc:00:00:00:00:01",
+             "platform": "MikroTik", "board": "cAP ac"},
+        ],
+    }
+
+
+def rb4011() -> dict:
+    t = base_tables("RB4011iGS+", "7.16.1 (stable)")
+    t.update({
+        "/interface/bridge": [{"name": "bridge", "vlan-filtering": True}],
+        "/interface/bridge/port": [
+            {"interface": f"ether{i}", "bridge": "bridge", "pvid": 1, "frame-types": "admit-all"} for i in range(1, 6)
+        ],
+        "/interface/bridge/vlan": [
+            {"bridge": "bridge", "vlan-ids": "10,20,30", "tagged": "bridge,ether1,ether3"},
+        ],
+        "/interface/ethernet/poe": [{"name": "ether5", "poe-out": "auto-on"}],
+        "/interface/bridge/host": [
+            {"mac-address": "de:ad:be:ef:00:01", "on-interface": "ether4", "vid": 10},
+            {"mac-address": "AA:00:00:00:00:01", "on-interface": "bridge", "local": True},
+        ],
+        "/ip/route": [{"dst-address": "0.0.0.0/0", "active": True, "immediate-gw": "192.0.2.1%ether2"}],
+        "/caps-man/manager": [{"enabled": True}],
+        "/caps-man/remote-cap": [{"identity": "cap-salon", "address": "CC:00:00:00:00:01/7/0",
+                                  "board": "cAP ac", "serial": "S1", "version": "6.49.10", "state": "Run"}],
+        "/caps-man/radio": [{"interface": "cap1", "remote-cap-identity": "cap-salon", "radio-mac": "CC:00:00:00:00:02"}],
+        "/caps-man/interface": [{"name": "cap1", "master-interface": "none", "configuration": "cfg-main"},
+                                {"name": "cap3", "master-interface": "cap1", "configuration": "nm-guest"}],
+        "/caps-man/registration-table": [{"interface": "cap3", "ssid": "Invités", "mac-address": "11:22:33:44:55:66",
+                                          "rx-signal": -61, "tx-rate": "144Mbps", "uptime": "10m"}],
+        "/caps-man/configuration": [{"name": "cfg-main", "ssid": "Maison", "security.passphrase": "secret123",
+                                     "datapath.vlan-id": 10}],
+        "/caps-man/provisioning": [{"action": "create-dynamic-enabled", "master-configuration": "cfg-main",
+                                    "slave-configurations": ""}],
+        "/caps-man/access-list": [],
+        "/system/scheduler": [],
+        "/system/clock": [{"gmt-offset": "+01:00"}],
+    })
+    return t
+
+
+def crs118() -> dict:
+    t = base_tables("CRS118-8P-4S", "6.49.10 (long-term)")
+    t.update({
+        "/interface/ethernet/switch/port": [{"name": f"ether{i}", "vlan-header": "leave-as-is"} for i in range(1, 6)]
+        + [{"name": "switch1-cpu"}],
+        "/interface/ethernet/switch/vlan": [{"vlan-id": 10, "ports": "ether1,ether2,switch1-cpu"},
+                                            {"vlan-id": 20, "ports": "ether1,ether3"}],
+        "/interface/ethernet/switch/egress-vlan-tag": [{"vlan-id": 10, "tagged-ports": "ether1"},
+                                                       {"vlan-id": 20, "tagged-ports": "ether1"}],
+        "/interface/ethernet/switch/ingress-vlan-translation": [
+            {"ports": "ether2", "customer-vid": 0, "new-customer-vid": 10},
+            {"ports": "ether3", "customer-vid": 0, "new-customer-vid": 20},
+        ],
+        "/interface/ethernet/switch/mac-based-vlan": [],
+        "/interface/ethernet/switch/unicast-fdb": [{"mac-address": "de:ad:be:ef:00:02", "port": "ether2", "vlan-id": 10}],
+        "/interface/ethernet/poe": [{"name": f"ether{i}", "poe-out": "auto-on"} for i in range(1, 6)],
+    })
+    return t
+
+
+# ----------------------------------------------------------------- chargement
+def test_registry_loads_mikrotik(registry):
+    assert "mikrotik" in registry.plugins, registry.errors
+    assert "vlans" in registry.get("mikrotik").capabilities
+
+
+# ----------------------------------------------------------------- lecture
+def test_facts_and_driver_selection(make_plugin):
+    p, _ = make_plugin(rb4011())
+    f = p.facts()
+    assert f.driver == "bridge" and f.role == "router" and f.os_major == 7
+    assert f.uptime_seconds == 7 * 86400 + 2 * 86400 + 3 * 3600 + 4 * 60 + 5
+    p2, _ = make_plugin(crs118())
+    assert p2.facts().driver == "crs1xx" and p2.facts().role == "switch"
+
+
+def test_collect_rb4011(make_plugin):
+    p, _ = make_plugin(rb4011(), monitors={
+        "/interface/ethernet:monitor": [{"name": "ether1", "rate": "1Gbps"}, {"name": "ether2", "rate": "100Mbps"}],
+        "/interface/ethernet/poe:monitor": [{"name": "ether5", "poe-out-status": "powered-on", "poe-out-power": "3.4W"}],
+    })
+    s = p.collect()
+    by = {i.name: i for i in s.interfaces}
+    assert by["ether1"].speed_mbps == 1000 and by["ether2"].speed_mbps == 100
+    assert by["ether1"].mode == "trunk" and by["ether1"].tagged_vlans == [10, 20, 30]
+    assert by["ether1"].is_uplink  # trunk + voisin switch
+    assert by["ether4"].mode == "access" and not by["ether4"].is_uplink
+    assert by["ether5"].poe_supported and by["ether5"].poe_power_w == 3.4
+    assert s.wan_interface == "ether2"
+    assert [m.mac for m in s.macs] == ["DE:AD:BE:EF:00:01"]
+    assert s.capsman and s.wifi_aps[0].identity == "cap-salon" and s.wifi_aps[0].mac == "CC:00:00:00:00:01"
+    assert s.wifi_clients[0].ap_identity == "cap-salon"  # via l'interface maître
+    assert s.wifi_ssids[0].vlan == 10 and s.wifi_ssids[0].security == "wpa2-psk"
+
+
+def test_collect_crs118(make_plugin):
+    p, _ = make_plugin(crs118())
+    s = p.collect()
+    by = {i.name: i for i in s.interfaces}
+    assert by["ether1"].mode == "trunk" and by["ether1"].tagged_vlans == [10, 20]
+    assert by["ether2"].mode == "access" and by["ether2"].pvid == 10
+    assert by["ether3"].pvid == 20
+    assert s.macs[0].interface == "ether2"
+    assert {v.vid for v in s.vlans} == {10, 20}
+
+
+# ----------------------------------------------------------------- écriture bridge
+def test_bridge_set_access_splits_nothing_and_untags(make_plugin):
+    p, fake = make_plugin(rb4011())
+    res = p.apply([{"op": "port.set_access", "interface": "ether4", "vlan": 20}])
+    assert res.applied, res.error
+    port = fake.row("/interface/bridge/port", interface="ether4")
+    assert port["pvid"] == 20 and port["frame-types"] == "admit-only-untagged-and-priority-tagged"
+
+
+def test_bridge_trunk_splits_multi_vlan_entry(make_plugin):
+    p, fake = make_plugin(rb4011())
+    changes = p.plan([{"op": "port.set_trunk", "interface": "ether4", "vlans": [20], "native": 1}])
+    texts = [c.command_text() for c in changes]
+    assert any("vlan-ids=10,30" in t for t in texts), texts
+    assert any("add" in t and "vlan-ids=20" in t and "ether4" in t for t in texts), texts
+    res = p.apply([{"op": "port.set_trunk", "interface": "ether4", "vlans": [20], "native": 1}])
+    assert res.applied
+    rows = fake.tables["/interface/bridge/vlan"]
+    v20 = next(r for r in rows if str(r["vlan-ids"]) == "20")
+    assert "ether4" in v20["tagged"] and "ether1" in v20["tagged"]
+
+
+def test_guardrail_on_uplink(make_plugin):
+    p, _ = make_plugin(rb4011())
+    with pytest.raises(GuardrailError):
+        p.plan([{"op": "port.set_admin", "interface": "ether1", "enabled": False}])
+    assert p.plan([{"op": "port.set_admin", "interface": "ether1", "enabled": False, "force": True}])
+    assert p.plan([{"op": "port.set_admin", "interface": "ether4", "enabled": False}])
+
+
+def test_rollback_on_failure(make_plugin):
+    p, fake = make_plugin(rb4011())
+    fake.fail_on = ("/interface/bridge/vlan", "set")
+    res = p.apply([{"op": "port.set_access", "interface": "ether3", "vlan": 20, "force": True}])
+    assert not res.applied and res.rolled_back
+    assert fake.row("/interface/bridge/port", interface="ether3")["pvid"] == 1  # restauré
+
+
+def test_propagate_vlan_on_trunks(make_plugin):
+    p, fake = make_plugin(rb4011())
+    res = p.apply([{"op": "vlan.propagate", "vlans": [{"vid": 40, "name": "IoT"}]}])
+    assert res.applied
+    v40 = next(r for r in fake.tables["/interface/bridge/vlan"] if str(r["vlan-ids"]) == "40")
+    assert set(v40["tagged"].split(",")) == {"ether1", "ether3"} and v40["comment"] == "IoT"
+
+
+def test_poe(make_plugin):
+    p, fake = make_plugin(rb4011())
+    assert p.apply([{"op": "poe.set", "interface": "ether5", "mode": "off"}]).applied
+    assert fake.row("/interface/ethernet/poe", name="ether5")["poe-out"] == "off"
+    with pytest.raises(PluginError):
+        p.plan([{"op": "poe.set", "interface": "ether1", "mode": "off"}])
+    p.apply([{"op": "poe.cycle", "interface": "ether5"}])
+    assert fake.calls[-1][1] == "power-cycle"
+
+
+# ----------------------------------------------------------------- écriture CRS1xx
+def test_crs_set_access(make_plugin):
+    p, fake = make_plugin(crs118())
+    res = p.apply([{"op": "port.set_access", "interface": "ether2", "vlan": 20}])
+    assert res.applied, res.error
+    it = fake.tables["/interface/ethernet/switch/ingress-vlan-translation"]
+    assert not any("ether2" in r["ports"] and r["new-customer-vid"] == 10 for r in it)
+    assert any("ether2" in r["ports"] and r["new-customer-vid"] == 20 for r in it)
+    v20 = fake.row("/interface/ethernet/switch/vlan", **{"vlan-id": 20})
+    assert "ether2" in v20["ports"]
+    assert fake.row("/interface/ethernet/switch/port", name="ether2")["vlan-header"] == "always-strip"
+
+
+def test_crs_trunk_and_propagate(make_plugin):
+    p, fake = make_plugin(crs118())
+    assert p.apply([{"op": "port.set_trunk", "interface": "ether4", "vlans": [10, 20], "force": True}]).applied
+    assert p.apply([{"op": "vlan.propagate", "vlans": [30]}]).applied
+    eg30 = fake.row("/interface/ethernet/switch/egress-vlan-tag", **{"vlan-id": 30})
+    assert set(eg30["tagged-ports"].split(",")) == {"ether1", "ether4"}
+
+
+def test_crs_macvlan(make_plugin):
+    p, fake = make_plugin(crs118())
+    assert p.apply([{"op": "macvlan.set", "mac": "de:ad:be:ef:00:09", "vlan": 20, "interfaces": ["ether2"]}]).applied
+    assert fake.row("/interface/ethernet/switch/mac-based-vlan", **{"src-mac-address": "DE:AD:BE:EF:00:09"})
+    assert fake.row("/interface/ethernet/switch/port", name="ether2")["allow-fdb-based-vlan-translate"] is True
+
+
+# ----------------------------------------------------------------- wifi
+def test_temp_ssid_lifecycle(make_plugin):
+    p, fake = make_plugin(rb4011())
+    ops = [
+        {"op": "wifi.ssid.upsert", "name": "nm-guest", "ssid": "Invités", "passphrase": "bienvenue", "vlan": 30},
+        {"op": "wifi.ssid.expiry", "name": "nm-guest", "ssid": "Invités", "at": "2026-12-01T17:00:00Z"},
+    ]
+    res = p.apply(ops)
+    assert res.applied, res.error
+    cfg = fake.row("/caps-man/configuration", name="nm-guest")
+    assert cfg["datapath.vlan-id"] == 30 and cfg["security.passphrase"] == "bienvenue"
+    assert fake.tables["/caps-man/provisioning"][0]["slave-configurations"] == "nm-guest"
+    assert fake.calls[-1][1] == "provision"
+    sched = fake.row("/system/scheduler", name="nm-expire-nm-guest")
+    assert sched["start-date"] == "2026-12-01" and sched["start-time"] == "18:00:00"  # GMT+1
+    assert "access-list add" in sched["on-event"]
+    # masquage du secret dans la prévisualisation
+    assert "bienvenue" not in " ".join(c.command_text() for c in res.changes)
+
+    p2 = type(p)(p.conn, client=fake)
+    p2.execute = lambda ch, _orig=p2.execute: None if ch.action == "wait" else _orig(ch)
+    res = p2.apply([{"op": "wifi.ssid.delete", "name": "nm-guest"}])
+    assert res.applied, res.error
+    assert fake.row("/caps-man/configuration", name="nm-guest") is None
+    assert fake.row("/system/scheduler", name="nm-expire-nm-guest") is None
+    assert fake.tables["/caps-man/provisioning"][0]["slave-configurations"] == ""
+
+
+def test_cap_enable(make_plugin):
+    t = base_tables("cAP ac", "6.49.10")
+    t.update({"/interface/wireless": [{"name": "wlan1"}, {"name": "wlan2"}],
+              "/interface/bridge": [{"name": "bridgeLocal"}],
+              "/interface/wireless/cap": [{"enabled": False}]})
+    p, fake = make_plugin(t)
+    assert p.facts().role == "ap"
+    assert p.apply([{"op": "cap.enable", "controller": "10.0.0.1"}]).applied
+    cap = fake.tables["/interface/wireless/cap"][0]
+    assert cap["enabled"] is True and cap["interfaces"] == "wlan1,wlan2" and cap["bridge"] == "bridgeLocal"

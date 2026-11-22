@@ -1,0 +1,194 @@
+"""Contrat des plug-ins d'équipement.
+
+Un plug-in transforme des *opérations* unifiées (dict ``{"op": "port.set_access", ...}``)
+en *changements* concrets (:class:`Change`) propres à l'équipement. Le même code sert à la
+prévisualisation (``dry_run``) et à l'application, avec retour arrière automatique en cas
+d'échec.
+"""
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from typing import Any
+
+from .models import DeviceFacts, DeviceState
+
+SDK_API_VERSION = 1
+
+SECRET_KEYS = ("passphrase", "password", "secret")
+
+
+class Capability:
+    PORTS = "ports"
+    VLANS = "vlans"
+    TRUNK = "trunk"
+    POE = "poe"
+    MAC_VLAN = "mac_vlan"
+    WIFI = "wifi"
+    IP = "ip"
+    DHCP = "dhcp"
+    DNS = "dns"
+    FIREWALL = "firewall"
+    QOS = "qos"
+    BACKUP = "backup"
+    DISCOVERY = "discovery"
+
+
+class PluginError(Exception):
+    """Erreur fonctionnelle remontée à l'utilisateur."""
+
+
+class DeviceUnreachable(PluginError):
+    """Connexion impossible à l'équipement."""
+
+
+class GuardrailError(PluginError):
+    """Opération bloquée par un garde-fou (port montant, management...)."""
+
+
+class UnsupportedOperation(PluginError):
+    pass
+
+
+@dataclass
+class ConnectionInfo:
+    host: str
+    username: str = ""
+    password: str = ""
+    port: int | None = None
+    use_tls: bool = True
+    timeout: float = 10.0
+    options: dict[str, Any] = field(default_factory=dict)
+
+
+def _fmt(key: str, value: Any) -> str:
+    if any(s in key for s in SECRET_KEYS):
+        return "••••••"
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    text = str(value)
+    return f'"{text}"' if (" " in text or text == "") else text
+
+
+@dataclass
+class Change:
+    description: str
+    path: str
+    action: str  # add | set | remove | call | wait
+    params: dict[str, Any] = field(default_factory=dict)
+    target_id: str | None = None
+    before: dict[str, Any] | None = None
+    command: str | None = None
+    result_id: str | None = None
+
+    def command_text(self) -> str:
+        args = " ".join(f"{k}={_fmt(k, v)}" for k, v in self.params.items())
+        if self.action == "wait":
+            return f"(attente {self.params.get('seconds', 1)} s)"
+        if self.action == "call":
+            return f"{self.path}/{self.command} {args}".strip()
+        target = f" numbers={self.target_id}" if self.target_id else ""
+        return f"{self.path}/{self.action}{target} {args}".strip()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "description": self.description,
+            "command": self.command_text(),
+            "action": self.action,
+            "path": self.path,
+        }
+
+
+@dataclass
+class ApplyResult:
+    changes: list[Change]
+    applied: bool
+    rolled_back: bool = False
+    error: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "changes": [c.to_dict() for c in self.changes],
+            "applied": self.applied,
+            "rolled_back": self.rolled_back,
+            "error": self.error,
+        }
+
+
+class DevicePlugin(ABC):
+    """Classe de base de tous les plug-ins."""
+
+    name: str = "base"
+    capabilities: frozenset[str] = frozenset()
+
+    def __init__(self, conn: ConnectionInfo, options: dict[str, Any] | None = None):
+        self.conn = conn
+        self.options = options or {}
+
+    # -- cycle de vie -------------------------------------------------
+    def __enter__(self) -> "DevicePlugin":
+        self.connect()
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+    @abstractmethod
+    def connect(self) -> None: ...
+
+    @abstractmethod
+    def close(self) -> None: ...
+
+    # -- lecture ------------------------------------------------------
+    @abstractmethod
+    def facts(self) -> DeviceFacts: ...
+
+    @abstractmethod
+    def collect(self) -> DeviceState: ...
+
+    # -- écriture -----------------------------------------------------
+    def plan_op(self, op: dict[str, Any]) -> list[Change]:
+        raise UnsupportedOperation(f"Opération non supportée : {op.get('op')}")
+
+    def plan(self, ops: list[dict[str, Any]]) -> list[Change]:
+        changes: list[Change] = []
+        for op in ops:
+            changes.extend(self.plan_op(op))
+        return changes
+
+    def execute(self, change: Change) -> None:
+        raise NotImplementedError
+
+    def revert(self, change: Change) -> None:
+        raise NotImplementedError
+
+    def apply(self, ops: list[dict[str, Any]], dry_run: bool = False) -> ApplyResult:
+        """Prévisualise (dry_run) ou applique les opérations.
+
+        En application, chaque opération est replanifiée sur l'état courant puis
+        exécutée ; à la première erreur, les changements déjà faits sont annulés.
+        """
+        if dry_run:
+            return ApplyResult(changes=self.plan(ops), applied=False)
+
+        done: list[Change] = []
+        planned: list[Change] = []
+        try:
+            for op in ops:
+                for change in self.plan_op(op):
+                    planned.append(change)
+                    self.execute(change)
+                    done.append(change)
+        except Exception as exc:  # noqa: BLE001 - on veut tout attraper pour annuler
+            rolled_back = self._rollback(done) if done else False
+            return ApplyResult(changes=planned, applied=False, rolled_back=rolled_back, error=str(exc))
+        return ApplyResult(changes=planned, applied=True)
+
+    def _rollback(self, done: list[Change]) -> bool:
+        ok = True
+        for change in reversed(done):
+            try:
+                self.revert(change)
+            except Exception:  # noqa: BLE001
+                ok = False
+        return ok

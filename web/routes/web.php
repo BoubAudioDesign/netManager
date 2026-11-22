@@ -1,0 +1,78 @@
+<?php
+
+use App\Http\Controllers\AuthController;
+use App\Http\Controllers\ClientController;
+use App\Http\Controllers\CredentialController;
+use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\DeviceController;
+use App\Http\Controllers\InterfaceController;
+use App\Http\Controllers\JobController;
+use App\Http\Controllers\JournalController;
+use App\Http\Controllers\RouterController;
+use App\Http\Controllers\SettingsController;
+use App\Http\Controllers\TopologyController;
+use App\Http\Controllers\UserController;
+use App\Http\Controllers\VlanController;
+use App\Http\Controllers\WifiController;
+use Illuminate\Support\Facades\Route;
+
+Route::middleware('guest')->group(function () {
+    Route::get('/login', [AuthController::class, 'show'])->name('login');
+    Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:10,1');
+});
+
+Route::middleware('auth')->group(function () {
+    Route::post('/logout', [AuthController::class, 'logout']);
+    Route::put('/me/theme', [AuthController::class, 'theme']);
+
+    // ---- Lecture (tous les rôles)
+    Route::get('/', [DashboardController::class, 'index']);
+    Route::get('/topology', [TopologyController::class, 'index']);
+    Route::get('/devices', [DeviceController::class, 'index']);
+    Route::get('/devices/{device}', [DeviceController::class, 'show']);
+    Route::get('/devices/{device}/panel', [DeviceController::class, 'panel']);
+    Route::get('/clients', [ClientController::class, 'index']);
+    Route::get('/wifi', [WifiController::class, 'index']);
+    Route::get('/vlans', [VlanController::class, 'index']);
+    Route::get('/router', [RouterController::class, 'index']);
+    Route::get('/journal', [JournalController::class, 'index']);
+    Route::get('/jobs/{job}', [JobController::class, 'show']);
+
+    // ---- Exploitation
+    Route::middleware('role:operator')->group(function () {
+        Route::post('/devices/{device}/sync', [DeviceController::class, 'sync']);
+        Route::post('/devices/{device}/test', [DeviceController::class, 'test']);
+        Route::post('/devices/{device}/adopt', [DeviceController::class, 'adopt']);
+        Route::post('/devices/{device}/ignore', [DeviceController::class, 'ignore']);
+        Route::put('/devices/{device}/position', [DeviceController::class, 'position']);
+        Route::put('/devices/{device}/interfaces/{interface}', [InterfaceController::class, 'update'])->scopeBindings();
+        Route::post('/devices/{device}/interfaces/{interface}/poe-cycle', [InterfaceController::class, 'poeCycle'])->scopeBindings();
+        Route::post('/discovery/run', [DeviceController::class, 'discover']);
+        Route::post('/jobs/{job}/confirm', [JobController::class, 'confirm']);
+
+        Route::post('/wifi/networks', [WifiController::class, 'store']);
+        Route::put('/wifi/networks/{network}', [WifiController::class, 'update']);
+        Route::delete('/wifi/networks/{network}', [WifiController::class, 'destroy']);
+
+        Route::post('/vlans', [VlanController::class, 'store']);
+        Route::put('/vlans/{vlan}', [VlanController::class, 'update']);
+        Route::delete('/vlans/{vlan}', [VlanController::class, 'destroy']);
+        Route::post('/vlans/propagate', [VlanController::class, 'propagate']);
+    });
+
+    // ---- Administration
+    Route::middleware('role:admin')->group(function () {
+        Route::post('/devices', [DeviceController::class, 'store']);
+        Route::put('/devices/{device}', [DeviceController::class, 'update']);
+        Route::delete('/devices/{device}', [DeviceController::class, 'destroy']);
+
+        Route::get('/settings', [SettingsController::class, 'index']);
+        Route::put('/settings', [SettingsController::class, 'update']);
+        Route::post('/credentials', [CredentialController::class, 'store']);
+        Route::put('/credentials/{credential}', [CredentialController::class, 'update']);
+        Route::delete('/credentials/{credential}', [CredentialController::class, 'destroy']);
+        Route::post('/users', [UserController::class, 'store']);
+        Route::put('/users/{user}', [UserController::class, 'update']);
+        Route::delete('/users/{user}', [UserController::class, 'destroy']);
+    });
+});

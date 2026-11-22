@@ -1,0 +1,16 @@
+/web/vendor/
+/web/node_modules/
+/web/public/build/
+/web/public/hot
+/web/.env
+/web/storage/*.key
+/web/storage/logs/*
+/web/storage/framework/*/*
+/web/bootstrap/cache/*.php
+/engine/.venv/
+/engine/build/
+*.egg-info/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env

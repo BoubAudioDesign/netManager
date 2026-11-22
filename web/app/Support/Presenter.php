@@ -1,0 +1,66 @@
+<?php
+
+namespace App\Support;
+
+use App\Models\Device;
+use App\Models\NetInterface;
+
+/** Mise en forme des modèles pour les pages Inertia. */
+class Presenter
+{
+    public static function device(Device $d): array
+    {
+        return [
+            'id' => $d->id,
+            'name' => $d->name,
+            'host' => $d->host,
+            'mac' => $d->mac,
+            'plugin' => $d->plugin,
+            'driver' => $d->driver,
+            'role' => $d->role,
+            'vendor' => $d->vendor,
+            'model' => $d->model,
+            'serial' => $d->serial,
+            'os_version' => $d->os_version,
+            'status' => $d->status,
+            'adoption_state' => $d->adoption_state,
+            'credential_id' => $d->credential_id,
+            'managed_by_device_id' => $d->managed_by_device_id,
+            'is_seed' => $d->is_seed,
+            'uptime_seconds' => $d->uptime_seconds,
+            'cpu_load' => $d->cpu_load,
+            'facts' => $d->facts ?? [],
+            'last_seen_at' => $d->last_seen_at?->toIso8601String(),
+            'last_sync_at' => $d->last_sync_at?->toIso8601String(),
+            'last_error' => $d->last_error,
+            'is_controller' => $d->isCapsmanController(),
+        ];
+    }
+
+    public static function iface(NetInterface $i): array
+    {
+        return [
+            'id' => $i->id,
+            'name' => $i->name,
+            'type' => $i->type,
+            'mac' => $i->mac,
+            'position' => $i->position,
+            'physical' => $i->physical,
+            'admin_up' => $i->admin_up,
+            'oper_up' => $i->oper_up,
+            'speed_mbps' => $i->speed_mbps,
+            'comment' => $i->comment,
+            'mode' => $i->mode,
+            'pvid' => $i->pvid,
+            'tagged_vlans' => $i->tagged_vlans ?? [],
+            'is_uplink' => $i->is_uplink,
+            'poe_supported' => $i->poe_supported,
+            'poe_mode' => $i->poe_mode,
+            'poe_status' => $i->poe_status,
+            'poe_power_w' => $i->poe_power_w,
+            'rx_bps' => $i->rx_bps,
+            'tx_bps' => $i->tx_bps,
+            'neighbor_name' => $i->neighbor_name,
+        ];
+    }
+}

@@ -1,0 +1,79 @@
+<script setup>
+import { computed } from 'vue';
+import { ArrowUp, Zap } from 'lucide-vue-next';
+import { portNumber, speed } from '../lib/format';
+
+/** Vue « face avant » : ports colorés selon l'état et la vitesse, comme sur l'équipement. */
+const props = defineProps({
+    interfaces: { type: Array, required: true },
+    selected: { type: String, default: null },
+    compact: Boolean,
+});
+const emit = defineEmits(['select']);
+
+const physical = computed(() => props.interfaces.filter((i) => i.physical));
+const copper = computed(() => physical.value.filter((i) => !['sfp', 'sfp-plus'].includes(i.type)));
+const fiber = computed(() => physical.value.filter((i) => ['sfp', 'sfp-plus'].includes(i.type)));
+
+function rows(list) {
+    if (list.length <= 12) return [list];
+    return [list.filter((_, i) => i % 2 === 0), list.filter((_, i) => i % 2 === 1)];
+}
+
+function color(p) {
+    if (!p.admin_up) return 'bg-transparent border-dashed border-muted/50 text-muted';
+    if (!p.oper_up) return 'bg-[var(--nm-port-off)] border-transparent text-muted';
+    const s = p.speed_mbps || 0;
+    if (s >= 10000) return 'bg-[var(--nm-port-10g)] border-transparent text-white';
+    if (s >= 1000) return 'bg-[var(--nm-port-1g)] border-transparent text-white';
+    return 'bg-[var(--nm-port-100)] border-transparent text-white';
+}
+
+function tooltip(p) {
+    const parts = [p.name, p.oper_up ? speed(p.speed_mbps) : p.admin_up ? 'Déconnecté' : 'Désactivé'];
+    if (p.mode === 'trunk') parts.push(`Trunk ${p.tagged_vlans.join(', ')}`);
+    else if (p.pvid) parts.push(`VLAN ${p.pvid}`);
+    if (p.poe_power_w) parts.push(`PoE ${p.poe_power_w} W`);
+    if (p.neighbor_name) parts.push(`→ ${p.neighbor_name}`);
+    if (p.comment) parts.push(p.comment);
+    return parts.join(' · ');
+}
+</script>
+
+<template>
+    <div class="overflow-x-auto">
+        <div class="inline-flex items-center gap-4 rounded-xl border border-line bg-surface-2 p-3">
+            <div v-for="(group, gi) in [copper, fiber].filter((g) => g.length)" :key="gi" class="flex flex-col gap-1.5">
+                <div v-for="(row, ri) in rows(group)" :key="ri" class="flex gap-1.5">
+                    <button
+                        v-for="p in row"
+                        :key="p.name"
+                        type="button"
+                        :title="tooltip(p)"
+                        :class="[
+                            'relative grid place-items-center rounded-md border-2 text-[10px] font-semibold tabular-nums transition',
+                            compact ? 'h-7 w-8' : 'h-9 w-10',
+                            ['sfp', 'sfp-plus'].includes(p.type) ? 'rounded-sm' : '',
+                            color(p),
+                            selected === p.name ? 'ring-2 ring-primary ring-offset-2 ring-offset-surface-2' : 'hover:brightness-110',
+                        ]"
+                        @click="emit('select', p)"
+                    >
+                        {{ portNumber(p.name) }}
+                        <Zap v-if="p.poe_power_w > 0" class="absolute -right-1 -top-1 size-3.5 rounded-full bg-surface p-0.5 text-warn" />
+                        <ArrowUp v-if="p.is_uplink" class="absolute -left-1 -top-1 size-3.5 rounded-full bg-surface p-0.5 text-primary" />
+                    </button>
+                </div>
+            </div>
+        </div>
+        <div v-if="!compact" class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-muted">
+            <span class="flex items-center gap-1"><i class="size-2.5 rounded-sm bg-[var(--nm-port-10g)]" /> 10 G</span>
+            <span class="flex items-center gap-1"><i class="size-2.5 rounded-sm bg-[var(--nm-port-1g)]" /> 1 G</span>
+            <span class="flex items-center gap-1"><i class="size-2.5 rounded-sm bg-[var(--nm-port-100)]" /> 10/100</span>
+            <span class="flex items-center gap-1"><i class="size-2.5 rounded-sm bg-[var(--nm-port-off)]" /> Déconnecté</span>
+            <span class="flex items-center gap-1"><i class="size-2.5 rounded-sm border border-dashed border-muted" /> Désactivé</span>
+            <span class="flex items-center gap-1"><Zap class="size-3 text-warn" /> PoE</span>
+            <span class="flex items-center gap-1"><ArrowUp class="size-3 text-primary" /> Montant</span>
+        </div>
+    </div>
+</template>

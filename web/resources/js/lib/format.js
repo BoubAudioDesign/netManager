@@ -1,0 +1,75 @@
+export function bps(v) {
+    if (v === null || v === undefined) return '—';
+    const units = ['bit/s', 'kbit/s', 'Mbit/s', 'Gbit/s'];
+    let i = 0;
+    let n = Number(v);
+    while (n >= 1000 && i < units.length - 1) {
+        n /= 1000;
+        i++;
+    }
+    return `${n.toFixed(n < 10 && i > 0 ? 1 : 0)} ${units[i]}`;
+}
+
+export function speed(mbps) {
+    if (!mbps) return '—';
+    if (mbps >= 1000) return `${mbps / 1000} Gbit/s`;
+    return `${mbps} Mbit/s`;
+}
+
+export function speedShort(mbps) {
+    if (!mbps) return '';
+    return mbps >= 1000 ? `${mbps / 1000}G` : `${mbps}M`;
+}
+
+export function uptime(seconds) {
+    if (!seconds && seconds !== 0) return '—';
+    const d = Math.floor(seconds / 86400);
+    const h = Math.floor((seconds % 86400) / 3600);
+    const m = Math.floor((seconds % 3600) / 60);
+    if (d) return `${d} j ${h} h`;
+    if (h) return `${h} h ${m} min`;
+    return `${m} min`;
+}
+
+export function dateTime(iso) {
+    if (!iso) return '—';
+    return new Date(iso).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
+}
+
+const rtf = new Intl.RelativeTimeFormat('fr', { numeric: 'auto' });
+
+export function ago(iso) {
+    if (!iso) return 'jamais';
+    const diff = (new Date(iso).getTime() - Date.now()) / 1000;
+    const abs = Math.abs(diff);
+    if (abs < 60) return rtf.format(Math.round(diff), 'second');
+    if (abs < 3600) return rtf.format(Math.round(diff / 60), 'minute');
+    if (abs < 86400) return rtf.format(Math.round(diff / 3600), 'hour');
+    return rtf.format(Math.round(diff / 86400), 'day');
+}
+
+/** Convertit une valeur <input type="datetime-local"> (heure locale) en ISO UTC. */
+export function localToIso(value) {
+    return value ? new Date(value).toISOString() : null;
+}
+
+/** Convertit un ISO en valeur <input type="datetime-local">. */
+export function isoToLocal(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function portNumber(name) {
+    const m = String(name).match(/(\d+)$/);
+    return m ? m[1] : name;
+}
+
+export const ROLE_LABELS = { router: 'Routeur', switch: 'Switch', ap: 'Borne wifi', other: 'Autre' };
+export const ADOPTION_LABELS = {
+    managed: 'Géré',
+    pending: "En attente d'adoption",
+    adopting: 'Adoption…',
+    ignored: 'Ignoré',
+};

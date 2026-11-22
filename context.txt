@@ -1,0 +1,29 @@
+Développer une application web (PHP / Mmariadb / python ) pour administrer un réseau :
+
+- découvrir les équipements (en cherchant dans tous les sous réseaux ou mieux d'après la configuration du routeur principal) et faire une map
+- se connecter aux équipements (ssh / telnet / API...) selon disponibilité.
+- prévoir un fonctionnement par plug-ins/modules pour chaque type d'équipement. Il faudra pouvoir en créer et en installer de nouveau par la suite.
+
+Les fonctionnalité essentielles :
+
+Permettre la configuration de manière unifiée pour tous les modules :
+    - Définition et propagation des VLANs sur les ports trunk
+    - Définition des ports, attribution aux VLANs
+    - Permettre la sélection automatique du VLAN en fonction de la Mac-addresse
+    - Ouverture et fermeture d'un port (sauf pour les trunks)
+    - Réglage des fonctions POE si existante
+    - Gestion du réseau Wifi (prendre en compte capsman sur mikrotik)
+    - Permettre la création de SSID temporaires, assignables à des VLAN, et gestion de la destruction (date de début et fin, ou date de début et durée de fonctionnement)
+    - Pour les routeurs:
+        - permettre la configuration des fonctions basiques : IPs, VLANs, DHCP, DNS...
+        - permettre la configuration du firewall 
+        - permettre la gestion de la QOS et des queues (limitation de traffic).
+
+Avoir un tableau de bord unifié indiquant l'état des ports, leur utilisation et un accès à leur configuration 
+
+Base actuelle des équipements à prendre en compte (module/plug-ins) :
+- routeur mikrotik RB4011iGS+
+- switch 3com 
+- switch HP 2510G-24
+- switch HP 5130 (jg937a) (48 ports POE + 4 ports 10G)
+- switch Mikrotik CRS118-8P-4S-IN

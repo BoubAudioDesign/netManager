@@ -1,0 +1,246 @@
+"""Pilote « bridge VLAN filtering » (RouterOS 6.41+ et 7 : RB4011, CRS3xx, cAP...)."""
+from __future__ import annotations
+
+from typing import Any
+
+from netmanager_engine.sdk import Change, MacEntry, PluginError, Vlan
+
+from ..util import format_vids, join_list, parse_vids, ros_bool, safe, split_list, to_int
+from .base import BaseDriver, PortView
+
+BP = "/interface/bridge/port"
+BV = "/interface/bridge/vlan"
+BR = "/interface/bridge"
+ACCESS_FRAMES = "admit-only-untagged-and-priority-tagged"
+PORT_DEFAULTS = {"pvid": 1, "frame-types": "admit-all"}
+
+
+class BridgeVlanTable:
+    """Modèle en mémoire de /interface/bridge/vlan, raisonné VLAN par VLAN.
+
+    Les modifications se font par VID ; :meth:`diff` regénère les commandes minimales,
+    en scindant au besoin les entrées multi-VLAN (``vlan-ids=10,20,30``).
+    """
+
+    def __init__(self, rows: list[dict[str, Any]]):
+        self.entries: list[dict[str, Any]] = []
+        self.vids: dict[int, dict[str, Any]] = {}
+        for r in rows:
+            if ros_bool(r.get("dynamic")):
+                continue
+            vids = parse_vids(r.get("vlan-ids"))
+            entry = {
+                "id": r.get(".id"),
+                "bridge": r.get("bridge"),
+                "vids": vids,
+                "tagged": set(split_list(r.get("tagged"))),
+                "untagged": set(split_list(r.get("untagged"))),
+            }
+            self.entries.append(entry)
+            for v in vids:
+                self.vids[v] = {
+                    "bridge": entry["bridge"],
+                    "tagged": set(entry["tagged"]),
+                    "untagged": set(entry["untagged"]),
+                    "comment": r.get("comment") if len(vids) == 1 else None,
+                }
+
+    def ensure(self, vid: int, bridge: str | None, comment: str | None = None) -> dict[str, Any]:
+        if vid not in self.vids:
+            self.vids[vid] = {"bridge": bridge, "tagged": set(), "untagged": set(), "comment": comment}
+        return self.vids[vid]
+
+    def set_tagged(self, vid: int, iface: str, member: bool, bridge: str | None = None) -> None:
+        st = self.ensure(vid, bridge)
+        (st["tagged"].add if member else st["tagged"].discard)(iface)
+
+    def tagged_ports(self) -> set[str]:
+        out: set[str] = set()
+        for st in self.vids.values():
+            out |= st["tagged"]
+        return out
+
+    def diff(self) -> list[Change]:
+        changes: list[Change] = []
+        covered: set[int] = set()
+        for e in self.entries:
+            covered.update(e["vids"])
+            groups: dict[tuple[frozenset, frozenset], list[int]] = {}
+            for v in e["vids"]:
+                st = self.vids[v]
+                groups.setdefault((frozenset(st["tagged"]), frozenset(st["untagged"])), []).append(v)
+            orig = (frozenset(e["tagged"]), frozenset(e["untagged"]))
+            items = sorted(groups.items(), key=lambda kv: kv[0] != orig)
+            if not items:
+                continue
+            (tagged, untagged), vids = items[0]
+            params: dict[str, Any] = {}
+            if sorted(vids) != e["vids"]:
+                params["vlan-ids"] = format_vids(vids)
+            if set(tagged) != e["tagged"]:
+                params["tagged"] = join_list(tagged)
+            if set(untagged) != e["untagged"]:
+                params["untagged"] = join_list(untagged)
+            if params:
+                full_before = {
+                    "vlan-ids": format_vids(e["vids"]),
+                    "tagged": join_list(e["tagged"]),
+                    "untagged": join_list(e["untagged"]),
+                }
+                changes.append(
+                    Change(
+                        f"VLAN {format_vids(vids)} : membres taggés [{join_list(tagged) or '—'}]",
+                        BV, "set", params, target_id=e["id"],
+                        before={k: full_before[k] for k in params},
+                    )
+                )
+            for (tagged, untagged), vids in items[1:]:
+                changes.append(self._add_change(e["bridge"], vids, tagged, untagged, None))
+        for v in sorted(set(self.vids) - covered):
+            st = self.vids[v]
+            changes.append(self._add_change(st["bridge"], [v], st["tagged"], st["untagged"], st.get("comment")))
+        return changes
+
+    @staticmethod
+    def _add_change(bridge: str | None, vids: list[int], tagged: Any, untagged: Any, comment: str | None) -> Change:
+        if not bridge:
+            raise PluginError("Aucun bridge disponible pour créer le VLAN")
+        params: dict[str, Any] = {"bridge": bridge, "vlan-ids": format_vids(vids)}
+        if tagged:
+            params["tagged"] = join_list(tagged)
+        if untagged:
+            params["untagged"] = join_list(untagged)
+        if comment:
+            params["comment"] = comment
+        return Change(f"Création VLAN {format_vids(vids)} sur {bridge}", BV, "add", params)
+
+
+class BridgeDriver(BaseDriver):
+    name = "bridge"
+
+    # ------------------------------------------------------------ lecture
+    def _bridges(self) -> list[dict[str, Any]]:
+        return safe(lambda: self.ros.print(BR), [])
+
+    def _main_bridge(self) -> str:
+        bridges = self._bridges()
+        if not bridges:
+            raise PluginError("Aucun bridge sur l'équipement")
+        filtering = [b for b in bridges if ros_bool(b.get("vlan-filtering"))]
+        return (filtering or bridges)[0]["name"]
+
+    def port_vlans(self) -> dict[str, PortView]:
+        ports = safe(lambda: self.ros.print(BP), [])
+        if not ports:
+            return {}
+        tagged_by_port: dict[str, set[int]] = {}
+        for r in safe(lambda: self.ros.print(BV), []):
+            for vid in parse_vids(r.get("vlan-ids")):
+                for t in split_list(r.get("tagged")):
+                    tagged_by_port.setdefault(t, set()).add(vid)
+        view: dict[str, PortView] = {}
+        for p in ports:
+            name = p.get("interface")
+            if not name:
+                continue
+            tagged = sorted(tagged_by_port.get(name, set()))
+            view[name] = ("trunk" if tagged else "access", to_int(p.get("pvid")) or 1, tagged)
+        return view
+
+    def vlans(self) -> list[Vlan]:
+        out: dict[int, Vlan] = {}
+        for r in safe(lambda: self.ros.print(BV), []):
+            for vid in parse_vids(r.get("vlan-ids")):
+                out[vid] = Vlan(
+                    vid=vid,
+                    name=r.get("comment") or None,
+                    tagged=split_list(r.get("current-tagged") or r.get("tagged")),
+                    untagged=split_list(r.get("current-untagged") or r.get("untagged")),
+                )
+        for r in safe(lambda: self.ros.print("/interface/vlan"), []):
+            vid = to_int(r.get("vlan-id"))
+            if vid and vid not in out:
+                out[vid] = Vlan(vid=vid, name=r.get("name"))
+        return [out[k] for k in sorted(out)]
+
+    def macs(self) -> list[MacEntry]:
+        out = []
+        for r in safe(lambda: self.ros.print("/interface/bridge/host"), []):
+            if ros_bool(r.get("local")):
+                continue
+            mac = str(r.get("mac-address") or "").upper()
+            iface = r.get("on-interface") or r.get("interface")
+            if mac and iface:
+                out.append(MacEntry(mac=mac, interface=iface, vlan=to_int(r.get("vid"))))
+        return out
+
+    # ------------------------------------------------------------ écriture
+    def _port_row(self, iface: str) -> dict[str, Any]:
+        for p in self.ros.print(BP):
+            if p.get("interface") == iface and not ros_bool(p.get("dynamic")):
+                return p
+        raise PluginError(f"{iface} n'est pas membre d'un bridge")
+
+    def _table(self) -> BridgeVlanTable:
+        return BridgeVlanTable(self.ros.print(BV))
+
+    def _port_change(self, port: dict[str, Any], params: dict[str, Any], label: str) -> list[Change]:
+        diff = {k: v for k, v in params.items() if str(port.get(k, PORT_DEFAULTS.get(k))) != str(v)}
+        if not diff:
+            return []
+        return [
+            Change(label, BP, "set", diff, target_id=port[".id"],
+                   before={k: port.get(k, PORT_DEFAULTS.get(k)) for k in diff})
+        ]
+
+    def op_set_access(self, op: dict[str, Any]) -> list[Change]:
+        iface, vid = op["interface"], int(op["vlan"])
+        self.guard(iface, op.get("force"))
+        port = self._port_row(iface)
+        changes = self._port_change(
+            port, {"pvid": vid, "frame-types": ACCESS_FRAMES}, f"{iface} : port d'accès VLAN {vid}"
+        )
+        table = self._table()
+        for v in list(table.vids):
+            table.set_tagged(v, iface, False)
+            if v != vid:
+                table.vids[v]["untagged"].discard(iface)
+        return changes + table.diff()
+
+    def op_set_trunk(self, op: dict[str, Any]) -> list[Change]:
+        iface = op["interface"]
+        vids = {int(v) for v in op.get("vlans", [])}
+        native = to_int(op.get("native"))
+        self.guard(iface, op.get("force"))
+        port = self._port_row(iface)
+        bridge = port.get("bridge")
+        params: dict[str, Any] = (
+            {"pvid": native, "frame-types": "admit-all"} if native else {"frame-types": "admit-only-vlan-tagged"}
+        )
+        changes = self._port_change(port, params, f"{iface} : trunk VLAN {format_vids(vids) or '—'}")
+        table = self._table()
+        for v in list(table.vids):
+            if v not in vids:
+                table.set_tagged(v, iface, False)
+        for v in vids:
+            table.set_tagged(v, iface, True, bridge)
+            table.vids[v]["untagged"].discard(iface)
+        return changes + table.diff()
+
+    def op_vlan_propagate(self, op: dict[str, Any]) -> list[Change]:
+        """Déclare les VLAN et les ajoute en taggé sur tous les ports trunk existants."""
+        bridge = self._main_bridge()
+        bridges = {b.get("name") for b in self._bridges()}
+        table = self._table()
+        trunks = table.tagged_ports()
+        if not op.get("include_cpu"):
+            trunks -= bridges
+        elif bridge not in trunks:
+            trunks.add(bridge)
+        for item in op.get("vlans", []):
+            vid = int(item["vid"] if isinstance(item, dict) else item)
+            name = item.get("name") if isinstance(item, dict) else None
+            table.ensure(vid, bridge, name)
+            for t in trunks:
+                table.set_tagged(vid, t, True, bridge)
+        return table.diff()
