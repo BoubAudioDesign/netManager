@@ -1,0 +1,20 @@
+name: procurve
+version: 0.1.0
+api_version: 1
+description: >-
+  Switches HP ProCurve / Aruba (CLI ProCurve, ex. 2510G-24) — ports, VLAN (untagged/tagged),
+  propagation sur les trunks, PoE si présent, voisins LLDP. SSH, ou Telnet sur le port 23.
+entrypoint: plugin:ProcurvePlugin
+vendors: [HP, Aruba]
+match:
+  snmp_sysobjectid: ["1.3.6.1.4.1.11.2.3.7.11.*"]
+  neighbor_platform: ["ProCurve", "Aruba"]
+transports: [ssh, telnet]
+capabilities: [discovery, ports, vlans, trunk, poe]
+options:
+  type: object
+  properties:
+    save:
+      type: boolean
+      default: true
+      title: Sauvegarder la configuration (write memory) après chaque modification

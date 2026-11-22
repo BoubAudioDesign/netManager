@@ -1,0 +1,274 @@
+"""Plug-in HP ProCurve (2510G-24 et famille) : lecture et configuration par CLI."""
+from __future__ import annotations
+
+import re
+from typing import Any, Callable
+
+from netmanager_engine.sdk import (
+    Capability,
+    Change,
+    DeviceFacts,
+    DeviceState,
+    GuardrailError,
+    Interface,
+    MacEntry,
+    Neighbor,
+    PluginError,
+    Vlan,
+)
+from netmanager_engine.sdk.cli import CliPlugin, cli_change, mikrotik_board, norm_mac, parse_kv, parse_uptime_words
+
+from .parsers import (
+    RunningConfig,
+    compress_ports,
+    parse_interfaces_brief,
+    parse_lldp_detail,
+    parse_lldp_summary_ports,
+    parse_mac_table,
+    parse_poe_brief,
+    parse_port_counters,
+    parse_running_config,
+    port_kind,
+    speed_from_mode,
+)
+
+POE_MODES = ("auto-on", "forced-on", "off")
+
+
+def _q(name: str | None) -> str:
+    return '"' + (name or "").replace('"', "")[:32] + '"'
+
+
+class ProcurvePlugin(CliPlugin):
+    name = "procurve"
+    device_type = "hp_procurve"
+    capabilities = frozenset({Capability.DISCOVERY, Capability.PORTS, Capability.VLANS,
+                              Capability.TRUNK, Capability.POE})
+
+    # ------------------------------------------------------------ lecture
+    def config(self) -> RunningConfig:
+        return parse_running_config(self.run("show running-config"))
+
+    def facts(self) -> DeviceFacts:
+        system = parse_kv(self.run("show system"))
+        local = parse_kv(self.try_run("show lldp info local-device"))
+        descr = local.get("System Description", "")
+        model = re.search(r"(?:ProCurve|HP|Aruba)\s+(\w+)\s+Switch\s+([\w-]+)", descr)
+        version = system.get("Software revision") or (re.search(r"revision\s+([\w.]+)", descr) or [None, ""])[1]
+        cpu = re.match(r"\d+", system.get("CPU Util (%)", ""))
+        return DeviceFacts(
+            identity=system.get("System Name") or local.get("System Name") or "",
+            vendor="HP",
+            model=f"{model.group(2)} ({model.group(1)})" if model else (descr.split(",")[0] if descr else "ProCurve"),
+            serial=system.get("Serial Number") or None,
+            os_version=version or "",
+            os_major=None,
+            uptime_seconds=parse_uptime_words(system.get("Up Time", "")),
+            cpu_load=int(cpu.group(0)) if cpu else None,
+            mac=norm_mac(system.get("Base MAC Addr") or local.get("Chassis Id")),
+            role="switch",
+            driver="procurve",
+            extra={"rom": system.get("ROM Version")},
+        )
+
+    def neighbors(self) -> list[Neighbor]:
+        ports = parse_lldp_summary_ports(self.try_run("show lldp info remote-device"))
+        if not ports:
+            return []
+        detail = parse_lldp_detail(self.try_run(f"show lldp info remote-device {','.join(ports)}"))
+        out = []
+        for d in detail:
+            platform, board = mikrotik_board(d.get("descr"))
+            out.append(Neighbor(
+                interface=d.get("local") or "",
+                identity=d.get("name") or None,
+                address=d.get("address"),
+                mac=norm_mac(d.get("chassis")),
+                platform=platform,
+                board=board,
+                remote_interface=d.get("port"),
+            ))
+        return out
+
+    def _uplinks(self, cfg: RunningConfig | None = None) -> set[str]:
+        cfg = cfg or self.config()
+        return self.uplink_ports(cfg.trunk_ports(), self.neighbors())
+
+    def interfaces(self) -> list[Interface]:
+        cfg = self.config()
+        brief = parse_interfaces_brief(self.run("show interfaces brief"))
+        all_ports = [p.port for p in brief]
+        counters = parse_port_counters(self.try_run(f"show interfaces {compress_ports(all_ports)}")) if all_ports else {}
+        poe = parse_poe_brief(self.try_run("show power-over-ethernet brief"))
+        uplinks = self._uplinks(cfg)
+        out = []
+        for pos, p in enumerate(brief):
+            tagged = cfg.tagged_vlans(p.port)
+            c = counters.get(p.port, {})
+            pe = poe.get(p.port)
+            out.append(Interface(
+                name=p.port,
+                type=port_kind(p.type),
+                mac=c.get("mac"),
+                position=pos,
+                admin_up=p.enabled,
+                oper_up=p.up,
+                speed_mbps=speed_from_mode(p.mode) if p.up else None,
+                comment=cfg.names.get(p.port),
+                mode="trunk" if tagged else "access",
+                pvid=cfg.untagged_vlan(p.port),
+                tagged_vlans=tagged,
+                is_uplink=p.port in uplinks,
+                poe_supported=pe is not None,
+                poe_mode=(("auto-on" if pe["enabled"] else "off") if pe else None),
+                poe_status=pe.get("status") if pe else None,
+                poe_power_w=pe.get("power") if pe else None,
+                rx_bytes=c.get("rx_bytes"),
+                tx_bytes=c.get("tx_bytes"),
+            ))
+        return out
+
+    def vlans(self) -> list[Vlan]:
+        return [Vlan(vid=v.vid, name=v.name, tagged=sorted(v.tagged), untagged=sorted(v.untagged))
+                for v in sorted(self.config().vlans.values(), key=lambda v: v.vid)]
+
+    def macs(self) -> list[MacEntry]:
+        return [MacEntry(mac=mac, interface=port, vlan=vlan)
+                for mac, port, vlan in parse_mac_table(self.try_run("show mac-address"))]
+
+    def collect(self) -> DeviceState:
+        facts = self.facts()
+        interfaces = self.interfaces()
+        return DeviceState(facts=facts, interfaces=interfaces, vlans=self.vlans(), macs=self.macs(),
+                           neighbors=self.neighbors())
+
+    # ------------------------------------------------------------ écriture
+    def handlers(self) -> dict[str, Callable[[dict[str, Any]], list[Change]]]:
+        return {
+            "port.set_admin": self.op_set_admin,
+            "port.set_access": self.op_set_access,
+            "port.set_trunk": self.op_set_trunk,
+            "vlan.propagate": self.op_vlan_propagate,
+            "vlan.ensure": self.op_vlan_propagate,
+            "poe.set": self.op_poe_set,
+            "poe.cycle": self.op_poe_cycle,
+        }
+
+    def _guard(self, port: str, force: bool | None) -> None:
+        if not force and port in self._uplinks():
+            raise GuardrailError(f"Le port {port} est un port montant / trunk : confirmation renforcée requise")
+
+    def _port(self, port: str) -> Any:
+        status = next((p for p in parse_interfaces_brief(self.run("show interfaces brief")) if p.port == port), None)
+        if status is None:
+            raise PluginError(f"Port introuvable : {port}")
+        return status
+
+    def op_set_admin(self, op: dict[str, Any]) -> list[Change]:
+        port, enabled = str(op["interface"]), bool(op["enabled"])
+        if not enabled:
+            self._guard(port, op.get("force"))
+        if self._port(port).enabled == enabled:
+            return []
+        on, off = f"interface {port} enable", f"interface {port} disable"
+        return [cli_change(f"{'Activation' if enabled else 'Désactivation'} du port {port}",
+                           [on if enabled else off], [off if enabled else on])]
+
+    def _ensure_vlan(self, cfg: RunningConfig, vid: int, name: str | None = None) -> tuple[list[str], list[str]]:
+        if vid in cfg.vlans:
+            return [], []
+        return [f"vlan {vid} name {_q(name or f'VLAN{vid}')}"], [f"no vlan {vid}"]
+
+    def op_set_access(self, op: dict[str, Any]) -> list[Change]:
+        port, vid = str(op["interface"]), int(op["vlan"])
+        self._guard(port, op.get("force"))
+        self._port(port)
+        cfg = self.config()
+        cmds, rb = self._ensure_vlan(cfg, vid)
+        rb_tail = list(rb)
+        rb = []
+        current = cfg.untagged_vlan(port)
+        if current != vid:
+            cmds.append(f"vlan {vid} untagged {port}")
+            rb.append(f"vlan {current} untagged {port}" if current else f"vlan {vid} no untagged {port}")
+        for t in cfg.tagged_vlans(port):
+            if t != vid:
+                cmds.append(f"vlan {t} no tagged {port}")
+                rb.append(f"vlan {t} tagged {port}")
+        if not cmds:
+            return []
+        return [cli_change(f"Port {port} : accès VLAN {vid}", cmds, rb + rb_tail)]
+
+    def op_set_trunk(self, op: dict[str, Any]) -> list[Change]:
+        port = str(op["interface"])
+        native = int(op["native"]) if op.get("native") else None
+        vids = {int(v) for v in op.get("vlans", [])} - ({native} if native else set())
+        self._guard(port, op.get("force"))
+        self._port(port)
+        cfg = self.config()
+        cmds: list[str] = []
+        rb_tail: list[str] = []
+        for v in sorted(vids | ({native} if native else set())):
+            c, r = self._ensure_vlan(cfg, v)
+            cmds += c
+            rb_tail += r
+        rb: list[str] = []
+        current_tagged = set(cfg.tagged_vlans(port))
+        current_untagged = cfg.untagged_vlan(port)
+        if native and native != current_untagged:
+            cmds.append(f"vlan {native} untagged {port}")
+            rb.append(f"vlan {current_untagged} untagged {port}" if current_untagged else f"vlan {native} no untagged {port}")
+        elif not native and current_untagged:
+            cmds.append(f"vlan {current_untagged} no untagged {port}")
+            rb.append(f"vlan {current_untagged} untagged {port}")
+        for v in sorted(vids - current_tagged):
+            cmds.append(f"vlan {v} tagged {port}")
+            rb.append(f"vlan {v} no tagged {port}")
+        for v in sorted(current_tagged - vids):
+            cmds.append(f"vlan {v} no tagged {port}")
+            rb.append(f"vlan {v} tagged {port}")
+        if not cmds:
+            return []
+        label = ", ".join(map(str, sorted(vids))) or "—"
+        return [cli_change(f"Port {port} : trunk VLAN {label}" + (f" (natif {native})" if native else ""), cmds, rb + rb_tail)]
+
+    def op_vlan_propagate(self, op: dict[str, Any]) -> list[Change]:
+        cfg = self.config()
+        trunks = cfg.trunk_ports()
+        changes = []
+        for item in op.get("vlans", []):
+            vid = int(item["vid"] if isinstance(item, dict) else item)
+            name = item.get("name") if isinstance(item, dict) else None
+            cmds, rb = self._ensure_vlan(cfg, vid, name)
+            missing = trunks - (cfg.vlans[vid].tagged if vid in cfg.vlans else set())
+            if missing:
+                ports = compress_ports(missing)
+                cmds.append(f"vlan {vid} tagged {ports}")
+                rb = [f"vlan {vid} no tagged {ports}"] + rb
+            if cmds:
+                changes.append(cli_change(f"VLAN {vid} : déclaré et taggé sur les trunks [{compress_ports(missing) or '—'}]", cmds, rb))
+        return changes
+
+    def op_poe_set(self, op: dict[str, Any]) -> list[Change]:
+        port, mode = str(op["interface"]), op["mode"]
+        if mode not in POE_MODES:
+            raise PluginError(f"Mode PoE invalide : {mode}")
+        poe = parse_poe_brief(self.try_run("show power-over-ethernet brief"))
+        if port not in poe:
+            raise PluginError(f"PoE non disponible sur le port {port}")
+        want = mode != "off"
+        if poe[port]["enabled"] == want:
+            return []
+        on, off = f"interface {port} power-over-ethernet", f"no interface {port} power-over-ethernet"
+        return [cli_change(f"PoE port {port} : {'activé' if want else 'désactivé'}", [on if want else off], [off if want else on])]
+
+    def op_poe_cycle(self, op: dict[str, Any]) -> list[Change]:
+        port = str(op["interface"])
+        if port not in parse_poe_brief(self.try_run("show power-over-ethernet brief")):
+            raise PluginError(f"PoE non disponible sur le port {port}")
+        return [
+            cli_change(f"Coupure PoE port {port}", [f"no interface {port} power-over-ethernet"],
+                       [f"interface {port} power-over-ethernet"]),
+            Change("Attente", "", "wait", {"seconds": int(op.get("duration", 5))}),
+            cli_change(f"Rétablissement PoE port {port}", [f"interface {port} power-over-ethernet"]),
+        ]

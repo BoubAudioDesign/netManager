@@ -88,7 +88,7 @@ function remove() {
                         <StatusDot :status="device.status" :adoption="device.adoption_state" label />
                         <span>{{ device.vendor }} {{ device.model || ROLE_LABELS[device.role] }}</span>
                         <span class="nm-mono">{{ device.host }}</span>
-                        <span v-if="device.os_version">RouterOS {{ device.os_version }}</span>
+                        <span v-if="device.os_version">{{ device.plugin === 'mikrotik' ? 'RouterOS ' : 'Version ' }}{{ device.os_version }}</span>
                         <span>Uptime {{ uptime(device.uptime_seconds) }}</span>
                         <span>Synchro {{ ago(device.last_sync_at) }}</span>
                     </div>

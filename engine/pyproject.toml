@@ -9,6 +9,7 @@ description = "Moteur réseau de netManager (plug-ins, collecte, tâches)"
 requires-python = ">=3.10"
 dependencies = [
     "librouteros>=3.2",
+    "netmiko>=4.3",
     "PyMySQL>=1.1",
     "PyNaCl>=1.5",
     "PyYAML>=6.0",

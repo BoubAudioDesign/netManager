@@ -85,6 +85,8 @@ class Change:
         args = " ".join(f"{k}={_fmt(k, v)}" for k, v in self.params.items())
         if self.action == "wait":
             return f"(attente {self.params.get('seconds', 1)} s)"
+        if self.action == "cli":
+            return "\n".join(self.params.get("commands", []))
         if self.action == "call":
             return f"{self.path}/{self.command} {args}".strip()
         target = f" numbers={self.target_id}" if self.target_id else ""
@@ -162,6 +164,9 @@ class DevicePlugin(ABC):
     def revert(self, change: Change) -> None:
         raise NotImplementedError
 
+    def commit(self, changes: list[Change]) -> None:
+        """Appelé après une application réussie (ex. sauvegarde de la configuration)."""
+
     def apply(self, ops: list[dict[str, Any]], dry_run: bool = False) -> ApplyResult:
         """Prévisualise (dry_run) ou applique les opérations.
 
@@ -179,6 +184,8 @@ class DevicePlugin(ABC):
                     planned.append(change)
                     self.execute(change)
                     done.append(change)
+            if done:
+                self.commit(done)
         except Exception as exc:  # noqa: BLE001 - on veut tout attraper pour annuler
             rolled_back = self._rollback(done) if done else False
             return ApplyResult(changes=planned, applied=False, rolled_back=rolled_back, error=str(exc))

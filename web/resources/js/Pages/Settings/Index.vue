@@ -106,8 +106,8 @@ function deleteUser(u) {
                     <tr v-for="c in credentials" :key="c.id" class="clickable" @click="openCred(c)">
                         <td class="font-medium">{{ c.name }}</td>
                         <td>{{ c.username }}</td>
-                        <td>{{ c.port || (c.use_tls ? '8729' : '8728') + ' (défaut API)' }}</td>
-                        <td><Badge :tone="c.use_tls ? 'green' : 'gray'">{{ c.use_tls ? 'TLS' : 'Aucun' }}</Badge></td>
+                        <td>{{ c.port || 'défaut' }}</td>
+                        <td><Badge :tone="c.use_tls ? 'green' : 'gray'">{{ c.use_tls ? 'TLS' : '—' }}</Badge></td>
                         <td class="text-right" @click.stop><Button size="sm" variant="ghost" :icon="Trash2" @click="deleteCred(c)" /></td>
                     </tr>
                 </tbody>
@@ -156,8 +156,8 @@ function deleteUser(u) {
             <Field label="Nom" :error="cred.errors.name" class="sm:col-span-2"><input v-model="cred.name" class="nm-input" required /></Field>
             <Field label="Utilisateur" :error="cred.errors.username"><input v-model="cred.username" class="nm-input" autocomplete="off" /></Field>
             <Field label="Mot de passe" :hint="credEditing ? 'Vide : inchangé' : ''"><input v-model="cred.secret" type="password" class="nm-input" autocomplete="new-password" /></Field>
-            <Field label="Port" hint="Vide : 8728 (API) ou 8729 (API-SSL)"><input v-model.number="cred.port" type="number" class="nm-input" /></Field>
-            <div class="flex items-end pb-2"><Toggle v-model="cred.use_tls" label="Chiffrement TLS (API-SSL)" /></div>
+            <Field label="Port" hint="Vide : MikroTik 8728/8729, switches HP 22 (SSH). 23 = Telnet."><input v-model.number="cred.port" type="number" class="nm-input" /></Field>
+            <div class="flex items-end pb-2"><Toggle v-model="cred.use_tls" label="TLS (API-SSL MikroTik)" /></div>
         </form>
         <template #footer>
             <Button @click="credModal = false">Annuler</Button>
