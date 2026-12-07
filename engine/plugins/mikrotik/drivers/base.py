@@ -45,6 +45,9 @@ class BaseDriver:
     def macs(self) -> list[MacEntry]:
         return []
 
+    def mac_auth_ports(self) -> set[str]:
+        return set()
+
     def uplink_ports(self, view: dict[str, PortView], neighbors: list[Neighbor]) -> set[str]:
         trunks = {name for name, (mode, _pvid, _tagged) in view.items() if mode == "trunk"}
         infra = {n.interface for n in neighbors if looks_infra(n.board, n.platform)}
@@ -70,6 +73,7 @@ class BaseDriver:
 
         view = self.port_vlans()
         uplinks = self.uplink_ports(view, neighbors)
+        mac_auth = self.mac_auth_ports()
 
         out: list[Interface] = []
         for r in rows:
@@ -100,6 +104,7 @@ class BaseDriver:
                     pvid=pvid,
                     tagged_vlans=list(tagged),
                     is_uplink=name in uplinks,
+                    mac_auth=name in mac_auth,
                     poe_supported=prow is not None,
                     poe_mode=prow.get("poe-out") if prow else None,
                     poe_status=pmon.get("poe-out-status"),
@@ -140,7 +145,9 @@ class BaseDriver:
         ]
 
     def op_poe_set(self, op: dict[str, Any]) -> list[Change]:
-        iface, mode = op["interface"], op["mode"]
+        iface, mode = op["interface"], op.get("mode")
+        if not mode:
+            return []  # priorité / puissance max : non gérées sur MikroTik
         if mode not in POE_MODES:
             raise PluginError(f"Mode PoE invalide : {mode}")
         row = next((r for r in self.ros.print(POE) if r.get("name") == iface), None)
@@ -180,3 +187,9 @@ class BaseDriver:
 
     def op_macvlan_remove(self, op: dict[str, Any]) -> list[Change]:
         return self.op_macvlan_set(op)
+
+    def op_macvlan_sync(self, op: dict[str, Any]) -> list[Change]:
+        return []  # sans objet hors CRS1xx (le RADIUS attribue le VLAN)
+
+    def op_set_mac_auth(self, op: dict[str, Any]) -> list[Change]:
+        raise PluginError(f"Pilote {self.name} : authentification MAC non disponible")

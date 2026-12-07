@@ -82,11 +82,22 @@ class Change:
     result_id: str | None = None
 
     def command_text(self) -> str:
-        args = " ".join(f"{k}={_fmt(k, v)}" for k, v in self.params.items())
+        """Texte affiché dans la prévisualisation et le journal (secrets masqués)."""
+        text = self._raw_text()
+        for secret in self.params.get("mask", []) or []:
+            if secret:
+                text = text.replace(str(secret), "••••••")
+        return text
+
+    def _raw_text(self) -> str:
+        args = " ".join(f"{k}={_fmt(k, v)}" for k, v in self.params.items() if k != "mask")
         if self.action == "wait":
             return f"(attente {self.params.get('seconds', 1)} s)"
         if self.action == "cli":
             return "\n".join(self.params.get("commands", []))
+        if self.action == "snmp":
+            return "\n".join(self.params.get("display") or
+                             [f"SET {oid} = {value}" for oid, _t, value in self.params.get("set", [])])
         if self.action == "call":
             return f"{self.path}/{self.command} {args}".strip()
         target = f" numbers={self.target_id}" if self.target_id else ""

@@ -5,9 +5,12 @@ import Card from '../../Components/ui/Card.vue';
 import Badge from '../../Components/ui/Badge.vue';
 import StatusDot from '../../Components/ui/StatusDot.vue';
 import EmptyState from '../../Components/ui/EmptyState.vue';
+import SortTh from '../../Components/ui/SortTh.vue';
+import { useSort } from '../../lib/useSort';
 import { bps, uptime } from '../../lib/format';
 
-defineProps({ router: Object, interfaces: Array });
+const props = defineProps({ router: Object, interfaces: Array });
+const ifSort = useSort(() => props.interfaces.filter((x) => x.oper_up || !x.physical), 'router-interfaces');
 
 const upcoming = [
     { icon: Globe, title: 'Adressage IP & VLAN', text: 'Adresses, interfaces VLAN, routes statiques' },
@@ -34,9 +37,11 @@ const upcoming = [
             </div>
             <div class="mt-4 overflow-x-auto">
                 <table class="nm-table">
-                    <thead><tr><th>Interface</th><th>Type</th><th>État</th><th class="text-right">↓</th><th class="text-right">↑</th></tr></thead>
+                    <thead><tr><SortTh :sort="ifSort" k="name">Interface</SortTh><SortTh :sort="ifSort" k="type">Type</SortTh>
+                        <SortTh :sort="ifSort" k="oper_up">État</SortTh><SortTh :sort="ifSort" k="rx_bps" align="right">↓</SortTh>
+                        <SortTh :sort="ifSort" k="tx_bps" align="right">↑</SortTh></tr></thead>
                     <tbody>
-                        <tr v-for="i in interfaces.filter((x) => x.oper_up || !x.physical)" :key="i.id">
+                        <tr v-for="i in ifSort.rows.value" :key="i.id">
                             <td class="nm-mono">{{ i.name }} <Badge v-if="router.facts.wan_interface === i.name" tone="blue">WAN</Badge></td>
                             <td>{{ i.type }}</td>
                             <td><Badge :tone="i.oper_up ? 'green' : 'gray'">{{ i.oper_up ? 'Actif' : 'Inactif' }}</Badge></td>

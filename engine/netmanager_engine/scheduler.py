@@ -8,6 +8,7 @@ from datetime import timedelta
 
 from .config import get_settings
 from .db import Database, utcnow
+from .sync import cleanup_infra_clients
 
 log = logging.getLogger("netmanager.scheduler")
 TICK = 20
@@ -21,20 +22,27 @@ def _stop(*_args: object) -> None:
 
 def schedule_collects(db: Database) -> None:
     interval = int(db.setting("poll_interval", 300))
+    # équipements suivis en temps réel par le sondeur SNMP : collecte complète (configuration) plus espacée
+    snmp_interval = max(interval, int(db.setting("poll_interval_snmp", 900)))
     default_cred = db.setting("default_credential_id")
-    limit = utcnow() - timedelta(seconds=interval)
+    now = utcnow()
+    limit = now - timedelta(seconds=interval)
     devices = db.all(
-        "SELECT id, credential_id, role, managed_by_device_id FROM devices "
+        "SELECT id, credential_id, role, managed_by_device_id, snmp_state, snmp_polled_at, last_sync_at FROM devices "
         "WHERE adoption_state='managed' AND plugin IS NOT NULL AND host IS NOT NULL "
         "AND (last_sync_at IS NULL OR last_sync_at < %s) "
+        # une seule tentative par intervalle, y compris en cas d'échec (équipement injoignable)
         "AND id NOT IN (SELECT device_id FROM net_jobs WHERE type IN ('collect','discover') "
-        "               AND status IN ('queued','running') AND device_id IS NOT NULL)",
-        (limit,),
+        "               AND device_id IS NOT NULL AND (status IN ('queued','running') OR created_at >= %s))",
+        (limit, limit),
     )
     for d in devices:
         if d["role"] == "ap" and d["managed_by_device_id"] and not d["credential_id"]:
             continue  # borne suivie via son contrôleur CAPsMAN
         if not d["credential_id"] and not default_cred:
+            continue
+        live = d["snmp_state"] == "ok" and d["snmp_polled_at"] and (now - d["snmp_polled_at"]).total_seconds() < 120
+        if live and d["last_sync_at"] and (now - d["last_sync_at"]).total_seconds() < snmp_interval:
             continue
         db.enqueue("collect", d["id"])
 
@@ -67,13 +75,40 @@ def schedule_wifi(db: Database) -> None:
         log.info("Expiration du SSID temporaire #%s", net["id"])
 
 
+def clients_presence(db: Database) -> None:
+    """À chaque cycle : client « hors ligne » s'il n'a été vu nulle part (wifi, table MAC, ARP active) depuis
+    `client_offline_minutes` (15 min par défaut)."""
+    seconds = max(2, int(db.setting("client_offline_minutes", 15) or 15)) * 60
+    # au moins deux collectes complètes : un client n'est revu qu'à chaque collecte de son équipement
+    collect = int(db.setting("poll_interval", 300))
+    if db.one("SELECT id FROM devices WHERE snmp_state='ok' LIMIT 1"):
+        collect = max(collect, int(db.setting("poll_interval_snmp", 900)))
+    seconds = max(seconds, 2 * collect + 60)
+    db.run("UPDATE clients SET online=0 WHERE online=1 AND (last_seen_at IS NULL OR last_seen_at < %s)",
+           (utcnow() - timedelta(seconds=seconds),))
+
+
+def purge_clients(db: Database) -> int:
+    """Supprime les clients hors ligne depuis plus de `client_retention_days` jours (7 par défaut ; 0 = jamais).
+    Les clients renommés (alias) sont conservés."""
+    days = int(db.setting("client_retention_days", 7) or 0)
+    if days <= 0:
+        return 0
+    return db.run("DELETE FROM clients WHERE online=0 AND alias IS NULL AND (last_seen_at IS NULL OR last_seen_at < %s)",
+                  (utcnow() - timedelta(days=days),))
+
+
 def housekeeping(db: Database, state: dict) -> None:
     if time.time() - state.get("last_housekeeping", 0) < 3600:
         return
     now = utcnow()
-    interval = int(db.setting("poll_interval", 300))
-    db.run("UPDATE clients SET online=0 WHERE online=1 AND last_seen_at < %s", (now - timedelta(seconds=interval * 3),))
+    purged = purge_clients(db)
+    if purged:
+        log.info("%s client(s) hors ligne depuis longtemps supprimé(s)", purged)
     db.run("DELETE FROM interface_stats WHERE ts < %s", (now - timedelta(days=7),))
+    removed = cleanup_infra_clients(db)  # adresses d'équipements comptées comme clients
+    if removed:
+        log.info("%s adresse(s) d'équipement retirée(s) des clients", removed)
     db.run("DELETE FROM net_jobs WHERE finished_at < %s", (now - timedelta(days=30),))
     state["last_housekeeping"] = time.time()
 
@@ -89,6 +124,7 @@ def main() -> None:
             schedule_collects(db)
             schedule_wifi(db)
             schedule_discovery(db, state)
+            clients_presence(db)
             housekeeping(db, state)
         except Exception as exc:  # noqa: BLE001
             log.warning("Cycle du planificateur en échec : %s", exc)

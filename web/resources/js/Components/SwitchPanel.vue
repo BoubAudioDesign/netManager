@@ -32,9 +32,11 @@ function color(p) {
 function tooltip(p) {
     const parts = [p.name, p.oper_up ? speed(p.speed_mbps) : p.admin_up ? 'Déconnecté' : 'Désactivé'];
     if (p.mode === 'trunk') parts.push(`Trunk ${p.tagged_vlans.join(', ')}`);
-    else if (p.pvid) parts.push(`VLAN ${p.pvid}`);
+    else if (p.mac_auth && p.active_vlans?.length) parts.push(`VLAN ${p.active_vlans.join(', ')} (auth. MAC, défaut ${p.pvid})`);
+    else if (p.pvid) parts.push(`VLAN ${p.pvid}${p.mac_auth ? ' (auth. MAC, défaut)' : ''}`);
     if (p.poe_power_w) parts.push(`PoE ${p.poe_power_w} W`);
     if (p.neighbor_name) parts.push(`→ ${p.neighbor_name}`);
+    if (p.endpoint_names?.length) parts.push(p.endpoint_names.join(', '));
     if (p.comment) parts.push(p.comment);
     return parts.join(' · ');
 }

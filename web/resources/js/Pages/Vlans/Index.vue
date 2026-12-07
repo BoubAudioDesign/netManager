@@ -9,6 +9,8 @@ import Field from '../../Components/ui/Field.vue';
 import Toggle from '../../Components/ui/Toggle.vue';
 import Badge from '../../Components/ui/Badge.vue';
 import EmptyState from '../../Components/ui/EmptyState.vue';
+import SortTh from '../../Components/ui/SortTh.vue';
+import { useSort } from '../../lib/useSort';
 import ChangeList from '../../Components/ChangeList.vue';
 import { http } from '../../lib/api';
 import { useJobFlow } from '../../lib/useJobFlow';
@@ -16,6 +18,7 @@ import { useJobFlow } from '../../lib/useJobFlow';
 const props = defineProps({ vlans: Array, devices: Array });
 const page = usePage();
 const canOperate = computed(() => ['operator', 'admin'].includes(page.props.auth?.user?.role));
+const vlanSort = useSort(() => props.vlans, 'vlans');
 const COLORS = ['#3b82f6', '#22c55e', '#f59e0b', '#ef4444', '#a855f7', '#14b8a6', '#ec4899', '#64748b'];
 
 const editing = ref(null);
@@ -62,9 +65,12 @@ function preview() {
         </template>
         <div class="overflow-x-auto">
             <table v-if="vlans.length" class="nm-table">
-                <thead><tr><th>VID</th><th>Nom</th><th>Description</th><th>Ports d'accès</th><th>Trunks</th><th>Équipements</th><th>Propagation</th><th /></tr></thead>
+                <thead><tr><SortTh :sort="vlanSort" k="vid">VID</SortTh><SortTh :sort="vlanSort" k="name">Nom</SortTh>
+                    <SortTh :sort="vlanSort" k="description">Description</SortTh><SortTh :sort="vlanSort" k="access_ports">Ports d'accès</SortTh>
+                    <SortTh :sort="vlanSort" k="trunk_ports">Trunks</SortTh><SortTh :sort="vlanSort" k="devices">Équipements</SortTh>
+                    <SortTh :sort="vlanSort" k="propagate">Propagation</SortTh><th /></tr></thead>
                 <tbody>
-                    <tr v-for="v in vlans" :key="v.id" :class="canOperate && 'clickable'" @click="canOperate && openForm(v)">
+                    <tr v-for="v in vlanSort.rows.value" :key="v.id" :class="canOperate && 'clickable'" @click="canOperate && openForm(v)">
                         <td><span class="inline-flex items-center gap-2 font-semibold tabular-nums"><i class="size-2.5 rounded-full" :style="{ background: v.color || '#64748b' }" />{{ v.vid }}</span></td>
                         <td class="font-medium">{{ v.name }}</td>
                         <td class="text-muted">{{ v.description || '—' }}</td>

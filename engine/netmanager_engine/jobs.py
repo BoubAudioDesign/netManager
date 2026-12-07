@@ -98,8 +98,60 @@ def handle_discover(ctx: Context, job: dict, payload: dict, device: dict | None)
         raise JobError("Aucun routeur principal défini (Paramètres → Découverte)")
     summary = handle_collect(ctx, job, payload, device)
     created = summary.get("created_devices", [])
-    summary["message"] = f"{len(created)} nouvel(s) équipement(s) découvert(s)"
+    # les voisins (LLDP / MNDP / CDP) de chaque switch / routeur adopté révèlent les équipements situés
+    # derrière eux : on relance leur collecte pour que la découverte couvre tout le réseau
+    others = ctx.db.all(
+        "SELECT id FROM devices WHERE adoption_state='managed' AND plugin IS NOT NULL AND host IS NOT NULL "
+        "AND role IN ('router','switch') AND id<>%s", (device["id"],))
+    for d in others:
+        if not ctx.db.has_pending_job("collect", d["id"]):
+            ctx.db.enqueue("collect", d["id"])
+    summary["message"] = (f"{len(created)} nouvel(s) équipement(s) découvert(s) depuis le routeur principal ; "
+                          f"collecte en cours sur {len(others)} autre(s) switch(es) / routeur(s)")
     return summary
+
+
+RADIUS_OPS = {"port.set_mac_auth"}
+
+
+def radius_settings(ctx: Context) -> dict[str, str]:
+    server, secret = ctx.db.setting("radius_server_ip"), ctx.db.setting("radius_secret")
+    if not server or not secret:
+        raise JobError("Serveur RADIUS non configuré (relancer deploy/install.sh)")
+    return {"server": str(server), "secret": str(secret)}
+
+
+def endpoint_entries(ctx: Context) -> list[dict[str, Any]]:
+    """Devices autorisés avec un VLAN : alimente la table MAC-based VLAN des CRS1xx."""
+    rows = ctx.db.all(
+        "SELECT e.mac, COALESCE(e.vlan_vid, u.default_vlan_vid) AS vlan FROM endpoints e "
+        "LEFT JOIN network_users u ON u.id = e.network_user_id "
+        "WHERE e.enabled = 1 AND (e.expires_at IS NULL OR e.expires_at > UTC_TIMESTAMP())"
+    )
+    return [{"mac": r["mac"], "vlan": int(r["vlan"])} for r in rows if r["vlan"]]
+
+
+def _inject_radius(ctx: Context, ops: list[dict]) -> list[dict]:
+    """Ajoute à la volée (sans le stocker dans la tâche) serveur/secret RADIUS et liste des devices."""
+    if not any(op.get("op") in RADIUS_OPS for op in ops):
+        return ops
+    radius, entries = radius_settings(ctx), endpoint_entries(ctx)
+    return [{**op, "radius": radius, "endpoints": entries} if op.get("op") in RADIUS_OPS else op for op in ops]
+
+
+def snmp_settings(ctx: Context) -> dict[str, str]:
+    community = ctx.db.setting("snmp_community")
+    trap_host = ctx.db.setting("snmp_trap_host") or ctx.db.setting("radius_server_ip")
+    if not community or not trap_host:
+        raise JobError("Supervision SNMP non configurée (Paramètres → Supervision temps réel)")
+    return {"community": str(community), "trap_host": str(trap_host)}
+
+
+def _inject_snmp(ctx: Context, ops: list[dict]) -> list[dict]:
+    if not any(op.get("op") == "snmp.configure" for op in ops):
+        return ops
+    snmp = snmp_settings(ctx)
+    return [{**op, "snmp": snmp} if op.get("op") == "snmp.configure" else op for op in ops]
 
 
 def handle_apply(ctx: Context, job: dict, payload: dict, device: dict | None) -> dict:
@@ -108,6 +160,7 @@ def handle_apply(ctx: Context, job: dict, payload: dict, device: dict | None) ->
     dry_run = bool(payload.get("dry_run"))
     if not ops:
         raise JobError("Aucune opération à appliquer")
+    ops = _inject_snmp(ctx, _inject_radius(ctx, ops))
     with open_plugin(ctx, device) as plugin:
         try:
             result = plugin.apply(ops, dry_run=dry_run)
@@ -117,6 +170,10 @@ def handle_apply(ctx: Context, job: dict, payload: dict, device: dict | None) ->
         out["dry_run"] = dry_run
         if result.error:
             raise JobError(result.error + (" (modifications annulées)" if result.rolled_back else ""), out)
+        if not dry_run and any(op.get("op") == "snmp.configure" for op in ops):
+            # le sondeur SNMP prend le relais dès la fin de la tâche (sondage immédiat demandé)
+            ctx.db.run("UPDATE devices SET snmp_state='configured', snmp_error=NULL, poll_requested_at=%s "
+                       "WHERE id=%s", (utcnow(), device["id"]))
         if not dry_run and result.changes:
             store_state(ctx.db, _reload(ctx, device["id"]), plugin.collect())
     return out
@@ -199,7 +256,18 @@ def handle_adopt(ctx: Context, job: dict, payload: dict, device: dict | None) ->
     return results
 
 
+def handle_macvlan_sync(ctx: Context, job: dict, payload: dict, device: dict | None) -> dict:
+    """Resynchronise la table MAC → VLAN d'un CRS1xx avec les devices autorisés."""
+    device = _require(device)
+    with open_plugin(ctx, device) as plugin:
+        result = plugin.apply([{"op": "macvlan.sync", "entries": endpoint_entries(ctx)}])
+        if result.error:
+            raise JobError(result.error, result.to_dict())
+    return result.to_dict()
+
+
 HANDLERS: dict[str, Handler] = {
+    "macvlan_sync": handle_macvlan_sync,
     "test": handle_test,
     "collect": handle_collect,
     "discover": handle_discover,

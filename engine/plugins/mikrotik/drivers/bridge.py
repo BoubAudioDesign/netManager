@@ -11,6 +11,8 @@ from .base import BaseDriver, PortView
 BP = "/interface/bridge/port"
 BV = "/interface/bridge/vlan"
 BR = "/interface/bridge"
+DOT1X = "/interface/dot1x/server"
+RADIUS = "/radius"
 ACCESS_FRAMES = "admit-only-untagged-and-priority-tagged"
 PORT_DEFAULTS = {"pvid": 1, "frame-types": "admit-all"}
 
@@ -174,7 +176,58 @@ class BridgeDriver(BaseDriver):
                 out.append(MacEntry(mac=mac, interface=iface, vlan=to_int(r.get("vid"))))
         return out
 
+    def mac_auth_ports(self) -> set[str]:
+        return {r.get("interface") for r in safe(lambda: self.ros.print(DOT1X), [])
+                if "mac-auth" in split_list(r.get("auth-types")) and not ros_bool(r.get("disabled"))}
+
     # ------------------------------------------------------------ écriture
+    def _radius_changes(self, server: str, secret: str) -> list[Change]:
+        """Client RADIUS du routeur pour le service dot1x (créé ou mis à jour)."""
+        row = next((r for r in self.ros.print(RADIUS) if str(r.get("address")) == server), None)
+        if row is None:
+            return [Change(f"Serveur RADIUS {server} (service dot1x)", RADIUS, "add",
+                           {"address": server, "secret": secret, "service": "dot1x", "comment": "netManager"})]
+        params: dict[str, Any] = {}
+        services = split_list(row.get("service"))
+        if "dot1x" not in services:
+            params["service"] = ",".join(services + ["dot1x"])
+        if row.get("secret") is not None and str(row.get("secret")) != secret:
+            params["secret"] = secret
+        if not params:
+            return []
+        return [Change(f"Serveur RADIUS {server} : mise à jour", RADIUS, "set", params, target_id=row[".id"],
+                       before={k: row.get(k, "") for k in params})]
+
+    def op_set_mac_auth(self, op: dict[str, Any]) -> list[Change]:
+        """Authentification MAC par le serveur dot1x de RouterOS 7 (VLAN dynamique via RADIUS)."""
+        from netmanager_engine.sdk.cli import radius_params
+
+        iface, enabled = op["interface"], bool(op["enabled"])
+        if self.p.version_tuple()[0] < 7:
+            raise PluginError("Authentification MAC : RouterOS 7 requis (serveur dot1x)")
+        self._port_row(iface)
+        row = next((r for r in safe(lambda: self.ros.print(DOT1X), []) if r.get("interface") == iface), None)
+        if not enabled:
+            if row is None:
+                return []
+            return [Change(f"{iface} : authentification MAC désactivée", DOT1X, "remove", {},
+                           target_id=row[".id"], before=dict(row))]
+        self.guard(iface, op.get("force"))
+        server, secret = radius_params(op)
+        changes = self._radius_changes(server, secret)
+        params = {"auth-types": "mac-auth", "mac-auth-mode": "mac-as-username-and-password"}
+        if row is None:
+            changes.append(Change(f"{iface} : authentification MAC (RADIUS {server})", DOT1X, "add",
+                                  {"interface": iface, **params, "comment": "netManager"}))
+        else:
+            diff = {k: v for k, v in params.items() if str(row.get(k, "")) != v}
+            if ros_bool(row.get("disabled")):
+                diff["disabled"] = False
+            if diff:
+                changes.append(Change(f"{iface} : authentification MAC (RADIUS {server})", DOT1X, "set", diff,
+                                      target_id=row[".id"], before={k: row.get(k, "") for k in diff}))
+        return changes
+
     def _port_row(self, iface: str) -> dict[str, Any]:
         for p in self.ros.print(BP):
             if p.get("interface") == iface and not ros_bool(p.get("dynamic")):

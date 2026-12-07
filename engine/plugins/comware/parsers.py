@@ -21,6 +21,14 @@ ABBREVIATIONS = {
     "InLoop": "InLoopBack",
     "Eth": "Ethernet",
 }
+# Options PoE globales (vue système Comware 7) : ligne de configuration → clé unifiée
+POE_GLOBAL_FLAGS = {
+    "poe pd-policy priority": "priority_policy",
+    "poe legacy enable": "legacy",
+    "poe fast-on enable": "fast_on",
+    "poe high-inrush enable": "high_inrush",
+    "poe reset enable": "reset",
+}
 PHYSICAL_PREFIXES = ("GigabitEthernet", "Ten-GigabitEthernet", "FortyGigE", "HundredGigE",
                      "Twenty-FiveGigE", "Ethernet", "M-GigabitEthernet")
 
@@ -97,6 +105,16 @@ class IfaceCfg:
     shutdown: bool = False
     description: str | None = None
     poe: bool = False
+    poe_priority: str | None = None
+    poe_max_mw: int | None = None
+    mac_auth: bool = False
+    mac_vlan: bool = False  # VLAN par adresse MAC (mac-vlan enable)
+
+    @property
+    def multi_vlan(self) -> bool:
+        """Port d'accès « multi-VLAN » : hybride, VLAN par MAC, sans VLAN taggé. Chaque device authentifié
+        reçoit son propre VLAN (non taggé) ; le PVID est le VLAN des devices non authentifiés."""
+        return self.link_type == "hybrid" and self.mac_vlan and not self.hybrid_tagged
 
     @property
     def pvid(self) -> int:
@@ -116,9 +134,16 @@ class ComwareConfig:
     sysname: str | None = None
     vlans: dict[int, str | None] = field(default_factory=dict)
     interfaces: dict[str, IfaceCfg] = field(default_factory=dict)
+    radius_schemes: set[str] = field(default_factory=set)
+    domains: set[str] = field(default_factory=set)
+    mac_auth_global: bool = False
+    mac_auth_domain: str | None = None
+    poe_global: dict[str, Any] = field(default_factory=dict)
+    snmp: list[str] = field(default_factory=list)  # lignes « snmp-agent ... » de la configuration
 
     def trunk_ports(self) -> set[str]:
-        return {n for n, i in self.interfaces.items() if i.link_type in ("trunk", "hybrid") and is_physical(n)}
+        return {n for n, i in self.interfaces.items()
+                if i.link_type in ("trunk", "hybrid") and not i.multi_vlan and is_physical(n)}
 
     def iface(self, name: str) -> IfaceCfg:
         return self.interfaces.get(name) or IfaceCfg(name)
@@ -145,6 +170,22 @@ def parse_current_config(text: str) -> ComwareConfig:
         if m := re.match(r"^sysname\s+(.+)$", s):  # indenté sous Comware 7
             cfg.sysname = m.group(1).strip()
             continue
+        if ctx is None or ctx[0] != "if":  # commandes globales (indentées sous Comware 7)
+            if s.startswith("snmp-agent"):
+                cfg.snmp.append(s)
+                continue
+            if s == "mac-authentication":
+                cfg.mac_auth_global = True
+                continue
+            if m := re.match(r"^mac-authentication domain\s+(\S+)$", s):
+                cfg.mac_auth_domain = m.group(1)
+                continue
+            if m := re.match(r"^poe utilization-threshold\s+(\d+)$", s):
+                cfg.poe_global["utilization_threshold"] = int(m.group(1))
+                continue
+            if s in POE_GLOBAL_FLAGS:
+                cfg.poe_global[POE_GLOBAL_FLAGS[s]] = True
+                continue
         if not raw.startswith(" "):
             ctx = None
             if m := re.match(r"^sysname\s+(.+)$", s):
@@ -160,6 +201,10 @@ def parse_current_config(text: str) -> ComwareConfig:
                 name = full_name(m.group(1))
                 cfg.interfaces.setdefault(name, IfaceCfg(name))
                 ctx = ("if", name)
+            elif m := re.match(r"^radius scheme\s+(\S+)$", s):
+                cfg.radius_schemes.add(m.group(1))
+            elif m := re.match(r"^domain\s+(\S+)$", s):
+                cfg.domains.add(m.group(1))
             continue
         if ctx is None:
             continue
@@ -202,6 +247,14 @@ def parse_current_config(text: str) -> ComwareConfig:
             itf.description = m.group(1).strip()
         elif s == "poe enable":
             itf.poe = True
+        elif m := re.match(r"^poe priority\s+(critical|high|low)$", s):
+            itf.poe_priority = m.group(1)
+        elif m := re.match(r"^poe max-power\s+(\d+)$", s):
+            itf.poe_max_mw = int(m.group(1))
+        elif s == "mac-authentication":
+            itf.mac_auth = True
+        elif s == "mac-vlan enable":
+            itf.mac_vlan = True
     for vid, ports in vlan_ports.items():
         for p in ports:
             cfg.interfaces.setdefault(p, IfaceCfg(p)).access_vlan = vid
@@ -260,8 +313,27 @@ def parse_mac_table(text: str) -> list[tuple[str, int | None, str]]:
     out = []
     for line in (text or "").splitlines():
         m = re.match(r"^\s*([0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4})\s+(\d+)\s+(\S+)\s+(\S+)", line)
-        if m and m.group(3).lower() in ("learned", "learning", "config", "dynamic", "static"):
+        # AUTH : MAC apprise après authentification (MAC-auth / 802.1X), dans le VLAN attribué
+        if m and m.group(3).lower() in ("learned", "learning", "config", "dynamic", "static", "auth"):
             out.append((norm_mac(m.group(1)), int(m.group(2)), full_name(m.group(4))))
+    return out
+
+
+def parse_mac_auth_connections(text: str) -> dict[str, list[int]]:
+    """`display mac-authentication connection` → {interface: [VLAN attribués]} (sessions réussies)."""
+    out: dict[str, list[int]] = {}
+    for block in re.split(r"\n(?=\s*Slot ID:)", text or ""):
+        kv = {k.strip().lower(): v.strip() for k, v in re.findall(r"^\s*([^:\n]+?)\s*:\s*(.*?)\s*$", block, re.M)}
+        iface, state = kv.get("access interface"), kv.get("user access state", "")
+        if not iface or not state.lower().startswith("success"):
+            continue
+        vlan = kv.get("authorization untagged vlan", "")
+        if not vlan.isdigit():
+            vlan = kv.get("initial vlan", "")
+        if vlan.isdigit():
+            vids = out.setdefault(full_name(iface), [])
+            if int(vlan) not in vids:
+                vids.append(int(vlan))
     return out
 
 

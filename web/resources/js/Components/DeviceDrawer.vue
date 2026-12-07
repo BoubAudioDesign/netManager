@@ -8,7 +8,7 @@ import StatusDot from './ui/StatusDot.vue';
 import DeviceIcon from './DeviceIcon.vue';
 import SwitchPanel from './SwitchPanel.vue';
 import PortEditor from './PortEditor.vue';
-import { ago, ROLE_LABELS, uptime } from '../lib/format';
+import { ago, ifaceShort, ROLE_LABELS, uptime } from '../lib/format';
 import { http } from '../lib/api';
 import { runJob } from '../lib/useJobFlow';
 
@@ -108,10 +108,10 @@ function adopt() {
                 <div class="nm-label mb-2">Voisins</div>
                 <ul class="divide-y divide-line rounded-lg border border-line text-sm">
                     <li v-for="(n, i) in data.neighbors" :key="i" class="flex items-center gap-3 px-3 py-2">
-                        <Plug class="size-4 text-muted" />
-                        <span class="nm-mono w-24 shrink-0">{{ n.interface }}</span>
-                        <span class="flex-1 truncate">{{ n.identity || n.address || n.mac }}</span>
-                        <span class="text-xs text-muted">{{ n.board }}</span>
+                        <Plug class="size-4 shrink-0 text-muted" />
+                        <span class="nm-mono w-20 shrink-0 truncate" :title="n.interface">{{ ifaceShort(n.interface) }}</span>
+                        <span class="min-w-0 flex-1 truncate" :title="n.identity || n.address || n.mac">{{ n.identity || n.address || n.mac }}</span>
+                        <span class="max-w-28 shrink-0 truncate text-xs text-muted" :title="n.board">{{ n.board }}</span>
                     </li>
                 </ul>
             </div>

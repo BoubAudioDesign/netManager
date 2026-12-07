@@ -1,6 +1,9 @@
 <?php
 
+use App\Http\Controllers\AccessController;
 use App\Http\Controllers\AuthController;
+use App\Http\Controllers\EndpointController;
+use App\Http\Controllers\NetworkUserController;
 use App\Http\Controllers\ClientController;
 use App\Http\Controllers\CredentialController;
 use App\Http\Controllers\DashboardController;
@@ -36,17 +39,22 @@ Route::middleware('auth')->group(function () {
     Route::get('/vlans', [VlanController::class, 'index']);
     Route::get('/router', [RouterController::class, 'index']);
     Route::get('/journal', [JournalController::class, 'index']);
+    Route::get('/access', [AccessController::class, 'index']);
     Route::get('/jobs/{job}', [JobController::class, 'show']);
 
     // ---- Exploitation
     Route::middleware('role:operator')->group(function () {
         Route::post('/devices/{device}/sync', [DeviceController::class, 'sync']);
         Route::post('/devices/{device}/test', [DeviceController::class, 'test']);
-        Route::post('/devices/{device}/adopt', [DeviceController::class, 'adopt']);
+        Route::post('/devices/{device}/snmp', [DeviceController::class, 'snmp']);
+        Route::post('/devices/{device}/adopt',[DeviceController::class, 'adopt']);
         Route::post('/devices/{device}/ignore', [DeviceController::class, 'ignore']);
         Route::put('/devices/{device}/position', [DeviceController::class, 'position']);
-        Route::put('/devices/{device}/interfaces/{interface}', [InterfaceController::class, 'update'])->scopeBindings();
+        Route::put('/topology/positions', [TopologyController::class, 'positions']);
+        Route::put('/devices/{device}/interfaces/bulk', [InterfaceController::class, 'bulk']);
+        Route::put('/devices/{device}/interfaces/{interface}',[InterfaceController::class, 'update'])->scopeBindings();
         Route::post('/devices/{device}/interfaces/{interface}/poe-cycle', [InterfaceController::class, 'poeCycle'])->scopeBindings();
+        Route::put('/devices/{device}/poe', [InterfaceController::class, 'poeGlobal']);
         Route::post('/discovery/run', [DeviceController::class, 'discover']);
         Route::post('/jobs/{job}/confirm', [JobController::class, 'confirm']);
 
@@ -58,6 +66,13 @@ Route::middleware('auth')->group(function () {
         Route::put('/vlans/{vlan}', [VlanController::class, 'update']);
         Route::delete('/vlans/{vlan}', [VlanController::class, 'destroy']);
         Route::post('/vlans/propagate', [VlanController::class, 'propagate']);
+
+        Route::post('/access/endpoints', [EndpointController::class, 'store']);
+        Route::put('/access/endpoints/{endpoint}', [EndpointController::class, 'update']);
+        Route::delete('/access/endpoints/{endpoint}', [EndpointController::class, 'destroy']);
+        Route::post('/access/users', [NetworkUserController::class, 'store']);
+        Route::put('/access/users/{networkUser}', [NetworkUserController::class, 'update']);
+        Route::delete('/access/users/{networkUser}', [NetworkUserController::class, 'destroy']);
     });
 
     // ---- Administration
@@ -68,6 +83,9 @@ Route::middleware('auth')->group(function () {
 
         Route::get('/settings', [SettingsController::class, 'index']);
         Route::put('/settings', [SettingsController::class, 'update']);
+        Route::put('/settings/snmp', [SettingsController::class, 'snmp']);
+        Route::post('/settings/snmp/configure-all', [SettingsController::class, 'snmpConfigureAll']);
+        Route::put('/access/settings', [AccessController::class, 'settings']);
         Route::post('/credentials', [CredentialController::class, 'store']);
         Route::put('/credentials/{credential}', [CredentialController::class, 'update']);
         Route::delete('/credentials/{credential}', [CredentialController::class, 'destroy']);

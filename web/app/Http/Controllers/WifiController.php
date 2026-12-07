@@ -17,8 +17,25 @@ class WifiController extends Controller
 {
     public function index()
     {
-        $networks = WifiNetwork::with('controller:id,name')->orderByDesc('is_temporary')->orderBy('ssid')->get()
-            ->map(fn (WifiNetwork $n) => $n->toArray() + ['has_passphrase' => (bool) $n->passphrase]);
+        // réseaux des contrôleurs ignorés (fiche en double d'un routeur…) : non affichés
+        $all = WifiNetwork::with('controller:id,name,adoption_state')
+            ->where(fn ($q) => $q->whereNull('controller_device_id')
+                ->orWhereHas('controller', fn ($c) => $c->where('adoption_state', '!=', 'ignored')))
+            ->orderByDesc('is_temporary')->orderBy('ssid')->orderBy('name')->get();
+
+        // un SSID décliné en plusieurs configurations CAPsMAN (2,4 / 5 GHz…) sur un même contrôleur : une seule ligne
+        $networks = $all->groupBy(fn (WifiNetwork $n) => self::groupKey($n))->map(function ($group) {
+            $n = $group->first();
+
+            return $n->toArray() + [
+                'has_passphrase' => (bool) $n->passphrase,
+                'group_ids' => $group->pluck('id')->all(),
+                'group_names' => $group->pluck('name')->all(),
+                'bands' => self::bands($group->pluck('name')->all()),
+                'state' => $group->contains(fn ($m) => $m->state === 'error') ? 'error' : $n->state,
+                'last_error' => $group->pluck('last_error')->filter()->first(),
+            ];
+        })->values();
 
         $aps = Device::where('role', 'ap')->where('adoption_state', '!=', 'ignored')
             ->withCount(['clients as clients_count' => fn ($q) => $q->where('online', true)])
@@ -41,6 +58,42 @@ class WifiController extends Controller
             'controllers' => $controllers,
             'vlans' => Vlan::orderBy('vid')->get(['vid', 'name']),
         ]);
+    }
+
+    /** Configurations d'un même réseau : même contrôleur, SSID, VLAN, sécurité et caractère temporaire. */
+    private static function groupKey(WifiNetwork $n): string
+    {
+        return implode('|', [$n->controller_device_id, $n->ssid, $n->vlan_vid, $n->security, (int) $n->is_temporary,
+            $n->is_temporary ? $n->id : '']);
+    }
+
+    /** « 2,4 GHz », « 5 GHz » d'après les noms de configuration (CFG-Regie2.4, CFG-Regie5, …-2G / -5G). */
+    private static function bands(array $names): array
+    {
+        $bands = [];
+        foreach ($names as $name) {
+            $s = strtolower((string) $name);
+            if (preg_match('/2[.,]?4|2g|24g/', $s)) {
+                $bands['2,4 GHz'] = true;
+            } elseif (preg_match('/(^|[^0-9])5(g|ghz)?($|[^0-9])/', $s)) {
+                $bands['5 GHz'] = true;
+            }
+        }
+
+        return array_keys($bands);
+    }
+
+    /** Autres configurations du même réseau (modifiées / supprimées avec lui). */
+    private static function siblings(WifiNetwork $network)
+    {
+        if ($network->is_temporary) {
+            return collect();
+        }
+
+        return WifiNetwork::where('id', '!=', $network->id)->where('controller_device_id', $network->controller_device_id)
+            ->where('ssid', $network->ssid)->where('security', $network->security)->where('is_temporary', false)
+            ->where(fn ($q) => $network->vlan_vid === null ? $q->whereNull('vlan_vid') : $q->where('vlan_vid', $network->vlan_vid))
+            ->get();
     }
 
     private function validated(Request $request, ?WifiNetwork $network = null): array
@@ -112,7 +165,17 @@ class WifiController extends Controller
 
     public function update(Request $request, WifiNetwork $network)
     {
-        $network->update($this->validated($request, $network));
+        $siblings = self::siblings($network);  // avant modification (SSID / VLAN d'origine)
+        $data = $this->validated($request, $network);
+        $network->update($data);
+        // mêmes réglages sur les autres configurations du réseau (bandes 2,4 / 5 GHz), nom de configuration conservé
+        foreach ($siblings as $s) {
+            $s->update(collect($data)->except(['name', 'controller_device_id'])->all()
+                + ['state' => $network->is_temporary && $network->starts_at?->isFuture() ? 'scheduled' : 'activating']);
+            if ($s->state === 'activating') {
+                Jobs::dispatch('wifi_apply', $s->controller, ['network_id' => $s->id, 'action' => 'upsert']);
+            }
+        }
 
         if ($network->is_temporary && $network->starts_at?->isFuture()) {
             $network->update(['state' => 'scheduled']);
@@ -126,16 +189,24 @@ class WifiController extends Controller
 
     public function destroy(WifiNetwork $network)
     {
+        foreach (self::siblings($network) as $s) {  // toutes les configurations du réseau
+            $this->destroyOne($s);
+        }
+        $this->destroyOne($network);
+
+        return back()->with('success', "Suppression du SSID « {$network->ssid} » en cours.");
+    }
+
+    private function destroyOne(WifiNetwork $network): void
+    {
         if (in_array($network->state, ['draft', 'scheduled', 'expired'], true) || ! $network->controller) {
             Jobs::audit('wifi.delete', $network->ssid);
             $network->delete();
 
-            return back()->with('success', 'Réseau supprimé.');
+            return;
         }
 
         $network->update(['state' => 'deleting']);
         Jobs::dispatch('wifi_apply', $network->controller, ['network_id' => $network->id, 'action' => 'delete', 'remove' => true]);
-
-        return back()->with('success', "Suppression du SSID « {$network->ssid} » en cours.");
     }
 }

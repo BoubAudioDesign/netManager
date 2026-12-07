@@ -1,5 +1,5 @@
 <script setup>
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import { Head, router, useForm } from '@inertiajs/vue3';
 import { KeyRound, Plus, Puzzle, Trash2, Users } from 'lucide-vue-next';
 import Card from '../../Components/ui/Card.vue';
@@ -10,13 +10,43 @@ import Modal from '../../Components/ui/Modal.vue';
 import Toggle from '../../Components/ui/Toggle.vue';
 import Badge from '../../Components/ui/Badge.vue';
 import EmptyState from '../../Components/ui/EmptyState.vue';
+import { ago } from '../../lib/format';
+import { useAutoRefresh } from '../../lib/useAutoRefresh';
+import SortTh from '../../Components/ui/SortTh.vue';
+import { useSort } from '../../lib/useSort';
 
-const props = defineProps({ tab: String, settings: Object, devices: Array, credentials: Array, users: Array, plugins: Object });
+const props = defineProps({
+    tab: String, settings: Object, devices: Array, credentials: Array, users: Array, plugins: Object,
+    snmp: Object, snmpDevices: Array,
+});
 const tab = ref(props.tab || 'general');
 
 // --- Général
 const general = useForm({ ...props.settings });
 const saveGeneral = () => general.put('/settings', { preserveScroll: true });
+
+// --- Temps réel (SNMP)
+const snmp = useForm({ ...props.snmp });
+const saveSnmp = () => snmp.put('/settings/snmp', { preserveScroll: true });
+const snmpBusy = ref(false);
+function configureAll(all = false) {
+    const n = props.snmpDevices.filter((d) => d.configurable && (all || d.snmp_state !== 'ok')).length;
+    if (!n) return;
+    if (!confirm(`Configurer l'agent SNMP et les traps sur ${n} équipement(s) ?\n(communauté en lecture seule, traps vers ${props.snmp.snmp_trap_host})`)) return;
+    snmpBusy.value = true;
+    router.post('/settings/snmp/configure-all', { all }, { preserveScroll: true, onFinish: () => (snmpBusy.value = false) });
+}
+function generateCommunity() {
+    const a = new Uint8Array(8);
+    crypto.getRandomValues(a);
+    snmp.snmp_community = 'nm' + [...a].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+const SNMP_STATES = { ok: ['green', 'Temps réel actif'], configured: ['blue', 'Configuré'], error: ['amber', 'En erreur'] };
+const snmpSort = useSort(() => props.snmpDevices, 'settings-snmp');
+const credSort = useSort(() => props.credentials, 'settings-credentials');
+const userSort = useSort(() => props.users, 'settings-users');
+const pendingSnmp = computed(() => props.snmpDevices.filter((d) => d.configurable && d.snmp_state !== 'ok').length);
+useAutoRefresh(['snmpDevices'], { ms: 10000, paused: () => tab.value !== 'realtime' });
 
 // --- Identifiants
 const credModal = ref(false);
@@ -63,6 +93,7 @@ function deleteUser(u) {
         <div class="px-4 pt-2">
             <Tabs v-model="tab" :tabs="[
                 { key: 'general', label: 'Découverte & collecte' },
+                { key: 'realtime', label: 'Temps réel (SNMP)' },
                 { key: 'credentials', label: 'Identifiants', count: credentials.length },
                 { key: 'users', label: 'Utilisateurs', count: users.length },
                 { key: 'plugins', label: 'Plug-ins', count: plugins.plugins.length },
@@ -95,15 +126,79 @@ function deleteUser(u) {
             <Field label="Intervalle de découverte (secondes, 0 = manuel)" :error="general.errors.discovery_interval">
                 <input v-model.number="general.discovery_interval" type="number" min="0" class="nm-input" />
             </Field>
+            <Field label="Client hors ligne après (minutes)" hint="Sans être revu (wifi, table MAC, ARP active) ; au moins deux collectes"
+                :error="general.errors.client_offline_minutes">
+                <input v-model.number="general.client_offline_minutes" type="number" min="2" class="nm-input" />
+            </Field>
+            <Field label="Suppression des clients hors ligne (jours, 0 = jamais)" hint="Les clients renommés sont conservés"
+                :error="general.errors.client_retention_days">
+                <input v-model.number="general.client_retention_days" type="number" min="0" class="nm-input" />
+            </Field>
             <div class="sm:col-span-2"><Button type="submit" variant="primary" :loading="general.processing">Enregistrer</Button></div>
         </form>
+
+        <div v-else-if="tab === 'realtime'" class="space-y-6 p-5">
+            <p class="max-w-3xl text-sm text-muted">
+                Les équipements configurés sont interrogés en SNMP toutes les quelques secondes (état et vitesse des ports,
+                trafic, PoE, table MAC, disponibilité). Leurs traps (port connecté / déconnecté, redémarrage) déclenchent
+                une mise à jour immédiate. La collecte complète (configuration, VLAN, voisins…) devient alors moins fréquente.
+            </p>
+            <form class="grid max-w-3xl gap-5 sm:grid-cols-2" @submit.prevent="saveSnmp">
+                <Field label="Communauté SNMP (lecture seule)" hint="Propre à netManager ; à reconfigurer sur les équipements si elle change" :error="snmp.errors.snmp_community">
+                    <div class="flex gap-2">
+                        <input v-model="snmp.snmp_community" class="nm-input nm-mono" autocomplete="off" />
+                        <Button type="button" size="sm" @click="generateCommunity">Générer</Button>
+                    </div>
+                </Field>
+                <Field label="Adresse de réception des traps" hint="Adresse de ce serveur vue par les équipements (UDP 162)" :error="snmp.errors.snmp_trap_host">
+                    <input v-model="snmp.snmp_trap_host" class="nm-input nm-mono" />
+                </Field>
+                <Field label="Intervalle de sondage SNMP (secondes)" hint="5 à 300 ; 10 s par défaut" :error="snmp.errors.snmp_poll_interval">
+                    <input v-model.number="snmp.snmp_poll_interval" type="number" min="5" max="300" class="nm-input" />
+                </Field>
+                <Field label="Collecte complète des équipements suivis en SNMP (secondes)" hint="Configuration, VLAN, voisins… ; 900 s par défaut" :error="snmp.errors.poll_interval_snmp">
+                    <input v-model.number="snmp.poll_interval_snmp" type="number" min="300" class="nm-input" />
+                </Field>
+                <div class="sm:col-span-2"><Button type="submit" variant="primary" :loading="snmp.processing">Enregistrer</Button></div>
+            </form>
+
+            <div class="space-y-2">
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="nm-label mb-0">Équipements</span>
+                    <Button size="sm" variant="primary" :disabled="!pendingSnmp" :loading="snmpBusy" @click="configureAll(false)">
+                        Configurer les {{ pendingSnmp }} équipement(s) non suivis
+                    </Button>
+                    <Button size="sm" variant="ghost" :loading="snmpBusy" @click="configureAll(true)">Tout reconfigurer</Button>
+                </div>
+                <table class="nm-table rounded-lg border border-line">
+                    <thead><tr><SortTh :sort="snmpSort" k="name">Équipement</SortTh><SortTh :sort="snmpSort" k="plugin">Plug-in</SortTh>
+                        <SortTh :sort="snmpSort" k="snmp_state">Temps réel</SortTh><SortTh :sort="snmpSort" k="snmp_polled_at">Dernier sondage</SortTh>
+                        <SortTh :sort="snmpSort" k="snmp_error">Détail</SortTh></tr></thead>
+                    <tbody>
+                        <tr v-for="d in snmpSort.rows.value" :key="d.id" class="clickable" @click="router.visit(`/devices/${d.id}`)">
+                            <td class="font-medium">{{ d.name }} <span class="nm-mono text-xs text-muted">{{ d.host }}</span></td>
+                            <td>{{ d.plugin }}</td>
+                            <td>
+                                <Badge v-if="SNMP_STATES[d.snmp_state]" :tone="SNMP_STATES[d.snmp_state][0]">{{ SNMP_STATES[d.snmp_state][1] }}</Badge>
+                                <span v-else-if="['netgear', 'snmp'].includes(d.plugin)" class="text-xs text-muted">SNMP natif, en attente</span>
+                                <span v-else-if="d.configurable" class="text-xs text-muted">Non configuré</span>
+                                <span v-else class="text-xs text-muted">Non pris en charge</span>
+                            </td>
+                            <td>{{ d.snmp_polled_at ? ago(d.snmp_polled_at) : '—' }}</td>
+                            <td class="max-w-80 truncate text-xs text-warn" :title="d.snmp_error">{{ d.snmp_state === 'error' ? d.snmp_error : '' }}</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
 
         <template v-else-if="tab === 'credentials'">
             <div class="flex justify-end p-3"><Button variant="primary" :icon="Plus" @click="openCred()">Nouvel identifiant</Button></div>
             <table v-if="credentials.length" class="nm-table">
-                <thead><tr><th>Nom</th><th>Utilisateur</th><th>Port</th><th>Chiffrement</th><th /></tr></thead>
+                <thead><tr><SortTh :sort="credSort" k="name">Nom</SortTh><SortTh :sort="credSort" k="username">Utilisateur</SortTh>
+                    <SortTh :sort="credSort" k="port">Port</SortTh><SortTh :sort="credSort" k="use_tls">Chiffrement</SortTh><th /></tr></thead>
                 <tbody>
-                    <tr v-for="c in credentials" :key="c.id" class="clickable" @click="openCred(c)">
+                    <tr v-for="c in credSort.rows.value" :key="c.id" class="clickable" @click="openCred(c)">
                         <td class="font-medium">{{ c.name }}</td>
                         <td>{{ c.username }}</td>
                         <td>{{ c.port || 'défaut' }}</td>
@@ -118,9 +213,10 @@ function deleteUser(u) {
         <template v-else-if="tab === 'users'">
             <div class="flex justify-end p-3"><Button variant="primary" :icon="Plus" @click="openUser()">Nouvel utilisateur</Button></div>
             <table v-if="users.length" class="nm-table">
-                <thead><tr><th>Nom</th><th>E-mail</th><th>Rôle</th><th /></tr></thead>
+                <thead><tr><SortTh :sort="userSort" k="name">Nom</SortTh><SortTh :sort="userSort" k="email">E-mail</SortTh>
+                    <SortTh :sort="userSort" k="role">Rôle</SortTh><th /></tr></thead>
                 <tbody>
-                    <tr v-for="u in users" :key="u.id" class="clickable" @click="openUser(u)">
+                    <tr v-for="u in userSort.rows.value" :key="u.id" class="clickable" @click="openUser(u)">
                         <td class="font-medium">{{ u.name }}</td>
                         <td>{{ u.email }}</td>
                         <td><Badge :tone="u.role === 'admin' ? 'blue' : 'gray'">{{ ROLES[u.role] }}</Badge></td>
@@ -156,7 +252,8 @@ function deleteUser(u) {
             <Field label="Nom" :error="cred.errors.name" class="sm:col-span-2"><input v-model="cred.name" class="nm-input" required /></Field>
             <Field label="Utilisateur" :error="cred.errors.username"><input v-model="cred.username" class="nm-input" autocomplete="off" /></Field>
             <Field label="Mot de passe" :hint="credEditing ? 'Vide : inchangé' : ''"><input v-model="cred.secret" type="password" class="nm-input" autocomplete="new-password" /></Field>
-            <Field label="Port" hint="Vide : MikroTik 8728/8729, switches HP 22 (SSH). 23 = Telnet."><input v-model.number="cred.port" type="number" class="nm-input" /></Field>
+            <p class="text-xs text-muted sm:col-span-2">SNMP (Netgear, générique) : mettre la communauté en lecture/écriture dans « Mot de passe » ; port vide = 161.</p>
+            <Field label="Port" hint="Vide : MikroTik 8728/8729, HP 22 (SSH), SNMP 161. 23 = Telnet."><input v-model.number="cred.port" type="number" class="nm-input" /></Field>
             <div class="flex items-end pb-2"><Toggle v-model="cred.use_tls" label="TLS (API-SSL MikroTik)" /></div>
         </form>
         <template #footer>

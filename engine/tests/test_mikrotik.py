@@ -222,7 +222,9 @@ def test_temp_ssid_lifecycle(make_plugin):
     cfg = fake.row("/caps-man/configuration", name="nm-guest")
     assert cfg["datapath.vlan-id"] == 30 and cfg["security.passphrase"] == "bienvenue"
     assert fake.tables["/caps-man/provisioning"][0]["slave-configurations"] == "nm-guest"
-    assert fake.calls[-1][1] == "provision"
+    prov = fake.row("/system/scheduler", name="nm-provision")
+    assert prov["interval"] == "1s" and "remote-cap provision" in prov["on-event"]  # asynchrone
+    assert not any(c[1] == "provision" for c in fake.calls)  # plus d'appel bloquant
     sched = fake.row("/system/scheduler", name="nm-expire-nm-guest")
     assert sched["start-date"] == "2026-12-01" and sched["start-time"] == "18:00:00"  # GMT+1
     assert "access-list add" in sched["on-event"]
@@ -248,3 +250,17 @@ def test_cap_enable(make_plugin):
     assert p.apply([{"op": "cap.enable", "controller": "10.0.0.1"}]).applied
     cap = fake.tables["/interface/wireless/cap"][0]
     assert cap["enabled"] is True and cap["interfaces"] == "wlan1,wlan2" and cap["bridge"] == "bridgeLocal"
+
+
+def test_capsman_numeric_passphrase_is_text():
+    from nm_plugins.mikrotik.capsman import _txt
+    assert _txt(12345678) == "12345678" and _txt(None) is None and _txt("") is None
+
+
+def test_arp_active():
+    from nm_plugins.mikrotik.plugin import arp_active
+    assert arp_active({"status": "reachable"}) and arp_active({"status": "delay"})
+    assert not arp_active({"status": "stale"}) and not arp_active({"status": "failed"})
+    assert arp_active({"complete": "true", "dynamic": "true"})          # RouterOS 6
+    assert not arp_active({"complete": "false", "dynamic": "true"})
+    assert not arp_active({"complete": "true", "dynamic": "false"})     # entrée statique : ne prouve rien

@@ -26,6 +26,7 @@ REG = "/caps-man/registration-table"
 ACL = "/caps-man/access-list"
 SCHED = "/system/scheduler"
 CAP = "/interface/wireless/cap"
+PROVISION_TASK = "nm-provision"
 
 MAC_RE = re.compile(r"([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})")
 IP_RE = re.compile(r"(\d{1,3}(?:\.\d{1,3}){3})")
@@ -43,6 +44,11 @@ def parse_gmt_offset(value: Any) -> int:
         return 0
     seconds = int(m.group(2)) * 3600 + int(m.group(3)) * 60
     return -seconds if m.group(1) == "-" else seconds
+
+
+def _txt(value: Any) -> str | None:
+    """L'API RouterOS renvoie les valeurs purement numériques comme des entiers (mot de passe « 12345678 »)."""
+    return None if value is None or value == "" else str(value)
 
 
 def _same(current: Any, wanted: Any) -> bool:
@@ -119,9 +125,9 @@ class Capsman:
             vlan = to_int(c.get("datapath.vlan-id")) or to_int(datapaths.get(c.get("datapath"), {}).get("vlan-id"))
             passphrase = c.get("security.passphrase") or securities.get(c.get("security"), {}).get("passphrase")
             ssids.append(WifiSsid(
-                name=c.get("name"), ssid=c.get("ssid"), vlan=vlan,
+                name=_txt(c.get("name")), ssid=_txt(c.get("ssid")), vlan=vlan,
                 security="wpa2-psk" if passphrase else "open",
-                passphrase=passphrase or None, hidden=ros_bool(c.get("hide-ssid")),
+                passphrase=_txt(passphrase), hidden=ros_bool(c.get("hide-ssid")),
             ))
         return aps, clients, ssids
 
@@ -147,11 +153,21 @@ class Capsman:
         return changes
 
     def _reprovision(self) -> list[Change]:
-        ids = [r[".id"] for r in self.ros.print(RC) if r.get(".id")]
-        if not ids:
+        """Re-provisioning en tâche de fond sur le routeur : la commande synchrone
+        (/caps-man remote-cap provision) attend chaque borne et dépasse le délai de l'API dès
+        qu'il y en a plusieurs. Une tâche planifiée à usage unique s'exécute dans la seconde,
+        se supprime puis lance le provisioning."""
+        if not self.ros.print(RC):
             return []
-        return [Change("Re-provisioning des bornes (courte coupure des clients wifi)", RC, "call",
-                       {"numbers": ",".join(ids)}, command="provision")]
+        changes = [Change("Nettoyage d'un re-provisioning précédent", SCHED, "remove", {}, target_id=r[".id"])
+                   for r in safe(lambda: self.ros.print(SCHED), []) if r.get("name") == PROVISION_TASK]
+        changes.append(Change(
+            "Re-provisioning des bornes en arrière-plan (courte coupure des clients wifi)", SCHED, "add",
+            {"name": PROVISION_TASK, "interval": "1s", "comment": "netManager",
+             "on-event": f'/system scheduler remove [find name="{PROVISION_TASK}"]; '
+                         f'/caps-man remote-cap provision [find]'},
+        ))
+        return changes
 
     def op_ssid_upsert(self, op: dict[str, Any]) -> list[Change]:
         name = op["name"]
@@ -196,7 +212,7 @@ class Capsman:
         changes = self._provisioning(name, add=False)
         if changes:
             changes += self._reprovision()
-            changes.append(Change("Attente de la suppression des interfaces virtuelles", "", "wait", {"seconds": 3}))
+            changes.append(Change("Attente de la suppression des interfaces virtuelles", "", "wait", {"seconds": 10}))
         cfg = next((c for c in self.ros.print(CFG) if c.get("name") == name), None)
         if cfg:
             changes.append(Change(f"Suppression de la configuration {name}", CFG, "remove", {},

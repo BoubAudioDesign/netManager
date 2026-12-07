@@ -73,3 +73,14 @@ export const ADOPTION_LABELS = {
     adopting: 'Adoption…',
     ignored: 'Ignoré',
 };
+
+/** Nom d'interface abrégé : GigabitEthernet1/0/2 → GE1/0/2, Ten-GigabitEthernet1/0/49 → XGE1/0/49. */
+const IFACE_ABBR = [
+    [/^Ten-GigabitEthernet/i, 'XGE'], [/^FortyGigE/i, 'FGE'], [/^HundredGigE/i, 'HGE'], [/^M-GigabitEthernet/i, 'MGE'],
+    [/^GigabitEthernet/i, 'GE'], [/^FastEthernet/i, 'FE'], [/^Bridge-Aggregation/i, 'BAGG'], [/^Vlan-interface/i, 'Vlan'],
+];
+export function ifaceShort(name) {
+    if (!name) return '';
+    for (const [re, abbr] of IFACE_ABBR) if (re.test(name)) return name.replace(re, abbr);
+    return name;
+}

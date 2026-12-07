@@ -14,6 +14,9 @@ import DeviceForm from '../../Components/DeviceForm.vue';
 import { ADOPTION_LABELS, ROLE_LABELS, uptime } from '../../lib/format';
 import { http } from '../../lib/api';
 import { runJob } from '../../lib/useJobFlow';
+import { useAutoRefresh } from '../../lib/useAutoRefresh';
+import SortTh from '../../Components/ui/SortTh.vue';
+import { useSort } from '../../lib/useSort';
 import { router } from '@inertiajs/vue3';
 
 const props = defineProps({ devices: Array, credentials: Array, plugins: Array, hasSeed: Boolean });
@@ -28,6 +31,7 @@ const drawer = ref(null);
 const showForm = ref(false);
 const discovering = ref(false);
 const adopting = ref(null);
+useAutoRefresh(['devices'], { ms: 10000, paused: () => showForm.value });
 
 const tabs = computed(() => [
     { key: 'all', label: 'Tous', count: props.devices.filter((d) => d.adoption_state !== 'ignored').length },
@@ -47,6 +51,11 @@ const filtered = computed(() => {
         if (['router', 'switch', 'ap'].includes(tab.value) && d.role !== tab.value) return false;
         return !s || [d.name, d.host, d.model, d.mac].some((v) => v && v.toLowerCase().includes(s));
     });
+});
+
+const sort = useSort(filtered, 'devices', {
+    state: (d) => (d.adoption_state === 'managed' ? d.status : d.adoption_state),
+    ports: (d) => d.ports_total ? d.ports_up : null,
 });
 
 function discover() {
@@ -91,10 +100,15 @@ function ignore(d) {
         <div class="overflow-x-auto">
             <table v-if="filtered.length" class="nm-table">
                 <thead>
-                    <tr><th>Nom</th><th>État</th><th>Modèle</th><th>Adresse IP</th><th>Version</th><th>Ports</th><th>Clients</th><th>Uptime</th><th /></tr>
+                    <tr>
+                        <SortTh :sort="sort" k="name">Nom</SortTh><SortTh :sort="sort" k="state">État</SortTh>
+                        <SortTh :sort="sort" k="model">Modèle</SortTh><SortTh :sort="sort" k="host">Adresse IP</SortTh>
+                        <SortTh :sort="sort" k="os_version">Version</SortTh><SortTh :sort="sort" k="ports">Ports</SortTh>
+                        <SortTh :sort="sort" k="clients_count">Clients</SortTh><SortTh :sort="sort" k="uptime_seconds">Uptime</SortTh><th />
+                    </tr>
                 </thead>
                 <tbody>
-                    <tr v-for="d in filtered" :key="d.id" class="clickable" @click="drawer = d.id">
+                    <tr v-for="d in sort.rows.value" :key="d.id" class="clickable" @click="drawer = d.id">
                         <td>
                             <div class="flex items-center gap-3">
                                 <DeviceIcon :role="d.role" size="sm" />

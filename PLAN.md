@@ -167,6 +167,7 @@ Interface **simple et épurée, dans l'esprit de UniFi Network** :
 - **Modifications** : formulaires courts, prévisualisation du diff avant application,
   notifications de progression des jobs (toasts).
 - Responsive (consultation sur tablette / mobile), en français.
+- permettre un tri sur les colonnes des tableaux.
 
 ---
 

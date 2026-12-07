@@ -14,11 +14,15 @@ class InterfaceController extends Controller
     {
         $data = $request->validate([
             'admin_up' => ['sometimes', 'boolean'],
+            'mac_auth' => ['sometimes', 'boolean'],
+            'mac_auth_multi_vlan' => ['sometimes', 'boolean'],
             'mode' => ['nullable', 'in:access,trunk'],
             'pvid' => ['nullable', 'integer', 'between:1,4094'],
             'tagged_vlans' => ['array'],
             'tagged_vlans.*' => ['integer', 'between:1,4094'],
             'poe_mode' => ['nullable', 'in:auto-on,forced-on,off'],
+            'poe_priority' => ['nullable', 'in:low,high,critical'],
+            'poe_max_w' => ['nullable', 'numeric', 'between:0.1,100'],
             'force' => ['boolean'],
             'dry_run' => ['boolean'],
         ]);
@@ -29,6 +33,89 @@ class InterfaceController extends Controller
         }
 
         $job = Jobs::dispatch('apply', $device, ['ops' => $ops, 'dry_run' => (bool) ($data['dry_run'] ?? true)]);
+
+        return response()->json(['job' => $job]);
+    }
+
+    /**
+     * Modification groupée : les champs fournis s'appliquent à tous les ports sélectionnés, les champs absents
+     * ne sont pas modifiés. Une seule tâche ; en cas d'erreur, tout est annulé.
+     */
+    public function bulk(Request $request, Device $device)
+    {
+        $data = $request->validate([
+            'interfaces' => ['required', 'array', 'min:1'],
+            'interfaces.*' => ['integer'],
+            'admin_up' => ['sometimes', 'boolean'],
+            'mac_auth' => ['sometimes', 'boolean'],
+            'mac_auth_multi_vlan' => ['sometimes', 'boolean'],
+            'mode' => ['nullable', 'in:access,trunk'],
+            'pvid' => ['nullable', 'required_with:mode', 'integer', 'between:1,4094'],
+            'tagged_vlans' => ['array'],
+            'tagged_vlans.*' => ['integer', 'between:1,4094'],
+            'poe_mode' => ['nullable', 'in:auto-on,forced-on,off'],
+            'poe_priority' => ['nullable', 'in:low,high,critical'],
+            'poe_max_w' => ['nullable', 'numeric', 'between:0.1,100'],
+            'force' => ['boolean'],
+            'dry_run' => ['boolean'],
+        ]);
+
+        $form = collect($data)->except(['interfaces', 'dry_run'])->all();
+        if (empty($form['mode'])) {
+            unset($form['mode'], $form['pvid'], $form['tagged_vlans']);
+        }
+        if (! ($device->facts['mac_auth_supported'] ?? false)) {
+            unset($form['mac_auth'], $form['mac_auth_multi_vlan']);
+        }
+
+        $ops = [];
+        $skipped = [];
+        $ports = $device->interfaces()->whereIn('id', $data['interfaces'])->where('physical', true)->orderBy('position')->get();
+        foreach ($ports as $if) {
+            $f = $form;
+            // l'authentification MAC ne s'active que sur un port d'accès (actuel ou demandé)
+            $access = ($f['mode'] ?? $if->mode) === 'access';
+            if (! empty($f['mac_auth']) && ! $access) {
+                unset($f['mac_auth'], $f['mac_auth_multi_vlan']);
+                $skipped[] = $if->name;
+            }
+            array_push($ops, ...PortOps::fromForm($if, $f));
+        }
+        if (! $ops) {
+            return response()->json(['message' => 'Aucune modification à appliquer : les ports sont déjà dans cet état.'], 422);
+        }
+
+        $job = Jobs::dispatch('apply', $device, ['ops' => $ops, 'dry_run' => (bool) ($data['dry_run'] ?? true)]);
+
+        return response()->json(['job' => $job, 'skipped' => $skipped]);
+    }
+
+    /** Options PoE globales de l'équipement (décrites par le plug-in dans facts.poe.options). */
+    public function poeGlobal(Request $request, Device $device)
+    {
+        $options = collect($device->facts['poe']['options'] ?? []);
+        abort_if($options->isEmpty(), 422, 'Options PoE globales non disponibles pour cet équipement.');
+
+        $data = $request->validate([
+            'settings' => ['array'],
+            'enable_all' => ['boolean'],
+            'disable_all' => ['boolean'],
+            'dry_run' => ['boolean'],
+        ]);
+        $settings = [];
+        foreach ($options as $opt) {
+            if (! array_key_exists($opt['key'], $data['settings'] ?? [])) {
+                continue;
+            }
+            $value = $data['settings'][$opt['key']];
+            $settings[$opt['key']] = $opt['type'] === 'int' ? (int) $value : (bool) $value;
+        }
+
+        $job = Jobs::dispatch('apply', $device, [
+            'ops' => [['op' => 'poe.global', 'settings' => $settings,
+                'enable_all' => (bool) ($data['enable_all'] ?? false), 'disable_all' => (bool) ($data['disable_all'] ?? false)]],
+            'dry_run' => (bool) ($data['dry_run'] ?? true),
+        ]);
 
         return response()->json(['job' => $job]);
     }

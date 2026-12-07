@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Credential;
 use App\Models\Device;
+use App\Models\Endpoint;
 use App\Models\NetJob;
 use App\Models\Vlan;
 use App\Support\Jobs;
@@ -14,7 +15,7 @@ use Inertia\Inertia;
 
 class DeviceController extends Controller
 {
-    public const PLUGINS = ['mikrotik', 'procurve', 'comware', 'snmp'];
+    public const PLUGINS = ['mikrotik', 'procurve', 'comware', 'netgear', 'snmp'];
 
     public function index()
     {
@@ -46,20 +47,28 @@ class DeviceController extends Controller
     private function details(Device $device): array
     {
         $device->load(['interfaces', 'neighbors.remoteDevice:id,name,role', 'credential:id,name', 'controller:id,name']);
+        $clients = $device->clients()->where('online', true)->orderBy('interface_name')->get();
+        $active = self::activeVlans($device, $clients);
+        $endpoints = self::endpointNames($device, $clients);
 
         return [
             'device' => Presenter::device($device) + [
                 'credential' => $device->credential?->name,
                 'controller' => $device->controller?->only('id', 'name'),
             ],
-            'interfaces' => $device->interfaces->map(fn ($i) => Presenter::iface($i))->values(),
+            'interfaces' => $device->interfaces
+                ->map(fn ($i) => [
+                    'active_vlans' => ! $i->mac_auth ? [] : ($i->active_vlans ?? $active[$i->name] ?? []),
+                    'endpoint_names' => $endpoints[$i->name] ?? [],
+                ] + Presenter::iface($i))
+                ->values(),
             'neighbors' => $device->neighbors->map(fn ($n) => [
                 'interface' => $n->interface_name, 'identity' => $n->remote_identity, 'address' => $n->remote_address,
                 'mac' => $n->remote_mac, 'board' => $n->remote_board, 'platform' => $n->remote_platform,
                 'remote_interface' => $n->remote_interface,
                 'device' => $n->remoteDevice?->only('id', 'name', 'role'),
             ])->values(),
-            'clients' => $device->clients()->where('online', true)->orderBy('interface_name')->get(),
+            'clients' => $clients,
             'aps' => $device->isCapsmanController()
                 ? $device->managedAps()->withCount(['clients as clients_count' => fn ($q) => $q->where('online', true)])
                     ->orderBy('name')->get(['id', 'name', 'status', 'model', 'host', 'os_version', 'adoption_state'])
@@ -194,11 +203,86 @@ class DeviceController extends Controller
         return back()->with('success', "« {$device->name} » ignoré.");
     }
 
+    /** Supervision temps réel : configure l'agent SNMP et les traps sur l'équipement (prévisualisation puis application). */
+    public function snmp(Request $request, Device $device)
+    {
+        abort_unless($device->facts['snmp_configurable'] ?? false, 422, 'Configuration SNMP non prise en charge pour cet équipement.');
+        $job = Jobs::dispatch('apply', $device, [
+            'ops' => [['op' => 'snmp.configure']],
+            'dry_run' => $request->boolean('dry_run', true),
+        ]);
+
+        return response()->json(['job' => $job]);
+    }
+
     public function position(Request $request, Device $device)
     {
         $data = $request->validate(['x' => ['required', 'numeric'], 'y' => ['required', 'numeric']]);
         $device->update(['map_x' => $data['x'], 'map_y' => $data['y']]);
 
         return response()->noContent();
+    }
+
+    /**
+     * Noms des devices déclarés dans « Accès réseau » vus sur chaque port d'accès
+     * (clients de la table MAC et voisins LLDP/CDP), par port.
+     *
+     * @return array<string, list<string>>
+     */
+    private static function endpointNames(Device $device, $clients): array
+    {
+        // ports montants exclus (trop de MAC), sauf en authentification MAC : chaque MAC y est un device authentifié
+        $uplinks = $device->interfaces->where('is_uplink', true)->where('mac_auth', false)->pluck('name')->all();
+        $seen = []; // [port, mac_norm]
+        foreach ($clients as $c) {
+            if ($c->interface_name && ! in_array($c->interface_name, $uplinks, true) && ($n = Endpoint::normalizeMac($c->mac))) {
+                $seen[] = [$c->interface_name, $n];
+            }
+        }
+        foreach ($device->neighbors as $nb) {
+            if ($n = Endpoint::normalizeMac($nb->remote_mac)) {
+                $seen[] = [$nb->interface_name, $n];
+            }
+        }
+        if (! $seen) {
+            return [];
+        }
+        $names = Endpoint::whereIn('mac_norm', array_unique(array_column($seen, 1)))->pluck('name', 'mac_norm');
+
+        $out = [];
+        foreach ($seen as [$port, $norm]) {
+            if (isset($names[$norm]) && ! in_array($names[$norm], $out[$port] ?? [], true)) {
+                $out[$port][] = $names[$norm];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * VLAN actifs par port en authentification MAC, quand le plug-in ne lit pas les sessions de l'équipement :
+     * VLAN appris dans la table MAC du switch, à défaut le VLAN attribué au device autorisé (Accès réseau).
+     *
+     * @return array<string, list<int>>
+     */
+    private static function activeVlans(Device $device, $clients): array
+    {
+        $ports = $device->interfaces->where('mac_auth', true)->pluck('name')->all();
+        $onPorts = $clients->where('connection', 'wired')->whereIn('interface_name', $ports);
+        if ($onPorts->isEmpty()) {
+            return [];
+        }
+        $norms = $onPorts->map(fn ($c) => Endpoint::normalizeMac($c->mac))->filter()->values();
+        $endpoints = Endpoint::with('networkUser')->whereIn('mac_norm', $norms)->get()->keyBy('mac_norm');
+
+        $out = [];
+        foreach ($onPorts as $c) {
+            $vlan = $c->vlan ?: $endpoints->get(Endpoint::normalizeMac($c->mac))?->effectiveVlan();
+            if ($vlan) {
+                $out[$c->interface_name][] = (int) $vlan;
+            }
+        }
+
+        return array_map(fn ($v) => array_values(array_unique($v)), $out);
     }
 }

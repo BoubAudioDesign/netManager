@@ -16,7 +16,17 @@ from netmanager_engine.sdk import (
     PluginError,
     Vlan,
 )
-from netmanager_engine.sdk.cli import CliPlugin, cli_change, mikrotik_board, norm_mac, parse_kv, parse_uptime_words
+from netmanager_engine.sdk.cli import (
+    CliPlugin,
+    cli_change,
+    mikrotik_board,
+    neighbor_identity,
+    norm_mac,
+    parse_kv,
+    parse_uptime_words,
+    radius_params,
+    snmp_params,
+)
 
 from .parsers import (
     RunningConfig,
@@ -28,6 +38,7 @@ from .parsers import (
     parse_poe_brief,
     parse_port_counters,
     parse_running_config,
+    parse_snmp_server,
     port_kind,
     speed_from_mode,
 )
@@ -68,7 +79,7 @@ class ProcurvePlugin(CliPlugin):
             mac=norm_mac(system.get("Base MAC Addr") or local.get("Chassis Id")),
             role="switch",
             driver="procurve",
-            extra={"rom": system.get("ROM Version")},
+            extra={"rom": system.get("ROM Version"), "mac_auth_supported": True, "snmp_configurable": True},
         )
 
     def neighbors(self) -> list[Neighbor]:
@@ -81,9 +92,9 @@ class ProcurvePlugin(CliPlugin):
             platform, board = mikrotik_board(d.get("descr"))
             out.append(Neighbor(
                 interface=d.get("local") or "",
-                identity=d.get("name") or None,
+                identity=neighbor_identity(d.get("name"), d.get("chassis")),
                 address=d.get("address"),
-                mac=norm_mac(d.get("chassis")),
+                mac=norm_mac(d.get("chassis")) or norm_mac(d.get("port")),
                 platform=platform,
                 board=board,
                 remote_interface=d.get("port"),
@@ -119,6 +130,7 @@ class ProcurvePlugin(CliPlugin):
                 pvid=cfg.untagged_vlan(p.port),
                 tagged_vlans=tagged,
                 is_uplink=p.port in uplinks,
+                mac_auth=p.port in cfg.mac_auth,
                 poe_supported=pe is not None,
                 poe_mode=(("auto-on" if pe["enabled"] else "off") if pe else None),
                 poe_status=pe.get("status") if pe else None,
@@ -152,7 +164,44 @@ class ProcurvePlugin(CliPlugin):
             "vlan.ensure": self.op_vlan_propagate,
             "poe.set": self.op_poe_set,
             "poe.cycle": self.op_poe_cycle,
+            "port.set_mac_auth": self.op_set_mac_auth,
+            "snmp.configure": self.op_snmp_configure,
         }
+
+    def op_set_mac_auth(self, op: dict[str, Any]) -> list[Change]:
+        """Authentification MAC (« MAC Authentication ») avec VLAN attribué par le RADIUS."""
+        port, enabled = str(op["interface"]), bool(op["enabled"])
+        self._port(port)
+        cfg = self.config()
+        on, off = f"aaa port-access mac-based {port}", f"no aaa port-access mac-based {port}"
+        if (port in cfg.mac_auth) == enabled:
+            return []
+        if not enabled:
+            return [cli_change(f"Port {port} : authentification MAC désactivée", [off], [on])]
+        self._guard(port, op.get("force"))
+        server, secret = radius_params(op)
+        cmds: list[str] = []
+        rb = [off]
+        if server not in cfg.radius_hosts:
+            cmds.append(f'radius-server host {server} key "{secret}"')
+            rb.append(f"no radius-server host {server}")
+        cmds.append(on)
+        return [cli_change(f"Port {port} : authentification MAC (RADIUS {server})", cmds, rb, mask=[secret])]
+
+    def op_snmp_configure(self, op: dict[str, Any]) -> list[Change]:
+        """Supervision temps réel : communauté en lecture seule + destinataire des traps (link-change)."""
+        community, trap_host = snmp_params(op)
+        communities, receivers = parse_snmp_server(self.try_run("show snmp-server"))
+        cmds, rb = [], []
+        if community not in communities:
+            cmds.append(f'snmp-server community "{community}" operator restricted')
+            rb.insert(0, f'no snmp-server community "{community}"')
+        if (trap_host, community) not in receivers:
+            cmds.append(f'snmp-server host {trap_host} "{community}"')
+            rb.insert(0, f'no snmp-server host {trap_host} "{community}"')
+        if not cmds:
+            return []
+        return [cli_change(f"Supervision SNMP : lecture seule + traps vers {trap_host}", cmds, rb, mask=[community])]
 
     def _guard(self, port: str, force: bool | None) -> None:
         if not force and port in self._uplinks():
@@ -250,7 +299,9 @@ class ProcurvePlugin(CliPlugin):
         return changes
 
     def op_poe_set(self, op: dict[str, Any]) -> list[Change]:
-        port, mode = str(op["interface"]), op["mode"]
+        port, mode = str(op["interface"]), op.get("mode")
+        if not mode:
+            return []
         if mode not in POE_MODES:
             raise PluginError(f"Mode PoE invalide : {mode}")
         poe = parse_poe_brief(self.try_run("show power-over-ethernet brief"))

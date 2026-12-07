@@ -1,0 +1,16 @@
+name: snmp
+version: 0.1.0
+api_version: 1
+description: >-
+  Switch générique par SNMP (MIB standard IF / BRIDGE / Q-BRIDGE / LLDP / POWER-ETHERNET).
+  Lecture seule par défaut : option « write » pour autoriser les modifications.
+entrypoint: plugin:GenericSnmpPlugin
+vendors: []
+match: {}
+transports: [snmp]
+capabilities: [discovery, ports, vlans, trunk, poe]
+options:
+  type: object
+  properties:
+    version: {type: string, enum: ["2c", "3"], default: "2c", title: Version SNMP}
+    write: {type: boolean, default: false, title: Autoriser les modifications}

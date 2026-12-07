@@ -15,6 +15,7 @@ class Client extends Model
     {
         return [
             'online' => 'boolean',
+            'via_uplink' => 'boolean',
             'first_seen_at' => 'datetime',
             'last_seen_at' => 'datetime',
         ];

@@ -7,6 +7,8 @@ import Tabs from '../../Components/ui/Tabs.vue';
 import JobStatus from '../../Components/JobStatus.vue';
 import ChangeList from '../../Components/ChangeList.vue';
 import EmptyState from '../../Components/ui/EmptyState.vue';
+import SortTh from '../../Components/ui/SortTh.vue';
+import { useSort } from '../../lib/useSort';
 import { dateTime } from '../../lib/format';
 import { JOB_LABELS } from '../../lib/api';
 
@@ -15,6 +17,12 @@ const tab = ref(props.tab || 'jobs');
 const open = ref(null);
 const status = ref(props.status || '');
 watch(status, (s) => router.get('/journal', { tab: 'jobs', status: s || undefined }, { preserveState: true, replace: true }));
+
+const jobSort = useSort(() => props.jobs.data, 'journal-jobs', {
+    device: 'device.name', user: (j) => j.user?.name || 'Système',
+    duration: (j) => (j.started_at && j.finished_at ? new Date(j.finished_at) - new Date(j.started_at) : null),
+});
+const auditSort = useSort(() => props.audit, 'journal-audit', { user: (a) => a.user?.name || 'Système' });
 
 function duration(j) {
     if (!j.started_at || !j.finished_at) return '—';
@@ -37,9 +45,11 @@ function duration(j) {
         <template v-if="tab === 'jobs'">
             <div class="overflow-x-auto">
                 <table v-if="jobs.data.length" class="nm-table">
-                    <thead><tr><th /><th>Date</th><th>Tâche</th><th>Équipement</th><th>Par</th><th>État</th><th>Durée</th><th>Détail</th></tr></thead>
+                    <thead><tr><th /><SortTh :sort="jobSort" k="created_at">Date</SortTh><SortTh :sort="jobSort" k="type">Tâche</SortTh>
+                        <SortTh :sort="jobSort" k="device">Équipement</SortTh><SortTh :sort="jobSort" k="user">Par</SortTh>
+                        <SortTh :sort="jobSort" k="status">État</SortTh><SortTh :sort="jobSort" k="duration">Durée</SortTh><SortTh :sort="jobSort" k="error">Détail</SortTh></tr></thead>
                     <tbody>
-                        <template v-for="j in jobs.data" :key="j.id">
+                        <template v-for="j in jobSort.rows.value" :key="j.id">
                             <tr class="clickable" @click="open = open === j.id ? null : j.id">
                                 <td class="w-6"><ChevronRight :class="['size-4 text-muted transition', open === j.id && 'rotate-90']" /></td>
                                 <td>{{ dateTime(j.created_at) }}</td>
@@ -76,9 +86,10 @@ function duration(j) {
 
         <div v-else class="overflow-x-auto">
             <table v-if="audit.length" class="nm-table">
-                <thead><tr><th>Date</th><th>Utilisateur</th><th>Action</th><th>Cible</th><th>Détails</th></tr></thead>
+                <thead><tr><SortTh :sort="auditSort" k="created_at">Date</SortTh><SortTh :sort="auditSort" k="user">Utilisateur</SortTh>
+                    <SortTh :sort="auditSort" k="action">Action</SortTh><SortTh :sort="auditSort" k="target">Cible</SortTh><th>Détails</th></tr></thead>
                 <tbody>
-                    <tr v-for="a in audit" :key="a.id">
+                    <tr v-for="a in auditSort.rows.value" :key="a.id">
                         <td>{{ dateTime(a.created_at) }}</td>
                         <td>{{ a.user?.name || 'Système' }}</td>
                         <td class="nm-mono">{{ a.action }}</td>

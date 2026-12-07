@@ -1,0 +1,89 @@
+# Serveur virtuel netManager : authentification MAC (MAB) et attribution dynamique de VLAN.
+#
+#  - User-Name = adresse MAC (tous formats : 00:11:22:33:44:55, 00-11-…, 0011.2233.4455, 001122334455)
+#  - device connu, actif et non expiré  → Access-Accept + VLAN (Tunnel-Private-Group-Id)
+#  - device inconnu                     → VLAN « radius_default_vlan » s'il est défini, sinon Access-Reject
+#  - chaque tentative est enregistrée dans radius_auth_log (visible dans netManager → Accès réseau)
+server netmanager {
+	listen {
+		type = auth
+		ipaddr = *
+		port = 1812
+	}
+
+	listen {
+		type = acct
+		ipaddr = *
+		port = 1813
+	}
+
+	authorize {
+		if (&User-Name =~ /^([0-9a-f]{2})[-:.]?([0-9a-f]{2})[-:.]?([0-9a-f]{2})[-:.]?([0-9a-f]{2})[-:.]?([0-9a-f]{2})[-:.]?([0-9a-f]{2})$/i) {
+			update request {
+				&Tmp-String-0 := "%{tolower:%{1}%{2}%{3}%{4}%{5}%{6}}"
+			}
+		}
+		else {
+			update reply {
+				&Reply-Message := "netManager : authentification MAC uniquement"
+			}
+			reject
+		}
+
+		# VLAN du device (0 = accepté sans VLAN : celui du port)
+		update control {
+			&Tmp-String-1 := "%{nm_sql:SELECT COALESCE(e.vlan_vid, u.default_vlan_vid, 0) FROM endpoints e LEFT JOIN network_users u ON u.id = e.network_user_id WHERE e.mac_norm = '%{request:Tmp-String-0}' AND e.enabled = 1 AND (e.expires_at IS NULL OR e.expires_at > UTC_TIMESTAMP()) LIMIT 1}"
+		}
+
+		if (&control:Tmp-String-1 && &control:Tmp-String-1 != "") {
+			update control {
+				&Tmp-String-2 := "known"
+			}
+		}
+		else {
+			update control {
+				&Tmp-String-1 := "%{nm_sql:SELECT COALESCE(JSON_UNQUOTE(`value`), '') FROM settings WHERE `key` = 'radius_default_vlan'}"
+				&Tmp-String-2 := "unknown"
+			}
+			if (!&control:Tmp-String-1 || &control:Tmp-String-1 == "" || &control:Tmp-String-1 == "null") {
+				reject
+			}
+		}
+
+		update control {
+			&Auth-Type := Accept
+		}
+
+		if (&control:Tmp-String-1 != "0") {
+			update reply {
+				&Tunnel-Type := VLAN
+				&Tunnel-Medium-Type := IEEE-802
+				&Tunnel-Private-Group-Id := "%{control:Tmp-String-1}"
+			}
+		}
+	}
+
+	authenticate {
+	}
+
+	preacct {
+	}
+
+	accounting {
+		ok
+	}
+
+	post-auth {
+		update control {
+			&Tmp-String-3 := "%{nm_sql:INSERT INTO radius_auth_log (mac_norm, username, nas_ip, nas_port, nas_identifier, result, vlan, endpoint_id, created_at) VALUES ('%{request:Tmp-String-0}', LEFT('%{User-Name}', 64), '%{%{NAS-IP-Address}:-%{Packet-Src-IP-Address}}', LEFT('%{NAS-Port-Id}', 64), LEFT('%{NAS-Identifier}', 64), 'accept', LEFT('%{control:Tmp-String-1}', 8), (SELECT id FROM endpoints WHERE mac_norm = '%{request:Tmp-String-0}' LIMIT 1), UTC_TIMESTAMP())}"
+			&Tmp-String-4 := "%{nm_sql:UPDATE endpoints SET last_auth_at = UTC_TIMESTAMP(), last_nas_ip = '%{%{NAS-IP-Address}:-%{Packet-Src-IP-Address}}', last_port = LEFT('%{NAS-Port-Id}', 64), last_result = 'accept' WHERE mac_norm = '%{request:Tmp-String-0}'}"
+		}
+
+		Post-Auth-Type REJECT {
+			update control {
+				&Tmp-String-3 := "%{nm_sql:INSERT INTO radius_auth_log (mac_norm, username, nas_ip, nas_port, nas_identifier, result, endpoint_id, created_at) VALUES ('%{request:Tmp-String-0}', LEFT('%{User-Name}', 64), '%{%{NAS-IP-Address}:-%{Packet-Src-IP-Address}}', LEFT('%{NAS-Port-Id}', 64), LEFT('%{NAS-Identifier}', 64), 'reject', (SELECT id FROM endpoints WHERE mac_norm = '%{request:Tmp-String-0}' LIMIT 1), UTC_TIMESTAMP())}"
+				&Tmp-String-4 := "%{nm_sql:UPDATE endpoints SET last_auth_at = UTC_TIMESTAMP(), last_nas_ip = '%{%{NAS-IP-Address}:-%{Packet-Src-IP-Address}}', last_port = LEFT('%{NAS-Port-Id}', 64), last_result = 'reject' WHERE mac_norm = '%{request:Tmp-String-0}'}"
+			}
+		}
+	}
+}

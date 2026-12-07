@@ -17,6 +17,8 @@ class Device extends Model
             'is_seed' => 'boolean',
             'last_seen_at' => 'datetime',
             'last_sync_at' => 'datetime',
+            'snmp_polled_at' => 'datetime',
+            'poll_requested_at' => 'datetime',
             'map_x' => 'float',
             'map_y' => 'float',
         ];

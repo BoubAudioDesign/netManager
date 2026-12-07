@@ -225,6 +225,50 @@ class Crs1xxDriver(BaseDriver):
                                       before={"allow-fdb-based-vlan-translate": False}))
         return changes
 
+    def mac_auth_ports(self) -> set[str]:
+        return {r.get("name") for r in self._rows(SP) if ros_bool(r.get("allow-fdb-based-vlan-translate"))}
+
+    def op_set_mac_auth(self, op: dict[str, Any]) -> list[Change]:
+        """Pas de client RADIUS sur les ports en RouterOS 6 : émulation par la table MAC-based VLAN
+        (les devices autorisés sont placés dans leur VLAN, les autres restent dans le VLAN du port)."""
+        iface, enabled = op["interface"], bool(op["enabled"])
+        row = next((r for r in self.ros.print(SP) if r.get("name") == iface), None)
+        if row is None:
+            raise PluginError(f"Port introuvable : {iface}")
+        changes: list[Change] = []
+        if enabled:
+            self.guard(iface, op.get("force"))
+            changes += self.op_macvlan_sync({"entries": op.get("endpoints", [])})
+        if ros_bool(row.get("allow-fdb-based-vlan-translate")) != enabled:
+            changes.append(Change(f"{iface} : VLAN par adresse MAC {'activé' if enabled else 'désactivé'}", SP, "set",
+                                  {"allow-fdb-based-vlan-translate": enabled}, target_id=row[".id"],
+                                  before={"allow-fdb-based-vlan-translate": not enabled}))
+        return changes
+
+    def op_macvlan_sync(self, op: dict[str, Any]) -> list[Change]:
+        """Aligne la table MAC-based VLAN sur les devices autorisés (entrées « netManager » uniquement)."""
+        wanted = {str(e["mac"]).upper(): int(e["vlan"]) for e in op.get("entries", []) if e.get("vlan")}
+        rows = self.ros.print(MBV)
+        changes: list[Change] = []
+        seen: set[str] = set()
+        for r in rows:
+            mac = str(r.get("src-mac-address", "")).upper()
+            ours = r.get("comment") == "netManager"
+            if mac in wanted:
+                seen.add(mac)
+                if to_int(r.get("new-customer-vid")) != wanted[mac]:
+                    changes.append(Change(f"VLAN par MAC : {mac} → VLAN {wanted[mac]}", MBV, "set",
+                                          {"new-customer-vid": wanted[mac]}, target_id=r[".id"],
+                                          before={"new-customer-vid": r.get("new-customer-vid")}))
+            elif ours:
+                changes.append(Change(f"VLAN par MAC : suppression {mac}", MBV, "remove", {},
+                                      target_id=r[".id"], before=dict(r)))
+        for mac, vid in sorted(wanted.items()):
+            if mac not in seen:
+                changes.append(Change(f"VLAN par MAC : {mac} → VLAN {vid}", MBV, "add",
+                                      {"src-mac-address": mac, "new-customer-vid": vid, "comment": "netManager"}))
+        return changes
+
     def op_macvlan_remove(self, op: dict[str, Any]) -> list[Change]:
         mac = str(op["mac"]).upper()
         return [Change(f"VLAN par MAC : suppression {mac}", MBV, "remove", {}, target_id=r[".id"], before=dict(r))

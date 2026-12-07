@@ -10,6 +10,8 @@ import Field from '../../Components/ui/Field.vue';
 import Toggle from '../../Components/ui/Toggle.vue';
 import StatusDot from '../../Components/ui/StatusDot.vue';
 import EmptyState from '../../Components/ui/EmptyState.vue';
+import SortTh from '../../Components/ui/SortTh.vue';
+import { useSort } from '../../lib/useSort';
 import DeviceDrawer from '../../Components/DeviceDrawer.vue';
 import { ago, dateTime, isoToLocal, localToIso } from '../../lib/format';
 import { http } from '../../lib/api';
@@ -18,6 +20,12 @@ import { runJob } from '../../lib/useJobFlow';
 const props = defineProps({ networks: Array, aps: Array, controllers: Array, vlans: Array });
 const page = usePage();
 const canOperate = computed(() => ['operator', 'admin'].includes(page.props.auth?.user?.role));
+const netSort = useSort(() => props.networks, 'wifi-networks', {
+    validity: (n) => (n.is_temporary ? n.starts_at : null), controller: 'controller.name',
+});
+const apSort = useSort(() => props.aps, 'wifi-aps', {
+    address: (a) => a.host || a.mac, uplink: (a) => (a.uplink ? `${a.uplink.device} · ${a.uplink.interface}` : null),
+});
 
 const STATES = {
     draft: ['gray', 'Brouillon'], scheduled: ['blue', 'Programmé'], activating: ['blue', 'Activation…'],
@@ -68,7 +76,9 @@ function submit() {
 }
 
 function destroy(net) {
-    if (confirm(`Supprimer le SSID « ${net.ssid} » des bornes ?`)) router.delete(`/wifi/networks/${net.id}`, { preserveScroll: true });
+    const n = (net.group_ids || []).length;
+    const what = n > 1 ? ` (ses ${n} configurations : ${net.group_names.join(', ')})` : '';
+    if (confirm(`Supprimer le SSID « ${net.ssid} »${what} des bornes ?`)) router.delete(`/wifi/networks/${net.id}`, { preserveScroll: true });
 }
 
 function adopt(ap) {
@@ -89,13 +99,19 @@ const durations = [[1, '1 heure'], [2, '2 heures'], [4, '4 heures'], [8, '8 heur
             </template>
             <div class="overflow-x-auto">
                 <table v-if="networks.length" class="nm-table">
-                    <thead><tr><th>SSID</th><th>État</th><th>Sécurité</th><th>VLAN</th><th>Validité</th><th>Contrôleur</th><th /></tr></thead>
+                    <thead><tr><SortTh :sort="netSort" k="ssid">SSID</SortTh><SortTh :sort="netSort" k="state">État</SortTh>
+                        <SortTh :sort="netSort" k="security">Sécurité</SortTh><SortTh :sort="netSort" k="vlan_vid">VLAN</SortTh>
+                        <SortTh :sort="netSort" k="validity">Validité</SortTh><SortTh :sort="netSort" k="controller">Contrôleur</SortTh><th /></tr></thead>
                     <tbody>
-                        <tr v-for="n in networks" :key="n.id" :class="canOperate && 'clickable'" @click="canOperate && openForm(n)">
+                        <tr v-for="n in netSort.rows.value" :key="n.id" :class="canOperate && 'clickable'" @click="canOperate && openForm(n)">
                             <td>
                                 <div class="flex items-center gap-2">
                                     <component :is="n.enabled ? Wifi : WifiOff" class="size-4 text-primary" />
                                     <span class="font-medium">{{ n.ssid }}</span>
+                                    <Badge v-if="(n.group_ids || []).length > 1" tone="gray" :title="`Configurations CAPsMAN : ${n.group_names.join(', ')}`">
+                                        {{ n.bands?.length > 1 ? n.bands.join(' + ') : `${n.group_ids.length} configurations` }}
+                                    </Badge>
+                                    <Badge v-else-if="n.bands?.length === 1" tone="gray" :title="`Configuration CAPsMAN : ${n.name}`">{{ n.bands[0] }}</Badge>
                                     <Badge v-if="n.is_temporary" tone="amber"><Clock class="size-3" /> temporaire</Badge>
                                 </div>
                                 <div v-if="n.last_error" class="mt-0.5 max-w-80 truncate text-xs text-bad" :title="n.last_error">{{ n.last_error }}</div>
@@ -121,9 +137,12 @@ const durations = [[1, '1 heure'], [2, '2 heures'], [4, '4 heures'], [8, '8 heur
         <Card title="Bornes" :subtitle="`${aps.filter((a) => a.adoption_state === 'managed').length} gérée(s) · ${aps.filter((a) => a.adoption_state === 'pending').length} en attente d'adoption`" flush>
             <div class="overflow-x-auto">
                 <table v-if="aps.length" class="nm-table">
-                    <thead><tr><th>Borne</th><th>État</th><th>Modèle</th><th>Adresse</th><th>Version</th><th>Raccordement</th><th>Clients</th><th /></tr></thead>
+                    <thead><tr><SortTh :sort="apSort" k="name">Borne</SortTh><SortTh :sort="apSort" k="status">État</SortTh>
+                        <SortTh :sort="apSort" k="model">Modèle</SortTh><SortTh :sort="apSort" k="address">Adresse</SortTh>
+                        <SortTh :sort="apSort" k="os_version">Version</SortTh><SortTh :sort="apSort" k="uplink">Raccordement</SortTh>
+                        <SortTh :sort="apSort" k="clients_count">Clients</SortTh><th /></tr></thead>
                     <tbody>
-                        <tr v-for="ap in aps" :key="ap.id" class="clickable" @click="drawer = ap.id">
+                        <tr v-for="ap in apSort.rows.value" :key="ap.id" class="clickable" @click="drawer = ap.id">
                             <td class="font-medium">{{ ap.name }}</td>
                             <td><StatusDot :status="ap.status" :adoption="ap.adoption_state" label /></td>
                             <td>{{ ap.model || '—' }}</td>

@@ -3,6 +3,7 @@
 namespace App\Support;
 
 use App\Models\NetInterface;
+use App\Models\Setting;
 use Illuminate\Validation\ValidationException;
 
 /** Traduit le formulaire de port en opérations unifiées pour le plug-in. */
@@ -20,8 +21,34 @@ class PortOps
             $ops[] = ['op' => 'port.set_admin', 'interface' => $if->name, 'enabled' => (bool) $data['admin_up'], 'force' => $force];
         }
 
-        if (! empty($data['poe_mode']) && $if->poe_supported && $data['poe_mode'] !== $if->poe_mode) {
-            $ops[] = ['op' => 'poe.set', 'interface' => $if->name, 'mode' => $data['poe_mode']];
+        if ($if->poe_supported) {
+            $poe = ['op' => 'poe.set', 'interface' => $if->name];
+            if (! empty($data['poe_mode']) && $data['poe_mode'] !== $if->poe_mode) {
+                $poe['mode'] = $data['poe_mode'];
+            }
+            if (! empty($data['poe_priority']) && $data['poe_priority'] !== $if->poe_priority) {
+                $poe['priority'] = $data['poe_priority'];
+            }
+            if (isset($data['poe_max_w']) && $data['poe_max_w'] !== '' && (float) $data['poe_max_w'] !== (float) $if->poe_max_w) {
+                $poe['max_power_w'] = (float) $data['poe_max_w'];
+            }
+            if (count($poe) > 2) {
+                $ops[] = $poe;
+            }
+        }
+
+        $macAuth = array_key_exists('mac_auth', $data) ? (bool) $data['mac_auth'] : (bool) $if->mac_auth;
+        $multi = $macAuth && (array_key_exists('mac_auth_multi_vlan', $data)
+            ? (bool) $data['mac_auth_multi_vlan'] : (bool) $if->mac_auth_multi_vlan);
+        if ($macAuth !== (bool) $if->mac_auth || $multi !== (bool) $if->mac_auth_multi_vlan) {
+            if ($macAuth && ! $if->mac_auth && $if->is_uplink && ! $force) {
+                self::needsForce("« {$if->name} » est un port montant : l'authentification MAC y couperait les équipements situés derrière.");
+            }
+            if ($macAuth && ! Setting::read('radius_secret')) {
+                throw ValidationException::withMessages(['mac_auth' => 'Serveur RADIUS non configuré (relancer deploy/install.sh).']);
+            }
+            $ops[] = ['op' => 'port.set_mac_auth', 'interface' => $if->name, 'enabled' => $macAuth,
+                'multi_vlan' => $multi, 'force' => $force];
         }
 
         if (in_array($if->mode, ['access', 'trunk'], true) && ! empty($data['mode'])) {

@@ -87,9 +87,28 @@ class NetmikoSession:
 
 
 # ------------------------------------------------------------------ helpers
-def cli_change(description: str, commands: list[str], rollback: list[str] | None = None) -> Change:
-    return Change(description, "", "cli", {"commands": commands},
-                  before={"commands": rollback} if rollback else None)
+def cli_change(description: str, commands: list[str], rollback: list[str] | None = None,
+               mask: list[str] | None = None) -> Change:
+    params: dict[str, Any] = {"commands": commands}
+    if mask:
+        params["mask"] = mask  # secrets à masquer dans l'affichage
+    return Change(description, "", "cli", params, before={"commands": rollback} if rollback else None)
+
+
+def radius_params(op: dict[str, Any]) -> tuple[str, str]:
+    """Serveur et secret RADIUS injectés par le moteur dans les opérations d'authentification MAC."""
+    radius = op.get("radius") or {}
+    if not radius.get("server") or not radius.get("secret"):
+        raise PluginError("Serveur RADIUS non configuré dans netManager")
+    return str(radius["server"]), str(radius["secret"])
+
+
+def snmp_params(op: dict[str, Any]) -> tuple[str, str]:
+    """Communauté SNMP (lecture seule) et destinataire des traps injectés par le moteur (op « snmp.configure »)."""
+    snmp = op.get("snmp") or {}
+    if not snmp.get("community") or not snmp.get("trap_host"):
+        raise PluginError("Supervision SNMP non configurée dans netManager (Paramètres)")
+    return str(snmp["community"]), str(snmp["trap_host"])
 
 
 def norm_mac(value: str | None) -> str | None:
@@ -125,6 +144,50 @@ def parse_uptime_words(text: str) -> int | None:
 def looks_ap(text: str | None) -> bool:
     t = (text or "").lower()
     return any(k in t for k in ("cap ac", "cap ax", "capgi", "wap ", "rbcap", "access point"))
+
+
+ENDPOINT_HINTS = ("phone", "sip", "windows", "ubuntu", "debian", "android", "printer", "camera", "laserjet", "macos", "darwin")
+
+
+def neighbor_identity(name: str | None, chassis: str | None) -> str | None:
+    """Nom du voisin : « SysName », sinon le « Chassis ID » quand c'est un nom (PC Windows : « PC-4 »)."""
+    if name and name.strip():
+        return name.strip()
+    c = (chassis or "").strip()
+    if not c or norm_mac(c) or re.fullmatch(r"[0-9.:a-fA-F]+", c):
+        return None
+    return c
+
+
+def looks_infra(neighbor: Any) -> bool:
+    """Voisin LLDP / CDP / MNDP qui est un équipement réseau (routeur, switch), pas une borne ni un poste :
+    un PC ou un téléphone IP qui s'annonce en LLDP ne fait pas d'un port un port montant."""
+    platform, board = neighbor.platform or "", neighbor.board or ""
+    text = f"{platform} {board} {neighbor.identity or ''}"
+    if looks_ap(text) or any(k in text.lower() for k in ENDPOINT_HINTS):
+        return False
+    return bool(platform or board) or infra_vendor(neighbor.mac) is not None
+
+
+# Préfixes MAC (OUI) des constructeurs d'équipements réseau gérés : identifie un voisin qui n'annonce
+# que son adresse MAC (LLDP minimal). Liste volontairement restreinte aux équipements d'infrastructure.
+INFRA_OUI = {
+    "netgear": {"00:09:5B", "00:14:6C", "00:1B:2F", "00:1E:2A", "00:22:3F", "00:24:B2", "08:BD:43", "10:0D:7F",
+                "20:4E:7F", "28:C6:8E", "2C:B0:5D", "30:46:9A", "44:A5:6E", "4C:60:DE", "6C:CD:D6", "84:1B:5E",
+                "94:A6:7E", "9C:3D:CF", "A0:40:A0", "A4:2B:8C", "B0:7F:B9", "C4:04:15", "E0:91:F5"},
+    "mikrotik": {"00:0C:42", "04:F4:1C", "08:55:31", "18:FD:74", "2C:C8:1B", "48:8F:5A", "48:A9:8A", "4C:5E:0C",
+                 "64:D1:54", "6C:3B:6B", "74:4D:28", "78:9A:18", "B8:69:F4", "C4:AD:34", "CC:2D:E0", "D4:01:C3",
+                 "D4:CA:6D", "DC:2C:6E", "E4:8D:8C", "F4:1E:57"},
+    # HP / H3C : plug-in ProCurve ou Comware selon le modèle (choisi à l'adoption)
+    "hp": {"00:18:71", "64:31:50", "4C:AE:A3", "3C:D9:2B", "70:10:6F", "94:57:A5", "9C:8E:99", "D0:7E:28",
+           "98:F2:B3", "00:23:89", "00:0F:CB"},
+}
+
+
+def infra_vendor(mac: str | None) -> str | None:
+    """« netgear » / « mikrotik » / « hp » d'après le préfixe de l'adresse MAC, sinon None."""
+    prefix = (norm_mac(mac) or "")[:8]
+    return next((v for v, ouis in INFRA_OUI.items() if prefix in ouis), None) if prefix else None
 
 
 def mikrotik_board(description: str | None) -> tuple[str | None, str | None]:
@@ -168,8 +231,12 @@ class CliPlugin(DevicePlugin):
             return ""
         return "" if find_error(out) else out
 
+    # Affichages que nos modifications de configuration ne changent pas : conservés entre deux opérations
+    # (une modification groupée de 48 ports ne relit pas 48 fois les voisins LLDP).
+    STABLE_PREFIXES = ("display lldp", "show lldp", "display version", "show version", "show system")
+
     def invalidate(self) -> None:
-        self._cache.clear()
+        self._cache = {k: v for k, v in self._cache.items() if k.startswith(self.STABLE_PREFIXES)}
 
     def handlers(self) -> dict[str, Callable[[dict[str, Any]], list[Change]]]:
         return {}
@@ -201,5 +268,5 @@ class CliPlugin(DevicePlugin):
     # --------------------------------------------------------- garde-fous
     @staticmethod
     def uplink_ports(trunks: set[str], neighbors: list[Neighbor]) -> set[str]:
-        infra = {n.interface for n in neighbors if not looks_ap(f"{n.platform} {n.board} {n.identity}")}
+        infra = {n.interface for n in neighbors if looks_infra(n)}
         return trunks | infra

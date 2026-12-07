@@ -83,4 +83,8 @@ class LibrouterosClient:
         self._path(path).remove(item_id)
 
     def call(self, path: str, command: str, **params: Any) -> list[dict[str, Any]]:
+        if not path.strip("/"):  # commande de premier niveau, ex. /execute
+            if self.api is None:
+                raise PluginError("Client RouterOS non connecté")
+            return [dict(r) for r in self.api(f"/{command}", **params)]
         return [dict(r) for r in self._path(path)(command, **params)]

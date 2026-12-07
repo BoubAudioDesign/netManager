@@ -28,6 +28,9 @@ ADMIN_PASSWORD=$(openssl rand -base64 18 | tr -dc 'A-Za-z0-9' | cut -c1-14)
 EOF
     umask 022
 fi
+grep -q '^RADIUS_SECRET=' "$ETC/secrets" || echo "RADIUS_SECRET=$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | cut -c1-24)" >> "$ETC/secrets"
+grep -q '^RADIUS_DB_PASSWORD=' "$ETC/secrets" || echo "RADIUS_DB_PASSWORD=$(openssl rand -hex 16)" >> "$ETC/secrets"
+grep -q '^SNMP_COMMUNITY=' "$ETC/secrets" || echo "SNMP_COMMUNITY=nm$(openssl rand -hex 8)" >> "$ETC/secrets"
 # shellcheck disable=SC1091
 . "$ETC/secrets"
 
@@ -70,6 +73,44 @@ php artisan optimize
 chown -R www-data:www-data storage bootstrap/cache
 chown root:www-data .env && chmod 640 .env
 
+step "Serveur RADIUS (FreeRADIUS, authentification MAC)"
+if ! command -v freeradius >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q freeradius freeradius-mysql freeradius-utils >/dev/null
+fi
+RAD=/etc/freeradius/3.0
+mysql <<SQL
+CREATE USER IF NOT EXISTS 'radius'@'localhost' IDENTIFIED BY '${RADIUS_DB_PASSWORD}';
+ALTER USER 'radius'@'localhost' IDENTIFIED BY '${RADIUS_DB_PASSWORD}';
+GRANT SELECT ON netmanager.endpoints TO 'radius'@'localhost';
+GRANT SELECT ON netmanager.network_users TO 'radius'@'localhost';
+GRANT SELECT ON netmanager.settings TO 'radius'@'localhost';
+GRANT INSERT ON netmanager.radius_auth_log TO 'radius'@'localhost';
+GRANT UPDATE (last_auth_at, last_nas_ip, last_port, last_result) ON netmanager.endpoints TO 'radius'@'localhost';
+INSERT INTO netmanager.settings (\`key\`, \`value\`) VALUES ('radius_secret', JSON_QUOTE('${RADIUS_SECRET}'))
+    ON DUPLICATE KEY UPDATE \`value\` = VALUES(\`value\`);
+INSERT IGNORE INTO netmanager.settings (\`key\`, \`value\`) VALUES ('radius_server_ip', JSON_QUOTE('${IP}'));
+-- supervision SNMP : communauté générée et traps vers ce serveur (modifiables dans les Paramètres)
+INSERT IGNORE INTO netmanager.settings (\`key\`, \`value\`) VALUES ('snmp_community', JSON_QUOTE('${SNMP_COMMUNITY}'));
+INSERT IGNORE INTO netmanager.settings (\`key\`, \`value\`) VALUES ('snmp_trap_host', JSON_QUOTE('${IP}'));
+FLUSH PRIVILEGES;
+SQL
+sed "s|@RADIUS_DB_PASSWORD@|${RADIUS_DB_PASSWORD}|" "$APP/deploy/freeradius/nm_sql" > "$RAD/mods-available/nm_sql"
+ln -sf ../mods-available/nm_sql "$RAD/mods-enabled/nm_sql"
+cp "$APP/deploy/freeradius/netmanager-site" "$RAD/sites-available/netmanager"
+ln -sf ../sites-available/netmanager "$RAD/sites-enabled/netmanager"
+rm -f "$RAD/sites-enabled/default"   # le site par défaut écoute aussi sur 1812
+[ -f "$RAD/clients.conf.orig" ] || cp "$RAD/clients.conf" "$RAD/clients.conf.orig"
+sed "s|@RADIUS_SECRET@|${RADIUS_SECRET}|g" "$APP/deploy/freeradius/clients.conf" > "$RAD/clients.conf"
+chown freerad:freerad "$RAD/mods-available/nm_sql" "$RAD/clients.conf" "$RAD/sites-available/netmanager"
+chmod 640 "$RAD/mods-available/nm_sql" "$RAD/clients.conf"
+if ! freeradius -C >/dev/null 2>&1; then
+    freeradius -CX 2>&1 | tail -25
+    echo "Configuration FreeRADIUS invalide" >&2
+    exit 1
+fi
+systemctl enable -q freeradius
+systemctl restart freeradius
+
 step "Moteur Python (venv)"
 cd "$APP/engine"
 [ -x .venv/bin/python ] || python3 -m venv .venv
@@ -88,13 +129,13 @@ EOF
 chown root:netmanager "$ETC/engine.env" && chmod 640 "$ETC/engine.env"
 
 step "Services systemd"
-for unit in api worker scheduler; do
+for unit in api worker scheduler poller traps; do
     sed "s|@APP@|$APP|g; s|@API_PORT@|$API_PORT|g" "$APP/deploy/systemd/netmanager-$unit.service" \
         > "/etc/systemd/system/netmanager-$unit.service"
 done
 systemctl daemon-reload
-systemctl enable -q netmanager-api netmanager-worker netmanager-scheduler
-systemctl restart netmanager-api netmanager-worker netmanager-scheduler
+systemctl enable -q netmanager-api netmanager-worker netmanager-scheduler netmanager-poller netmanager-traps
+systemctl restart netmanager-api netmanager-worker netmanager-scheduler netmanager-poller netmanager-traps
 
 step "Apache (port $PORT)"
 a2enmod -q rewrite
@@ -107,3 +148,4 @@ step "Terminé"
 echo "  URL            : http://${IP}:${PORT}"
 echo "  Administrateur : ${ADMIN_EMAIL}"
 echo "  Mot de passe   : voir ADMIN_PASSWORD dans ${ETC}/secrets (sudo)"
+echo "  RADIUS         : ${IP} UDP 1812/1813 (secret dans netManager → Accès réseau)"

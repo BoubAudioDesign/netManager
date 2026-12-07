@@ -1,6 +1,7 @@
 """Plug-in Comware : HP 5130 (Comware 7) et, au mieux, 3Com 4500 (Comware 3)."""
 from __future__ import annotations
 
+import re
 from typing import Any, Callable
 
 from netmanager_engine.sdk import (
@@ -15,9 +16,20 @@ from netmanager_engine.sdk import (
     PluginError,
     Vlan,
 )
-from netmanager_engine.sdk.cli import CliPlugin, cli_change, mikrotik_board, norm_mac, parse_kv, parse_uptime_words
+from netmanager_engine.sdk.cli import (
+    CliPlugin,
+    cli_change,
+    mikrotik_board,
+    neighbor_identity,
+    norm_mac,
+    parse_kv,
+    parse_uptime_words,
+    radius_params,
+    snmp_params,
+)
 
 from .parsers import (
+    POE_GLOBAL_FLAGS,
     ComwareConfig,
     IfaceCfg,
     format_vid_lists,
@@ -28,12 +40,36 @@ from .parsers import (
     parse_current_config,
     parse_interface_counters,
     parse_lldp_verbose,
+    parse_mac_auth_connections,
     parse_mac_table,
     parse_poe,
     parse_version,
 )
 
 POE_MODES = ("auto-on", "forced-on", "off")
+PRIO_LABELS = {"low": "basse", "high": "haute", "critical": "critique"}
+MAC_AUTH_SCHEME = "netmanager"
+
+# Options PoE globales exposées à l'interface (formulaire généré à partir de cette description)
+POE_GLOBAL_OPTIONS = [
+    {"key": "utilization_threshold", "type": "int", "min": 1, "max": 99, "default": 80,
+     "label": "Seuil d'alerte de consommation (%)",
+     "hint": "Alerte lorsque la puissance consommée dépasse ce pourcentage du budget PoE"},
+    {"key": "priority_policy", "type": "bool", "default": False,
+     "label": "Gestion de la puissance par priorité",
+     "hint": "Budget dépassé : les ports de priorité basse sont coupés en premier, les ports critiques en dernier"},
+    {"key": "legacy", "type": "bool", "default": False,
+     "label": "Détection des appareils non standard",
+     "hint": "Alimente aussi les appareils antérieurs à la norme 802.3af (pré-standard)"},
+    {"key": "fast_on", "type": "bool", "default": False,
+     "label": "Alimentation rapide au démarrage",
+     "hint": "Les appareils restent alimentés pendant le redémarrage du switch"},
+    {"key": "high_inrush", "type": "bool", "default": False,
+     "label": "Autoriser les courants d'appel élevés",
+     "hint": "Pour les appareils qui consomment un pic de courant à la mise sous tension"},
+    {"key": "reset", "type": "bool", "default": False,
+     "label": "Réinitialiser le PoE au redémarrage du switch"},
+]
 
 
 def _block(iface: str, cmds: list[str]) -> list[str]:
@@ -72,15 +108,96 @@ class ComwarePlugin(CliPlugin):
             mac=norm_mac(manu.get("MAC_ADDRESS")),
             role="switch",
             driver=f"comware{ver.get('major') or ''}",
+            extra={"mac_auth_supported": (ver.get("major") or 0) >= 7,
+                   "mac_auth_multi_vlan_supported": (ver.get("major") or 0) >= 7, "poe": self.poe_info(),
+                   "snmp_configurable": True},
         )
+
+    # ------------------------------------------------------------ PoE
+    def _model_has_poe(self) -> bool:
+        return "poe" in parse_version(self.run("display version")).get("model", "").lower()
+
+    def _poe_ports(self, cfg: ComwareConfig) -> set[str]:
+        """Ports PoE : listés par `display poe interface`, déjà configurés, ou — PoE encore
+        désactivé partout (« PoE is disabled ») — ports cuivre d'un modèle PoE."""
+        rows = parse_poe(self.try_run("display poe interface"))
+        ports = set(rows) | {n for n, i in cfg.interfaces.items() if i.poe or i.poe_priority or i.poe_max_mw}
+        if self._model_has_poe():
+            ports |= {n for n in [*cfg.interfaces, *self.brief()] if n.startswith("GigabitEthernet")}
+        return ports
+
+    def poe_info(self) -> dict[str, Any] | None:
+        cfg = self.config()
+        ports = self._poe_ports(cfg)
+        if not ports:
+            return None
+        pse = parse_kv(self.try_run("display poe pse"))
+
+        def watts(*words: str) -> float | None:
+            for k, v in pse.items():
+                if all(w in k.lower() for w in words) and (m := re.match(r"\s*([\d.]+)", v)):
+                    return float(m.group(1))
+            return None
+
+        current = {o["key"]: cfg.poe_global.get(o["key"], o["default"]) for o in POE_GLOBAL_OPTIONS}
+        return {
+            "supported": True,
+            "ports": len(ports),
+            "enabled_ports": sum(1 for p in ports if cfg.iface(p).poe),
+            "budget_w": watts("max", "power"),
+            "used_w": watts("current", "power") or watts("power", "consum"),
+            "global": current,
+            "options": POE_GLOBAL_OPTIONS,
+            "port_options": ["priority", "max_power"],
+            "max_power_range_w": [1, 30],
+        }
+
+    def op_poe_global(self, op: dict[str, Any]) -> list[Change]:
+        cfg = self.config()
+        settings = op.get("settings") or {}
+        cmds: list[str] = []
+        rb: list[str] = []
+        for opt in POE_GLOBAL_OPTIONS:
+            key = opt["key"]
+            if key not in settings or settings[key] is None:
+                continue
+            cur = cfg.poe_global.get(key, opt["default"])
+            new = settings[key]
+            if opt["type"] == "int":
+                new = int(new)
+                if not opt["min"] <= new <= opt["max"]:
+                    raise PluginError(f"{opt['label']} : valeur hors limites ({opt['min']}-{opt['max']})")
+                if new == cur:
+                    continue
+                cmds.append(f"poe utilization-threshold {new}")
+                rb.append(f"poe utilization-threshold {cur}" if key in cfg.poe_global else "undo poe utilization-threshold")
+            else:
+                new = bool(new)
+                if new == bool(cur):
+                    continue
+                on = next(line for line, k in POE_GLOBAL_FLAGS.items() if k == key)
+                cmds.append(on if new else f"undo {on}")
+                rb.append(f"undo {on}" if new else on)
+        changes = [cli_change("Options PoE globales", cmds, rb)] if cmds else []
+
+        if op.get("enable_all") or op.get("disable_all"):
+            want = bool(op.get("enable_all"))
+            targets = sorted(p for p in self._poe_ports(cfg) if cfg.iface(p).poe != want)
+            if targets:
+                block = lambda line: [c for p in targets for c in _block(p, [line])]  # noqa: E731
+                changes.append(cli_change(f"PoE {'activé' if want else 'désactivé'} sur {len(targets)} port(s)",
+                                          block("poe enable" if want else "undo poe enable"),
+                                          block("undo poe enable" if want else "poe enable")))
+        return changes
 
     def neighbors(self) -> list[Neighbor]:
         out = []
         for n in parse_lldp_verbose(self.try_run("display lldp neighbor-information verbose")):
             platform, board = mikrotik_board(n.get("descr"))
             out.append(Neighbor(
-                interface=n["local"], identity=n.get("name") or None, address=n.get("address"),
-                mac=norm_mac(n.get("chassis")), platform=platform, board=board,
+                interface=n["local"], identity=neighbor_identity(n.get("name"), n.get("chassis")),
+                address=n.get("address"), mac=norm_mac(n.get("chassis")) or norm_mac(n.get("port")),
+                platform=platform, board=board,
                 remote_interface=n.get("port"),
             ))
         return out
@@ -93,7 +210,12 @@ class ComwarePlugin(CliPlugin):
         brief = self.brief()
         counters = parse_interface_counters(self.try_run("display interface"))
         poe = parse_poe(self.try_run("display poe interface"))
+        poe_ports = self._poe_ports(cfg)
         uplinks = self._uplinks(cfg)
+        sessions = None  # None : sessions illisibles → VLAN actif déduit côté web
+        if any(i.mac_auth for i in cfg.interfaces.values()):
+            raw = self.try_run("display mac-authentication connection")
+            sessions = parse_mac_auth_connections(raw) if raw.strip() else None
         names = list(dict.fromkeys([*brief.keys(), *cfg.interfaces.keys()]))
         out = []
         for pos, name in enumerate(names):
@@ -112,14 +234,20 @@ class ComwarePlugin(CliPlugin):
                 oper_up=bool(st and st.up),
                 speed_mbps=st.speed_mbps if st and st.up else None,
                 comment=ic.description,
-                mode=("routed" if mgmt else "trunk" if ic.link_type in ("trunk", "hybrid") else "access") if physical else "none",
+                mode=("routed" if mgmt else "trunk" if ic.link_type in ("trunk", "hybrid") and not ic.multi_vlan
+                      else "access") if physical else "none",
                 pvid=ic.pvid if physical and not mgmt else None,
                 tagged_vlans=sorted(ic.tagged) if physical else [],
                 is_uplink=name in uplinks,
-                poe_supported=pe is not None,
-                poe_mode=("auto-on" if pe["enabled"] else "off") if pe else None,
-                poe_status=pe.get("status") if pe else None,
+                mac_auth=ic.mac_auth,
+                mac_auth_multi_vlan=ic.mac_auth and ic.multi_vlan,
+                active_vlans=sessions.get(name, []) if ic.mac_auth and sessions is not None else None,
+                poe_supported=name in poe_ports,
+                poe_mode=("auto-on" if ic.poe else "off") if name in poe_ports else None,
+                poe_status=pe.get("status") if pe else ("disabled" if name in poe_ports and not ic.poe else None),
                 poe_power_w=pe.get("power") if pe else None,
+                poe_priority=(ic.poe_priority or "low") if name in poe_ports else None,
+                poe_max_w=ic.poe_max_mw / 1000 if ic.poe_max_mw else None,
                 rx_bytes=c.get("rx_bytes"), tx_bytes=c.get("tx_bytes"),
             ))
         return out
@@ -151,7 +279,105 @@ class ComwarePlugin(CliPlugin):
             "vlan.ensure": self.op_vlan_propagate,
             "poe.set": self.op_poe_set,
             "poe.cycle": self.op_poe_cycle,
+            "poe.global": self.op_poe_global,
+            "port.set_mac_auth": self.op_set_mac_auth,
+            "snmp.configure": self.op_snmp_configure,
         }
+
+    @staticmethod
+    def _to_multi_vlan(pvid: int) -> list[str]:
+        """Port d'accès → hybride + VLAN par MAC (le PVID reste le VLAN des devices non authentifiés)."""
+        cmds = ["port link-type hybrid", f"port hybrid vlan {pvid} untagged", f"port hybrid pvid vlan {pvid}"]
+        if pvid != 1:
+            cmds.append("undo port hybrid vlan 1")
+        return cmds + ["mac-vlan enable"]
+
+    def op_set_mac_auth(self, op: dict[str, Any]) -> list[Change]:
+        """Authentification MAC Comware 7 : schéma RADIUS + domaine « netmanager », VLAN attribué
+        par le RADIUS (Tunnel-Private-Group-Id).
+
+        multi_vlan : port hybride avec VLAN par MAC, chaque device authentifié reçoit son propre VLAN.
+        Sinon (port d'accès), le switch n'accepte que des devices d'un seul VLAN à la fois."""
+        cfg = self.config()
+        name, ic = self._iface(cfg, op["interface"])
+        enabled = bool(op["enabled"])
+        multi_now = ic.multi_vlan
+        multi = enabled and bool(op["multi_vlan"] if op.get("multi_vlan") is not None else multi_now)
+        if ic.mac_auth == enabled and multi == multi_now:
+            return []
+        if enabled and ic.link_type != "access" and not multi_now:
+            raise PluginError(f"{name} est en trunk : passez-le en accès avant d'activer l'authentification MAC")
+
+        # Commandes du port. Le type de lien ne se change pas avec l'authentification MAC active.
+        port: list[str] = []
+        port_rb: list[str] = []
+        if ic.mac_auth and (not enabled or multi != multi_now):
+            port.append("undo mac-authentication")
+        if enabled and (not ic.mac_auth or multi != multi_now):
+            port_rb.append("undo mac-authentication")
+        if multi != multi_now:
+            pvid = ic.pvid
+            if multi:
+                port += self._to_multi_vlan(pvid)
+                port_rb += ["undo mac-vlan enable", "port link-type access", f"port access vlan {ic.access_vlan}"]
+            else:
+                port += ["undo mac-vlan enable", "port link-type access", f"port access vlan {pvid}"]
+                port_rb += [*self._restore(ic), "mac-vlan enable"]
+        if enabled and (not ic.mac_auth or multi != multi_now):
+            port.append("mac-authentication")
+        if ic.mac_auth and (not enabled or multi != multi_now):
+            port_rb.append("mac-authentication")
+        on, off = _block(name, port), _block(name, port_rb)
+
+        if not enabled:
+            return [cli_change(f"{name} : authentification MAC désactivée", on, off)]
+        mode = " multi-VLAN" if multi else ""
+        if ic.mac_auth:  # seul le mode change
+            return [cli_change(f"{name} : authentification MAC{mode or ' VLAN unique'}", on, off)]
+        self._guard(name, op.get("force"), cfg)
+        server, secret = radius_params(op)
+        cmds: list[str] = []
+        global_rb: list[str] = []  # annulation dans l'ordre inverse de la création
+        if MAC_AUTH_SCHEME not in cfg.radius_schemes:
+            cmds += [f"radius scheme {MAC_AUTH_SCHEME}", f"primary authentication {server} key simple {secret}",
+                     "user-name-format without-domain", "quit"]
+            global_rb.insert(0, f"undo radius scheme {MAC_AUTH_SCHEME}")
+        if MAC_AUTH_SCHEME not in cfg.domains:
+            cmds += [f"domain {MAC_AUTH_SCHEME}", f"authentication lan-access radius-scheme {MAC_AUTH_SCHEME}",
+                     f"authorization lan-access radius-scheme {MAC_AUTH_SCHEME}", "accounting lan-access none", "quit"]
+            global_rb.insert(0, f"undo domain {MAC_AUTH_SCHEME}")
+        if cfg.mac_auth_domain != MAC_AUTH_SCHEME:
+            cmds.append(f"mac-authentication domain {MAC_AUTH_SCHEME}")
+            global_rb.insert(0, "undo mac-authentication domain")
+        if not cfg.mac_auth_global:
+            cmds.append("mac-authentication")
+            global_rb.insert(0, "undo mac-authentication")
+        cmds += on
+        return [cli_change(f"{name} : authentification MAC{mode} (RADIUS {server})", cmds, off + global_rb, mask=[secret])]
+
+    def op_snmp_configure(self, op: dict[str, Any]) -> list[Change]:
+        """Supervision temps réel : agent SNMP v2c, communauté en lecture seule, traps vers netManager."""
+        community, trap_host = snmp_params(op)
+        cfg = self.config()
+        lines = set(cfg.snmp)
+        target = f"snmp-agent target-host trap address udp-domain {trap_host} params securityname {community}"
+        version = next((s for s in cfg.snmp if s.startswith("snmp-agent sys-info version")), "")
+        has_v2c = "v2c" in version or " all" in version
+        if "snmp-agent" in lines and has_v2c and any(s.startswith(target) for s in cfg.snmp):
+            return []
+        cmds, rb = [], []
+        if "snmp-agent" not in lines:
+            cmds.append("snmp-agent")
+            rb.insert(0, "undo snmp-agent")
+        if not has_v2c:
+            cmds.append("snmp-agent sys-info version v2c v3")
+            rb.insert(0, "undo snmp-agent sys-info version v2c")
+        # la communauté est stockée chiffrée dans la configuration : on la (ré)écrit toujours
+        cmds.append(f"snmp-agent community read simple {community}")
+        rb.insert(0, f"undo snmp-agent community {community}")
+        cmds.append(f"{target} v2c")
+        rb.insert(0, f"undo {target}")
+        return [cli_change(f"Supervision SNMP : lecture seule + traps vers {trap_host}", cmds, rb, mask=[community])]
 
     def _iface(self, cfg: ComwareConfig, name: str) -> tuple[str, IfaceCfg]:
         name = full_name(name)
@@ -205,6 +431,16 @@ class ComwarePlugin(CliPlugin):
         vid = int(op["vlan"])
         self._guard(name, op.get("force"), cfg)
         pre, rb_vlans = self._ensure_vlans(cfg, {vid})
+        if ic.multi_vlan:  # port multi-VLAN : on change le VLAN par défaut (PVID) sans quitter le mode hybride
+            old = ic.hybrid_pvid
+            if old == vid:
+                return []
+            cmds = [f"port hybrid vlan {vid} untagged", f"port hybrid pvid vlan {vid}", f"undo port hybrid vlan {old}"]
+            rb = [f"port hybrid vlan {old} untagged", f"port hybrid pvid vlan {old}"]
+            if vid not in ic.hybrid_untagged:
+                rb.append(f"undo port hybrid vlan {vid}")
+            return [cli_change(f"{name} : VLAN par défaut {vid} (multi-VLAN)", pre + _block(name, cmds),
+                               _block(name, rb) + rb_vlans)]
         if ic.link_type == "access":
             if ic.access_vlan == vid:
                 return []
@@ -218,6 +454,8 @@ class ComwarePlugin(CliPlugin):
         cfg = self.config()
         name, ic = self._iface(cfg, op["interface"])
         self._guard(name, op.get("force"), cfg)
+        if ic.multi_vlan:
+            raise PluginError(f"{name} est en authentification MAC multi-VLAN : désactivez ce mode avant de passer en trunk")
         vids = {int(v) for v in op.get("vlans", [])}
         native = int(op["native"]) if op.get("native") else None
         pvid = native or (ic.trunk_pvid if ic.link_type == "trunk" else 1)
@@ -269,21 +507,45 @@ class ComwarePlugin(CliPlugin):
         return changes
 
     def op_poe_set(self, op: dict[str, Any]) -> list[Change]:
-        name, mode = full_name(op["interface"]), op["mode"]
-        if mode not in POE_MODES:
-            raise PluginError(f"Mode PoE invalide : {mode}")
-        poe = parse_poe(self.try_run("display poe interface"))
-        if name not in poe:
+        """PoE d'un port : activation (mode), priorité (low/high/critical), puissance maximale (W)."""
+        name = full_name(op["interface"])
+        cfg = self.config()
+        if name not in self._poe_ports(cfg):
             raise PluginError(f"PoE non disponible sur {name}")
-        want = mode != "off"
-        if poe[name]["enabled"] == want:
+        ic = cfg.iface(name)
+        cmds: list[str] = []
+        rb: list[str] = []
+        labels: list[str] = []
+        if mode := op.get("mode"):
+            if mode not in POE_MODES:
+                raise PluginError(f"Mode PoE invalide : {mode}")
+            want = mode != "off"
+            if ic.poe != want:
+                cmds.append("poe enable" if want else "undo poe enable")
+                rb.append("undo poe enable" if want else "poe enable")
+                labels.append("activé" if want else "désactivé")
+        if prio := op.get("priority"):
+            if prio not in ("low", "high", "critical"):
+                raise PluginError(f"Priorité PoE invalide : {prio}")
+            if prio != (ic.poe_priority or "low"):
+                cmds.append(f"poe priority {prio}")
+                rb.append(f"poe priority {ic.poe_priority}" if ic.poe_priority else "undo poe priority")
+                labels.append(f"priorité {PRIO_LABELS.get(prio, prio)}")
+        if op.get("max_power_w") is not None:
+            mw = int(round(float(op["max_power_w"]) * 10)) * 100  # pas de 100 mW
+            if not 1000 <= mw <= 30000:
+                raise PluginError("Puissance maximale PoE : entre 1 et 30 W")
+            if mw != ic.poe_max_mw:
+                cmds.append(f"poe max-power {mw}")
+                rb.append(f"poe max-power {ic.poe_max_mw}" if ic.poe_max_mw else "undo poe max-power")
+                labels.append(f"max {mw / 1000:g} W")
+        if not cmds:
             return []
-        on, off = _block(name, ["poe enable"]), _block(name, ["undo poe enable"])
-        return [cli_change(f"PoE {name} : {'activé' if want else 'désactivé'}", on if want else off, off if want else on)]
+        return [cli_change(f"PoE {name} : {', '.join(labels)}", _block(name, cmds), _block(name, list(reversed(rb))))]
 
     def op_poe_cycle(self, op: dict[str, Any]) -> list[Change]:
         name = full_name(op["interface"])
-        if name not in parse_poe(self.try_run("display poe interface")):
+        if name not in self._poe_ports(self.config()):
             raise PluginError(f"PoE non disponible sur {name}")
         return [
             cli_change(f"Coupure PoE {name}", _block(name, ["undo poe enable"]), _block(name, ["poe enable"])),

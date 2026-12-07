@@ -1,0 +1,187 @@
+<script setup>
+import { computed, reactive, ref, watch } from 'vue';
+import { AlertTriangle, CheckCircle2, Eye, Zap } from 'lucide-vue-next';
+import Button from './ui/Button.vue';
+import Field from './ui/Field.vue';
+import ChangeList from './ChangeList.vue';
+import { http } from '../lib/api';
+import { useJobFlow } from '../lib/useJobFlow';
+
+/** Configuration de plusieurs ports à la fois : seuls les champs renseignés sont modifiés. */
+const props = defineProps({
+    device: { type: Object, required: true },
+    ports: { type: Array, required: true },
+    vlans: { type: Array, required: true },
+});
+const emit = defineEmits(['applied']);
+
+const form = reactive({
+    admin: '', // '' = ne pas modifier | up | down
+    mode: '', // '' | access | trunk
+    pvid: 1,
+    tagged_vlans: [],
+    mac_auth: '', // '' | on | multi | off
+    poe_mode: '',
+    poe_priority: '',
+    poe_max_w: '',
+    force: false,
+});
+const skipped = ref([]);
+
+const flow = useJobFlow({ successMessage: `${props.ports.length} port(s) mis à jour.`, onApplied: () => emit('applied') });
+watch(form, () => { if (flow.state.value === 'preview') flow.reset(); }, { deep: true });
+watch(() => props.ports.map((p) => p.id).join(), () => flow.reset());
+
+const vlanCapable = computed(() => props.ports.some((p) => ['access', 'trunk'].includes(p.mode)));
+const macAuthCapable = computed(() => !!props.device.facts?.mac_auth_supported);
+const multiCapable = computed(() => macAuthCapable.value && !!props.device.facts?.mac_auth_multi_vlan_supported);
+const poePorts = computed(() => props.ports.filter((p) => p.poe_supported));
+const poeOptions = computed(() => props.device.facts?.poe?.port_options || []);
+const poeMaxRange = computed(() => props.device.facts?.poe?.max_power_range_w || [1, 30]);
+const uplinks = computed(() => props.ports.filter((p) => p.is_uplink));
+
+const payload = computed(() => {
+    const d = { interfaces: props.ports.map((p) => p.id), force: form.force };
+    if (form.admin) d.admin_up = form.admin === 'up';
+    if (form.mode) {
+        d.mode = form.mode;
+        d.pvid = form.pvid;
+        if (form.mode === 'trunk') d.tagged_vlans = form.tagged_vlans;
+    }
+    if (form.mac_auth) {
+        d.mac_auth = form.mac_auth !== 'off';
+        d.mac_auth_multi_vlan = form.mac_auth === 'multi';
+    }
+    if (form.poe_mode) d.poe_mode = form.poe_mode;
+    if (form.poe_priority) d.poe_priority = form.poe_priority;
+    if (form.poe_max_w !== '' && form.poe_max_w !== null) d.poe_max_w = form.poe_max_w;
+    return d;
+});
+const dirty = computed(() => Object.keys(payload.value).length > 2);
+
+function toggleVlan(vid) {
+    const i = form.tagged_vlans.indexOf(vid);
+    i >= 0 ? form.tagged_vlans.splice(i, 1) : form.tagged_vlans.push(vid);
+}
+
+function preview() {
+    skipped.value = [];
+    flow.preview(async () => {
+        const res = await http.put(`/devices/${props.device.id}/interfaces/bulk`, { ...payload.value, dry_run: true });
+        skipped.value = res.data.skipped || [];
+        return res;
+    });
+}
+
+const UNCHANGED = '— Ne pas modifier —';
+</script>
+
+<template>
+    <div class="space-y-5">
+        <div class="flex flex-wrap gap-1.5">
+            <span v-for="p in ports" :key="p.id" class="nm-mono rounded-md bg-hover px-2 py-0.5 text-xs">{{ p.name }}</span>
+        </div>
+        <p class="text-xs text-muted">Seuls les champs renseignés sont modifiés ; les ports déjà dans l'état demandé sont ignorés.</p>
+
+        <div class="grid gap-4 sm:grid-cols-2">
+            <Field label="État du port">
+                <select v-model="form.admin" class="nm-input">
+                    <option value="">{{ UNCHANGED }}</option>
+                    <option value="up">Activé</option>
+                    <option value="down">Désactivé</option>
+                </select>
+            </Field>
+            <Field v-if="macAuthCapable" label="Authentification MAC (RADIUS)">
+                <select v-model="form.mac_auth" class="nm-input">
+                    <option value="">{{ UNCHANGED }}</option>
+                    <option value="on">Activée</option>
+                    <option v-if="multiCapable" value="multi">Activée, multi-VLAN</option>
+                    <option value="off">Désactivée</option>
+                </select>
+            </Field>
+        </div>
+
+        <div v-if="vlanCapable" class="space-y-3">
+            <Field label="VLAN">
+                <select v-model="form.mode" class="nm-input">
+                    <option value="">{{ UNCHANGED }}</option>
+                    <option value="access">Accès (non taggé)</option>
+                    <option value="trunk">Trunk</option>
+                </select>
+            </Field>
+            <template v-if="form.mode">
+                <Field :label="form.mode === 'trunk' ? 'VLAN natif (non taggé)' : 'VLAN'">
+                    <select v-model.number="form.pvid" class="nm-input">
+                        <option v-for="v in vlans" :key="v.vid" :value="v.vid">{{ v.vid }} — {{ v.name }}</option>
+                    </select>
+                </Field>
+                <div v-if="form.mode === 'trunk'">
+                    <div class="nm-label">VLAN taggés</div>
+                    <div class="flex flex-wrap gap-1.5">
+                        <button v-for="v in vlans" :key="v.vid" type="button"
+                            :class="['rounded-full border px-2.5 py-1 text-xs transition', form.tagged_vlans.includes(v.vid) ? 'border-primary bg-primary-soft text-primary' : 'border-line text-muted hover:text-fg']"
+                            @click="toggleVlan(v.vid)">{{ v.vid }} · {{ v.name }}</button>
+                    </div>
+                </div>
+            </template>
+        </div>
+
+        <div v-if="poePorts.length" class="space-y-3">
+            <div class="nm-label flex items-center gap-1"><Zap class="size-3.5 text-warn" /> PoE
+                <span v-if="poePorts.length < ports.length" class="normal-case">({{ poePorts.length }} port(s) PoE sur {{ ports.length }})</span>
+            </div>
+            <div class="grid gap-4 sm:grid-cols-3">
+                <Field label="Alimentation">
+                    <select v-model="form.poe_mode" class="nm-input">
+                        <option value="">{{ UNCHANGED }}</option>
+                        <option value="auto-on">Automatique</option>
+                        <option value="forced-on">Forcé</option>
+                        <option value="off">Désactivé</option>
+                    </select>
+                </Field>
+                <Field v-if="poeOptions.includes('priority')" label="Priorité">
+                    <select v-model="form.poe_priority" class="nm-input">
+                        <option value="">{{ UNCHANGED }}</option>
+                        <option value="low">Basse</option>
+                        <option value="high">Haute</option>
+                        <option value="critical">Critique</option>
+                    </select>
+                </Field>
+                <Field v-if="poeOptions.includes('max_power')" label="Puissance max. (W)">
+                    <input v-model.number="form.poe_max_w" type="number" step="0.1" :min="poeMaxRange[0]" :max="poeMaxRange[1]"
+                        placeholder="Inchangée" class="nm-input" />
+                </Field>
+            </div>
+        </div>
+
+        <div class="space-y-3 border-t border-line pt-4">
+            <p v-if="uplinks.length" class="text-xs text-primary">
+                Sélection avec {{ uplinks.length }} port(s) montant(s) : {{ uplinks.map((p) => p.name).join(', ') }}.
+            </p>
+            <div v-if="flow.state.value === 'error'" class="space-y-2 rounded-lg bg-bad/10 p-3 text-sm text-bad">
+                <div class="flex gap-2"><AlertTriangle class="mt-0.5 size-4 shrink-0" />{{ flow.error.value }}</div>
+                <label v-if="flow.needsForce.value" class="flex items-center gap-2 text-fg">
+                    <input v-model="form.force" type="checkbox" class="accent-[var(--nm-primary)]" />
+                    Je confirme la modification des ports montants
+                </label>
+            </div>
+            <p v-if="skipped.length" class="text-xs text-warn">
+                Authentification MAC ignorée sur les ports en trunk : {{ skipped.join(', ') }}.
+            </p>
+            <ChangeList v-if="flow.state.value === 'preview' && flow.changes.value.length" :changes="flow.changes.value" />
+            <p v-if="flow.state.value === 'preview' && !flow.changes.value.length" class="flex items-center gap-2 text-sm text-ok">
+                <CheckCircle2 class="size-4" /> Les ports sont déjà dans cet état.
+            </p>
+            <div class="flex justify-end gap-2">
+                <Button v-if="flow.state.value !== 'preview'" variant="primary" :icon="Eye" :disabled="!dirty"
+                    :loading="flow.state.value === 'previewing'" @click="preview">Prévisualiser</Button>
+                <template v-else>
+                    <Button @click="flow.reset()">Modifier</Button>
+                    <Button variant="primary" :disabled="!flow.changes.value.length" :loading="flow.state.value === 'applying'" @click="flow.apply()">
+                        Appliquer à {{ ports.length }} port(s)
+                    </Button>
+                </template>
+            </div>
+        </div>
+    </div>
+</template>

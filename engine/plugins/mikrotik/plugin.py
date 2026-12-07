@@ -28,6 +28,16 @@ READONLY_KEYS = {".id", ".nextid", "dynamic", "invalid", "running", "current-tag
                  "next-run", "run-count", "owner", "default"}
 
 
+def arp_active(row: dict[str, Any]) -> bool:
+    """Entrée ARP prouvant la présence du client : RouterOS 7 « status » (reachable / delay / probe) ;
+    RouterOS 6 (sans status) : entrée dynamique complète et valide."""
+    status = str(row.get("status") or "").lower()
+    if status:
+        return status in ("reachable", "delay", "probe")
+    return (ros_bool(row.get("complete", True)) and not ros_bool(row.get("invalid", False))
+            and ros_bool(row.get("dynamic", True)))
+
+
 class MikrotikPlugin(DevicePlugin):
     name = "mikrotik"
     capabilities = frozenset({
@@ -60,6 +70,7 @@ class MikrotikPlugin(DevicePlugin):
         version = str(res.get("version", ""))
         board = str(res.get("board-name") or rb.get("model") or "")
         driver = self.options.get("driver") or ("crs1xx" if is_crs1xx(board) else "bridge")
+        major = to_int(version.split(".")[0]) if version else None
         self._facts = DeviceFacts(
             identity=identity,
             vendor="MikroTik",
@@ -76,6 +87,9 @@ class MikrotikPlugin(DevicePlugin):
                 "firmware": rb.get("current-firmware"),
                 "total_memory": to_int(res.get("total-memory")),
                 "free_memory": to_int(res.get("free-memory")),
+                # dot1x mac-auth (RouterOS 7) ou table MAC-based VLAN (CRS1xx)
+                "mac_auth_supported": driver == "crs1xx" or (major or 0) >= 7,
+                "snmp_configurable": True,
             },
         )
         return self._facts
@@ -108,7 +122,8 @@ class MikrotikPlugin(DevicePlugin):
         return self._neighbors
 
     def arp(self) -> list[ArpEntry]:
-        return [ArpEntry(ip=r["address"], mac=str(r["mac-address"]).upper(), interface=r.get("interface"))
+        return [ArpEntry(ip=r["address"], mac=str(r["mac-address"]).upper(), interface=r.get("interface"),
+                         active=arp_active(r))
                 for r in safe(lambda: self.ros.print("/ip/arp"), [])
                 if r.get("address") and r.get("mac-address")]
 
@@ -178,12 +193,36 @@ class MikrotikPlugin(DevicePlugin):
             "vlan.ensure": d.op_vlan_propagate,
             "macvlan.set": d.op_macvlan_set,
             "macvlan.remove": d.op_macvlan_remove,
+            "macvlan.sync": d.op_macvlan_sync,
+            "port.set_mac_auth": d.op_set_mac_auth,
             "wifi.ssid.upsert": c.op_ssid_upsert,
             "wifi.ssid.delete": c.op_ssid_delete,
             "wifi.ssid.expiry": c.op_ssid_expiry,
             "capsman.enable": c.op_manager_enable,
             "cap.enable": c.op_cap_enable,
+            "snmp.configure": self.op_snmp_configure,
         }
+
+    def op_snmp_configure(self, op: dict[str, Any]) -> list[Change]:
+        """Supervision temps réel : communauté en lecture seule réservée à netManager, traps « interfaces »."""
+        from netmanager_engine.sdk.cli import snmp_params
+        community, trap_host = snmp_params(op)
+        changes: list[Change] = []
+        if not any(r.get("name") == community for r in self.ros.print("/snmp/community")):
+            changes.append(Change(
+                "SNMP : communauté en lecture seule (accès limité à netManager)", "/snmp/community", "add",
+                {"name": community, "addresses": f"{trap_host}/32", "read-access": "yes", "write-access": "no",
+                 "mask": [community]}))
+        cur = (self.ros.print("/snmp") or [{}])[0]
+        wanted = {"enabled": "yes", "trap-target": trap_host, "trap-community": community,
+                  "trap-version": "2", "trap-generators": "interfaces"}
+        norm = lambda v: {"true": "yes", "false": "no"}.get(str(v).lower(), str(v))  # noqa: E731
+        diff = {k: v for k, v in wanted.items() if norm(cur.get(k, "")) != v}
+        if diff:
+            before = {k: norm(cur[k]) for k in diff if k in cur}
+            changes.append(Change(f"SNMP : agent activé, traps vers {trap_host}", "/snmp", "set",
+                                  {**diff, "mask": [community]}, before=before))
+        return changes
 
     def plan_op(self, op: dict[str, Any]) -> list[Change]:
         handler = self._handlers().get(op.get("op", ""))
@@ -192,10 +231,11 @@ class MikrotikPlugin(DevicePlugin):
         return handler(op)
 
     def execute(self, change: Change) -> None:
+        params = {k: v for k, v in change.params.items() if k != "mask"}  # « mask » : affichage uniquement
         if change.action == "add":
-            change.result_id = self.ros.add(change.path, **change.params)
+            change.result_id = self.ros.add(change.path, **params)
         elif change.action == "set":
-            self.ros.set(change.path, change.target_id, **change.params)
+            self.ros.set(change.path, change.target_id, **params)
         elif change.action == "remove":
             self.ros.remove(change.path, change.target_id or "")
         elif change.action == "call":
@@ -207,7 +247,11 @@ class MikrotikPlugin(DevicePlugin):
 
     def revert(self, change: Change) -> None:
         if change.action == "add" and change.result_id:
-            self.ros.remove(change.path, change.result_id)
+            try:
+                self.ros.remove(change.path, change.result_id)
+            except Exception:  # noqa: BLE001 - ex. tâche planifiée déjà auto-supprimée
+                if change.path != "/system/scheduler":
+                    raise
         elif change.action == "set" and change.before:
             self.ros.set(change.path, change.target_id, **change.before)
         elif change.action == "remove" and change.before:

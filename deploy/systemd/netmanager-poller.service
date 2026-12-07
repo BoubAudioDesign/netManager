@@ -1,0 +1,19 @@
+[Unit]
+Description=netManager - sondeur SNMP (état des ports en temps réel)
+After=network-online.target mariadb.service
+Wants=network-online.target
+
+[Service]
+User=netmanager
+Group=netmanager
+EnvironmentFile=/etc/netmanager/engine.env
+WorkingDirectory=@APP@/engine
+ExecStart=@APP@/engine/.venv/bin/python -m netmanager_engine.poller
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

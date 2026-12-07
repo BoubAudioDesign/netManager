@@ -67,6 +67,8 @@ class RunningConfig:
     disabled: set[str] = field(default_factory=set)
     names: dict[str, str] = field(default_factory=dict)
     no_poe: set[str] = field(default_factory=set)
+    mac_auth: set[str] = field(default_factory=set)
+    radius_hosts: set[str] = field(default_factory=set)
 
     def untagged_vlan(self, port: str) -> int | None:
         return next((v.vid for v in self.vlans.values() if port in v.untagged), None)
@@ -104,6 +106,10 @@ def parse_running_config(text: str) -> RunningConfig:
                 cfg.disabled.update(expand_ports(m.group(1)))
             elif m := re.match(r"^no interface\s+(\S+)\s+power-over-ethernet$", s):
                 cfg.no_poe.update(expand_ports(m.group(1)))
+            elif m := re.match(r"^aaa port-access mac-based\s+((?:[A-Za-z]*\d+(?:-[A-Za-z]*\d+)?,?)+)$", s):
+                cfg.mac_auth.update(expand_ports(m.group(1)))
+            elif m := re.match(r"^radius-server host\s+(\S+)", s):
+                cfg.radius_hosts.add(m.group(1))
             continue
         if s == "exit" or ctx is None:
             continue
@@ -237,3 +243,28 @@ def parse_lldp_detail(text: str) -> list[dict[str, Any]]:
 
 def parse_local_lldp(text: str) -> dict[str, str]:
     return parse_kv(text or "")
+
+
+def parse_snmp_server(text: str) -> tuple[set[str], set[tuple[str, str]]]:
+    """`show snmp-server` → ({communautés}, {(destinataire des traps, communauté)})."""
+    communities: set[str] = set()
+    receivers: set[tuple[str, str]] = set()
+    section = None
+    for line in (text or "").splitlines():
+        s = line.strip()
+        if s.startswith("Community Name"):
+            section = "community"
+            continue
+        if s.startswith("Address") and "Community" in s:
+            section = "receivers"
+            continue
+        if not s or s.startswith("---"):
+            if not s:
+                section = None  # ligne vide : fin du tableau
+            continue
+        parts = s.split()
+        if section == "community" and len(parts) >= 2:
+            communities.add(parts[0])
+        elif section == "receivers" and len(parts) >= 2 and re.match(r"^[\d.:a-fA-F]+$", parts[0]):
+            receivers.add((parts[0], parts[1]))
+    return communities, receivers

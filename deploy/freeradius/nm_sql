@@ -1,0 +1,46 @@
+# Module SQL netManager : accès en lecture aux devices autorisés (base « netmanager »).
+# Compte MariaDB dédié « radius » : SELECT sur endpoints / network_users / settings,
+# INSERT sur radius_auth_log, UPDATE des colonnes last_* de endpoints.
+sql nm_sql {
+	dialect = "mysql"
+	driver = "rlm_sql_mysql"
+
+	mysql {
+		warnings = auto
+	}
+
+	server = "localhost"
+	port = 3306
+	login = "radius"
+	password = "@RADIUS_DB_PASSWORD@"
+	radius_db = "netmanager"
+
+	read_clients = no
+	# caractères conservés tels quels dans les requêtes (les autres sont échappés)
+	safe_characters = "@abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_: /,[]()"
+
+	pool {
+		start = 0
+		min = 0
+		max = 10
+		spare = 3
+		uses = 0
+		retry_delay = 30
+		lifetime = 0
+		idle_timeout = 60
+	}
+
+	# tables standard (non utilisées par netManager, requises par le module)
+	acct_table1 = "radacct"
+	acct_table2 = "radacct"
+	postauth_table = "radpostauth"
+	authcheck_table = "radcheck"
+	groupcheck_table = "radgroupcheck"
+	authreply_table = "radreply"
+	groupreply_table = "radgroupreply"
+	usergroup_table = "radusergroup"
+	client_table = "nas"
+	group_attribute = "${.:instance}-SQL-Group"
+
+	$INCLUDE ${modconfdir}/sql/main/${dialect}/queries.conf
+}

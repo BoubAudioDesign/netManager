@@ -1,0 +1,18 @@
+name: netgear
+version: 0.1.0
+api_version: 1
+description: >-
+  Switches Netgear Smart Managed Pro série S350 (GS308T, GS310TP, GS324T(P), GS348T(P)…) par SNMP :
+  ports, VLAN (Q-BRIDGE), propagation sur les trunks, PoE, voisins LLDP, table MAC.
+  Nécessite SNMP v2c avec une communauté en lecture/écriture (ou SNMP v3).
+entrypoint: plugin:NetgearS350Plugin
+vendors: [Netgear]
+match:
+  snmp_sysobjectid: ["1.3.6.1.4.1.4526.*"]
+  neighbor_platform: ["Netgear", "GS308T", "GS310TP", "GS324T", "GS348T"]
+transports: [snmp]
+capabilities: [discovery, ports, vlans, trunk, poe]
+options:
+  type: object
+  properties:
+    version: {type: string, enum: ["2c", "3"], default: "2c", title: Version SNMP}

@@ -37,10 +37,16 @@ class Interface:
     pvid: int | None = None
     tagged_vlans: list[int] = field(default_factory=list)
     is_uplink: bool = False
+    mac_auth: bool = False  # authentification MAC (RADIUS) active sur le port
+    mac_auth_multi_vlan: bool = False  # plusieurs devices authentifiés, chacun dans son VLAN
+    # VLAN attribués aux sessions authentifiées du port (None : le plug-in ne sait pas les lire)
+    active_vlans: list[int] | None = None
     poe_supported: bool = False
     poe_mode: str | None = None  # auto-on | forced-on | off
     poe_status: str | None = None
     poe_power_w: float | None = None
+    poe_priority: str | None = None  # low | high | critical
+    poe_max_w: float | None = None  # puissance maximale configurée
     rx_bytes: int | None = None
     tx_bytes: int | None = None
 
@@ -77,6 +83,7 @@ class ArpEntry:
     ip: str
     mac: str
     interface: str | None = None
+    active: bool = True  # entrée confirmée récemment (joignable) ; False : périmée / en échec
 
 
 @dataclass

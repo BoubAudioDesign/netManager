@@ -11,8 +11,13 @@ import TrafficChart from '../Components/TrafficChart.vue';
 import DeviceDrawer from '../Components/DeviceDrawer.vue';
 import { ago, bps } from '../lib/format';
 import { JOB_LABELS } from '../lib/api';
+import { useAutoRefresh } from '../lib/useAutoRefresh';
+import SortTh from '../Components/ui/SortTh.vue';
+import { useSort } from '../lib/useSort';
 
-defineProps({ stats: Object, wan: Object, busiest: Array, aps: Array, jobs: Array });
+const props = defineProps({ stats: Object, wan: Object, busiest: Array, aps: Array, jobs: Array });
+const busySort = useSort(() => props.busiest, 'dashboard-busiest');
+useAutoRefresh(['stats', 'wan', 'busiest', 'aps', 'jobs']);
 const drawer = ref(null);
 </script>
 
@@ -58,9 +63,10 @@ const drawer = ref(null);
         <div class="grid gap-5 xl:grid-cols-2">
             <Card title="Ports les plus chargés" flush>
                 <table v-if="busiest.length" class="nm-table">
-                    <thead><tr><th>Port</th><th>Équipement</th><th class="text-right">Réception</th><th class="text-right">Émission</th></tr></thead>
+                    <thead><tr><SortTh :sort="busySort" k="name">Port</SortTh><SortTh :sort="busySort" k="device">Équipement</SortTh>
+                        <SortTh :sort="busySort" k="rx_bps" align="right">Réception</SortTh><SortTh :sort="busySort" k="tx_bps" align="right">Émission</SortTh></tr></thead>
                     <tbody>
-                        <tr v-for="p in busiest" :key="p.id" class="clickable" @click="drawer = p.device_id">
+                        <tr v-for="p in busySort.rows.value" :key="p.id" class="clickable" @click="drawer = p.device_id">
                             <td class="nm-mono">{{ p.name }}</td>
                             <td>{{ p.device }}</td>
                             <td class="text-right tabular-nums">{{ bps(p.rx_bps) }}</td>
