@@ -175,11 +175,13 @@ class PysnmpSession:
 
     def set(self, varbinds: list[list[Any]]) -> None:
         hl = self._hl()
-        from pysnmp.proto.rfc1902 import Integer32, OctetString
+        from pysnmp.proto.rfc1902 import Integer32, OctetString, Unsigned32
 
         def typed(kind: str, value: Any) -> Any:
             if kind == "i":
                 return Integer32(int(value))
+            if kind == "u":  # Unsigned32 / Gauge32 (ex. dot1qPvid : VlanIndex)
+                return Unsigned32(int(value))
             if kind == "x":
                 return OctetString(hexValue=value)
             return OctetString(str(value))
@@ -228,9 +230,12 @@ def ports_to_hex(ports: set[int], width: int) -> str:
 
 
 def snmp_change(description: str, sets: list[list[Any]], rollback: list[list[Any]] | None,
-                display: list[str]) -> Change:
-    return Change(description, "", "snmp", {"set": sets, "display": display},
-                  before={"set": rollback} if rollback else None)
+                display: list[str], verify: list[list[Any]] | None = None) -> Change:
+    """verify : valeurs attendues après l'écriture sans être écrites (ex. PVID déduit par le switch)."""
+    params: dict[str, Any] = {"set": sets, "display": display}
+    if verify:
+        params["verify"] = verify
+    return Change(description, "", "snmp", params, before={"set": rollback} if rollback else None)
 
 
 @dataclass
@@ -281,6 +286,15 @@ class SnmpSwitchPlugin(DevicePlugin):
     vendor = ""
     capabilities = frozenset({Capability.DISCOVERY, Capability.PORTS, Capability.VLANS,
                               Capability.TRUNK, Capability.POE})
+    # Particularités de certains firmwares (Netgear S350 notamment) :
+    # - sequential_sets : une écriture par requête, dans l'ordre (pas de requête SNMP à plusieurs variables) ;
+    # - egress_resets_untagged : réécrire la liste des membres d'un VLAN repasse ses ports en taggé, le masque
+    #   non taggé est donc réécrit après chaque liste des membres ;
+    # - pvid_deferred : le PVID écrit n'est appliqué qu'une fois le port non taggé dans ce VLAN (ou bien plus
+    #   tard) ; il est écrit à sa place habituelle mais vérifié après le passage en non taggé, avec plus de délai.
+    sequential_sets = False
+    egress_resets_untagged = False
+    pvid_deferred = False
 
     def __init__(self, conn: ConnectionInfo, options: dict[str, Any] | None = None,
                  session: SnmpSession | None = None):
@@ -489,16 +503,85 @@ class SnmpSwitchPlugin(DevicePlugin):
 
     def execute(self, change: Change) -> None:
         if change.action == "snmp":
-            self.snmp.set(change.params["set"])
+            try:
+                self._write(change.params["set"])
+            except Exception:
+                # étape interrompue à mi-chemin (écritures successives) : on défait ce qui a pu passer
+                if self.sequential_sets and change.before:
+                    try:
+                        self._write(change.before["set"])
+                    except Exception:  # noqa: BLE001
+                        pass
+                self.invalidate()
+                raise
             self.invalidate()
+            if not change.params.get("no_verify"):
+                attempts = 45 if self.pvid_deferred and change.params.get("verify") else 8
+                self._verify(change.params["set"] + (change.params.get("verify") or []), attempts)
         elif change.action == "wait":
             time.sleep(float(change.params.get("seconds", 1)))
         else:
             raise ValueError(f"Action inconnue : {change.action}")
 
+    def _verify(self, varbinds: list[list[Any]], attempts: int = 8) -> None:
+        """Relit les valeurs écrites : certains firmwares (ex. Netgear GS310TP 1.0.0.12) répondent « OK » à une
+        écriture SNMP sans l'appliquer. On s'arrête alors (annulation des étapes déjà faites) avec un message clair."""
+        # certains switches (Netgear GS310TP) appliquent l'écriture avec quelques secondes de retard :
+        # relectures espacées avant de conclure
+        for attempt in range(attempts):
+            try:
+                current = self.snmp.get([oid for oid, _k, _v in varbinds])
+            except PluginError:
+                return  # relecture impossible : on ne conclut pas
+            if self._matches(varbinds, current):
+                return
+            time.sleep(1)
+        self._matches(varbinds, current, raise_on_mismatch=True)
+
+    @staticmethod
+    def _matches(varbinds: list[list[Any]], current: dict[str, Any], raise_on_mismatch: bool = False) -> bool:
+        for oid, kind, value in varbinds:
+            got = current.get(oid)
+            if got is None:
+                continue
+            if kind == "x":
+                same = bits_to_ports(got if isinstance(got, bytes) else b"") == bits_to_ports(bytes.fromhex(value))
+            elif kind in ("i", "u"):
+                same = isinstance(got, int) and got == int(value)
+            else:
+                same = (got.decode(errors="replace") if isinstance(got, bytes) else str(got)) == str(value)
+            if not same:
+                if raise_on_mismatch:
+                    raise PluginError(
+                        f"L'équipement a accepté l'écriture SNMP de {oid} sans l'appliquer (après plusieurs secondes) : son "
+                        "firmware ne permet pas de modifier cette configuration par SNMP (à faire depuis son interface "
+                        "web, ou après mise à jour du firmware)")
+                return False
+        return True
+
+    def _write(self, varbinds: list[list[Any]]) -> None:
+        if not self.sequential_sets:
+            self.snmp.set(varbinds)
+            return
+        for vb in varbinds:
+            self.snmp.set([vb])
+            if vb[0].startswith(OID["vlanStaticEgress"] + ".") or vb[0].startswith(OID["vlanStaticUntagged"] + "."):
+                # écriture appliquée en différé (~1 s) : la suivante doit partir de l'état écrit
+                self._settle(vb)
+
+    def _settle(self, vb: list[Any], attempts: int = 20) -> None:
+        """Attend (≤ 10 s) que l'écriture soit visible avant la suivante ; la vérification finale tranche."""
+        for _ in range(attempts):
+            try:
+                if self._matches([vb], self.snmp.get([vb[0]])):
+                    return
+            except PluginError:
+                return
+            time.sleep(0.5)
+
     def revert(self, change: Change) -> None:
         if change.action == "snmp" and change.before:
-            self.snmp.set(change.before["set"])
+            self._write(change.before["set"])
             self.invalidate()
 
     def _guard(self, name: str, force: bool | None, m: SwitchModel) -> None:
@@ -523,8 +606,33 @@ class SnmpSwitchPlugin(DevicePlugin):
 
     def _vlan_changes(self, m: SwitchModel, target: dict[int, VlanRow], pvid_change: tuple[int, int] | None,
                       label: str) -> list[Change]:
-        """Ordre sûr : création des VLAN, ajouts de ports, PVID, puis retraits."""
-        creates, adds, removes = [], [], []
+        """Ordre sûr, accepté par les switches qui refusent un port non taggé dans deux VLAN (Netgear…) ou un
+        PVID vers un VLAN dont le port n'est pas membre :
+        1. création des VLAN ; 2. ajout des nouveaux membres, en taggé seulement ; 3. PVID ;
+        4. retraits (dont l'ancien non taggé) ; 5. passage en non taggé dans le nouveau VLAN."""
+        creates, adds, removes, untags = [], [], [], []
+
+        def write(vid: int, egress: set[int], untagged: set[int], shrinking: bool) -> list[list[Any]]:
+            # untagged ⊆ egress à tout instant : on agrandit egress d'abord, on réduit untagged d'abord
+            e = [f"{OID['vlanStaticEgress']}.{vid}", "x", ports_to_hex(egress, m.width)]
+            u = [f"{OID['vlanStaticUntagged']}.{vid}", "x", ports_to_hex(untagged, m.width)]
+            if self.egress_resets_untagged:
+                # le masque non taggé est toujours réécrit après la liste des membres
+                return [u, e, list(u)] if shrinking else [e, u]
+            return [u, e] if shrinking else [e, u]
+
+        def step(vid: int, before: VlanRow, after_e: set[int], after_u: set[int]) -> Change | None:
+            if before.egress == after_e and before.untagged == after_u:
+                return None
+            shrinking = not (after_e >= before.egress and after_u >= before.untagged)
+            sets = write(vid, after_e, after_u, shrinking)
+            rollback = write(vid, before.egress, before.untagged, not shrinking)
+            tag = sorted(m.port_name(b) for b in after_e - after_u)
+            untag = sorted(m.port_name(b) for b in after_u)
+            return snmp_change(f"VLAN {vid} : non taggés [{', '.join(untag) or '—'}], taggés [{', '.join(tag) or '—'}]",
+                               sets, rollback, [f"VLAN {vid} egress = {', '.join(sorted(m.port_name(b) for b in after_e)) or '—'}",
+                                                f"VLAN {vid} untagged = {', '.join(untag) or '—'}"])
+
         for vid, row in sorted(target.items()):
             orig = m.vlans.get(vid)
             if orig is None:
@@ -535,29 +643,31 @@ class SnmpSwitchPlugin(DevicePlugin):
                                            [[f"{OID['vlanStaticRowStatus']}.{vid}", "i", ROW_DESTROY]],
                                            [f"dot1qVlanStaticRowStatus.{vid} = createAndGo" + (f", nom « {row.name} »" if row.name else "")]))
                 orig = VlanRow(vid, exists=False)
-            if orig.egress == row.egress and orig.untagged == row.untagged:
-                continue
-            sets = [[f"{OID['vlanStaticEgress']}.{vid}", "x", ports_to_hex(row.egress, m.width)],
-                    [f"{OID['vlanStaticUntagged']}.{vid}", "x", ports_to_hex(row.untagged, m.width)]]
-            rollback = None if not orig.exists else [
-                [f"{OID['vlanStaticUntagged']}.{vid}", "x", ports_to_hex(orig.untagged, m.width)],
-                [f"{OID['vlanStaticEgress']}.{vid}", "x", ports_to_hex(orig.egress, m.width)]]
-            tag = sorted(m.port_name(b) for b in row.egress - row.untagged)
-            untag = sorted(m.port_name(b) for b in row.untagged)
-            change = snmp_change(f"VLAN {vid} : non taggés [{', '.join(untag) or '—'}], taggés [{', '.join(tag) or '—'}]",
-                                 sets, rollback, [f"VLAN {vid} egress = {', '.join(sorted(m.port_name(b) for b in row.egress)) or '—'}",
-                                                  f"VLAN {vid} untagged = {', '.join(untag) or '—'}"])
-            removed = (orig.egress - row.egress) or (orig.untagged - row.untagged)
-            (removes if removed else adds).append(change)
+            # états intermédiaires
+            e1, u1 = orig.egress | row.egress, set(orig.untagged)            # 2. ajouts (taggés)
+            e2, u2 = set(row.egress), orig.untagged & row.untagged             # 4. retraits
+            e3, u3 = set(row.egress), set(row.untagged)                        # 5. non taggés
+            s1 = VlanRow(vid, egress=e1, untagged=u1)
+            s2 = VlanRow(vid, egress=e2, untagged=u2)
+            for bucket, before, ae, au in ((adds, orig, e1, u1), (removes, s1, e2, u2), (untags, s2, e3, u3)):
+                if (c := step(vid, before, ae, au)) is not None:
+                    bucket.append(c)
         pv = []
         if pvid_change:
             bp, new = pvid_change
             old = m.pvid.get(bp, 1)
             if old != new:
                 oid = f"{OID['pvid']}.{bp}"
-                pv.append(snmp_change(f"{label} : PVID {old} → {new}", [[oid, "i", new]], [[oid, "i", old]],
-                                      [f"dot1qPvid.{bp} ({m.port_name(bp)}) = {new}"]))
-        return creates + adds + pv + removes
+                change = snmp_change(f"{label} : PVID {old} → {new}", [[oid, "u", new]], [[oid, "u", old]],
+                                     [f"dot1qPvid.{bp} ({m.port_name(bp)}) = {new}"])
+                last_untag = next((c for c in reversed(untags)
+                                   if c.params["set"][-1][0] == f"{OID['vlanStaticUntagged']}.{new}"), None)
+                if self.pvid_deferred and last_untag is not None:
+                    # appliqué par le switch au passage en non taggé : vérifié à ce moment-là
+                    change.params["no_verify"] = True
+                    last_untag.params["verify"] = [[oid, "u", new]]
+                pv.append(change)
+        return creates + adds + pv + removes + untags
 
     @staticmethod
     def _copy(m: SwitchModel) -> dict[int, VlanRow]:

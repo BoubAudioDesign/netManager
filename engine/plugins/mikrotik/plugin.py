@@ -74,7 +74,9 @@ class MikrotikPlugin(DevicePlugin):
         self._facts = DeviceFacts(
             identity=identity,
             vendor="MikroTik",
-            model=board,
+            # référence produit (RBcAPGi-5acD2nD, RB4011iGS+5HacQ2HnD) comme le contrôleur CAPsMAN ;
+            # le nom de carte (« cAP ac ») sert à reconnaître le type d'équipement
+            model=str(rb.get("model") or board),
             serial=rb.get("serial-number") or None,
             os_version=version,
             os_major=to_int(version.split(".")[0]) if version else None,
@@ -84,6 +86,7 @@ class MikrotikPlugin(DevicePlugin):
             driver=driver,
             extra={
                 "architecture": res.get("architecture-name"),
+                "board_name": board or None,
                 "firmware": rb.get("current-firmware"),
                 "total_memory": to_int(res.get("total-memory")),
                 "free_memory": to_int(res.get("free-memory")),

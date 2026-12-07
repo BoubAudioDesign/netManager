@@ -22,15 +22,51 @@ class FakeSnmp:
         return {k: v for k, v in self.values.items() if k.startswith(base + ".")}
 
     def set(self, varbinds):
-        if self.fail_on and any(self.fail_on in o for o, _k, _v in varbinds):
+        if self.fail_on and any(o == self.fail_on or o.startswith(self.fail_on + ".") for o, _k, _v in varbinds):
             raise PluginError("SNMP refusé (notWritable)")
         self.sets.append([o for o, _k, _v in varbinds])
         for oid, kind, value in varbinds:
-            self.values[oid] = bytes.fromhex(value) if kind == "x" else int(value) if kind == "i" else str(value).encode()
+            self.values[oid] = bytes.fromhex(value) if kind == "x" else int(value) if kind in ("i", "u") else str(value).encode()
             if oid.startswith(OID["vlanStaticRowStatus"] + ".") and int(value) == 4:
                 vid = oid.rsplit(".", 1)[1]
                 self.values.setdefault(f"{OID['vlanStaticEgress']}.{vid}", b"\x00\x00")
                 self.values.setdefault(f"{OID['vlanStaticUntagged']}.{vid}", b"\x00\x00")
+
+
+class NetgearFake(FakeSnmp):
+    """Comportement constaté sur GS310TP 1.0.5.12 : écrire la liste des membres (egress) d'un VLAN repasse ses
+    ports en taggé ; le PVID écrit reste en attente jusqu'à ce que le port soit non taggé dans ce VLAN ; une
+    variable par requête."""
+
+    pending_pvid: dict[int, int]
+
+    def set(self, varbinds):
+        assert len(varbinds) == 1, "une seule variable par requête"
+        oid, kind, value = varbinds[0]
+        if oid.startswith(OID["pvid"] + "."):
+            if self.fail_on and (oid == self.fail_on or oid.startswith(self.fail_on + ".")):
+                raise PluginError("SNMP refusé (notWritable)")
+            self.sets.append([oid])
+            self.__dict__.setdefault("pending_pvid", {})[int(oid.rsplit(".", 1)[1])] = int(value)
+            return  # accepté, appliqué plus tard
+        super().set(varbinds)
+        if oid.startswith(OID["vlanStaticEgress"] + "."):
+            vid = oid.rsplit(".", 1)[1]
+            u = f"{OID['vlanStaticUntagged']}.{vid}"
+            listed = bits_to_ports(bytes.fromhex(value))
+            self.values[u] = bytes.fromhex(ports_to_hex(bits_to_ports(self.values.get(u, b"")) - listed, 2))
+        if oid.startswith(OID["vlanStaticUntagged"] + "."):
+            vid = int(oid.rsplit(".", 1)[1])
+            pending = self.__dict__.setdefault("pending_pvid", {})
+            for port in bits_to_ports(bytes.fromhex(value)):
+                if pending.get(port) == vid:
+                    self.values[f"{OID['pvid']}.{port}"] = pending.pop(port)
+
+
+@pytest.fixture(autouse=True)
+def _no_wait(monkeypatch):
+    import netmanager_engine.sdk.snmp as snmp_mod
+    monkeypatch.setattr(snmp_mod.time, "sleep", lambda _s: None)
 
 
 def bitmap(*ports: int) -> bytes:
@@ -82,7 +118,7 @@ def gs310tp() -> dict[str, object]:
 
 @pytest.fixture
 def netgear(registry):
-    fake = FakeSnmp(gs310tp())
+    fake = NetgearFake(gs310tp())
     return registry.get("netgear").cls(ConnectionInfo(host="sw"), session=fake), fake
 
 
@@ -122,12 +158,35 @@ def test_netgear_collect(netgear):
 
 def test_netgear_set_access_order_and_apply(netgear):
     p, fake = netgear
+    untagged_1 = bits_to_ports(fake.values[f"{OID['vlanStaticUntagged']}.1"])
     changes = p.plan([{"op": "port.set_access", "interface": "g2", "vlan": 10}])
-    assert [c.description.split(" :")[0] for c in changes] == ["VLAN 10", "Port g2", "VLAN 1"]  # ajout, PVID, retrait
+    # ajout (taggé), PVID (vérifié plus tard), retrait de l'ancien VLAN, puis non taggé dans le nouveau
+    assert [c.description.split(" :")[0] for c in changes] == ["VLAN 10", "Port g2", "VLAN 1", "VLAN 10"]
+    assert "g2" in changes[0].description.rsplit("taggés [", 1)[1]           # 1er : g2 taggé
+    assert "g2" in changes[3].description.split("non taggés [", 1)[1].split("]")[0]  # dernier : g2 non taggé
+    assert changes[1].params["no_verify"] and changes[1].params["set"][0][1] == "u"
+    assert changes[3].params["verify"] == [[f"{OID['pvid']}.2", "u", 10]]
+
+    # à aucun moment un port n'est non taggé dans deux VLAN, ni non taggé sans être membre
+    untagged_seen = []
+
+    def check(varbinds, _orig=fake.set):
+        _orig(varbinds)
+        u = {o.rsplit(".", 1)[1]: bits_to_ports(v) for o, v in fake.values.items() if o.startswith(OID["vlanStaticUntagged"] + ".")}
+        e = {o.rsplit(".", 1)[1]: bits_to_ports(v) for o, v in fake.values.items() if o.startswith(OID["vlanStaticEgress"] + ".")}
+        assert sum(2 in ports for ports in u.values()) <= 1, u
+        assert all(u[v] <= e.get(v, set()) for v in u), (u, e)
+        untagged_seen.append({v for v, ports in u.items() if 2 in ports})
+
+    fake.set = check
     res = p.apply([{"op": "port.set_access", "interface": "g2", "vlan": 10}])
     assert res.applied, res.error
+    assert untagged_seen[-1] == {"10"}
+    # g3 était déjà non taggé dans le VLAN 10 : il le reste malgré la réécriture de la liste des membres
     assert bits_to_ports(fake.values[f"{OID['vlanStaticUntagged']}.10"]) == {2, 3}
     assert 2 not in bits_to_ports(fake.values[f"{OID['vlanStaticEgress']}.1"])
+    # les autres ports non taggés du VLAN 1 le restent malgré la réécriture de sa liste des membres
+    assert bits_to_ports(fake.values[f"{OID['vlanStaticUntagged']}.1"]) == untagged_1 - {2}
     assert fake.values[f"{OID['pvid']}.2"] == 10
 
 
@@ -152,10 +211,11 @@ def test_netgear_guard_rollback_poe(netgear):
     p, fake = netgear
     with pytest.raises(GuardrailError):
         p.plan([{"op": "port.set_admin", "interface": "g10", "enabled": False}])
-    fake.fail_on = OID["pvid"]
+    fake.fail_on = f"{OID['vlanStaticEgress']}.1"   # échec au retrait de l'ancien VLAN
     res = p.apply([{"op": "port.set_access", "interface": "g2", "vlan": 10}])
     assert not res.applied and res.rolled_back
     assert bits_to_ports(fake.values[f"{OID['vlanStaticEgress']}.10"]) == {3, 10}  # restauré
+    assert bits_to_ports(fake.values[f"{OID['vlanStaticUntagged']}.10"]) == {3}
     fake.fail_on = None
     assert p.apply([{"op": "poe.set", "interface": "g4", "mode": "auto-on"}]).applied
     assert fake.values[f"{OID['pethAdmin']}.1.4"] == 1
@@ -168,3 +228,15 @@ def test_generic_snmp_read_only(registry):
     assert p.collect().interfaces
     with pytest.raises(UnsupportedOperation):
         p.plan([{"op": "port.set_admin", "interface": "g2", "enabled": False}])
+
+
+def test_write_ignored_by_device_is_detected(netgear, monkeypatch):
+    """Firmware qui répond « OK » sans appliquer (Netgear GS310TP 1.0.0.12) : échec clair, pas de faux succès."""
+    p, fake = netgear
+    import netmanager_engine.sdk.snmp as snmp_mod
+    monkeypatch.setattr(snmp_mod.time, "sleep", lambda _s: None)  # pas d'attente réelle dans le test
+    real_set = fake.set
+    fake.set = lambda varbinds: fake.sets.append([o for o, _k, _v in varbinds])  # accepte, n'applique rien
+    res = p.apply([{"op": "port.set_access", "interface": "g2", "vlan": 10}])
+    assert not res.applied and "sans l'appliquer" in res.error
+    fake.set = real_set

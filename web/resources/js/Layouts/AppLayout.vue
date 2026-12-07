@@ -109,6 +109,10 @@ const initials = computed(() =>
             <main class="mx-auto max-w-[1600px] p-4 md:p-6">
                 <slot />
             </main>
+            <footer class="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-3 text-xs text-muted md:px-6">
+                <span>© {{ page.props.app?.year }} {{ page.props.app?.copyright }} — tous droits réservés</span>
+                <span class="tabular-nums" title="Version de netManager">netManager v{{ page.props.app?.version }}</span>
+            </footer>
         </div>
         <Toasts />
     </div>

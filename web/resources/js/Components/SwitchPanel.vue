@@ -12,8 +12,12 @@ const props = defineProps({
 const emit = defineEmits(['select']);
 
 const physical = computed(() => props.interfaces.filter((i) => i.physical));
-const copper = computed(() => physical.value.filter((i) => !['sfp', 'sfp-plus'].includes(i.type)));
-const fiber = computed(() => physical.value.filter((i) => ['sfp', 'sfp-plus'].includes(i.type)));
+const isFiber = (p) => ['sfp', 'sfp-plus'].includes(p.type);
+// Bloc séparé : uniquement les cages SFP situées après les ports cuivre (fin de façade). Un port « combo »
+// (cuivre / SFP, ex. 21-24 d'une 2510G) avec un module inséré garde sa place parmi les ports cuivre.
+const lastCopper = computed(() => Math.max(-1, ...physical.value.filter((p) => !isFiber(p)).map((p) => p.position ?? -1)));
+const fiber = computed(() => physical.value.filter((p) => isFiber(p) && (p.position ?? Infinity) > lastCopper.value));
+const copper = computed(() => physical.value.filter((p) => !fiber.value.includes(p)));
 
 function rows(list) {
     if (list.length <= 12) return [list];
@@ -62,6 +66,8 @@ function tooltip(p) {
                         @click="emit('select', p)"
                     >
                         {{ portNumber(p.name) }}
+                        <span v-if="isFiber(p) && !fiber.includes(p)" class="absolute -bottom-1.5 rounded bg-surface px-0.5 text-[7px] leading-tight text-muted"
+                            title="Port combo : module SFP inséré">SFP</span>
                         <Zap v-if="p.poe_power_w > 0" class="absolute -right-1 -top-1 size-3.5 rounded-full bg-surface p-0.5 text-warn" />
                         <ArrowUp v-if="p.is_uplink" class="absolute -left-1 -top-1 size-3.5 rounded-full bg-surface p-0.5 text-primary" />
                     </button>

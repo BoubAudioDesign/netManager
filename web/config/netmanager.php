@@ -1,6 +1,14 @@
 <?php
 
+$versionFile = dirname(__DIR__, 2).'/VERSION';
+
 return [
+    // Version de l'application : fichier VERSION à la racine du projet (partagé avec le moteur Python).
+    'version' => is_file($versionFile) ? trim((string) file_get_contents($versionFile)) : '0.2.1207',
+
+    // Mention de copyright affichée en bas de page.
+    'copyright' => env('NM_COPYRIGHT', 'BoubAudioDesign'),
+
     // Clé partagée avec le moteur Python (32 octets en base64) pour chiffrer les secrets.
     'secret_key' => env('NM_SECRET_KEY'),
 

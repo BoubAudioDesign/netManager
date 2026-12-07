@@ -77,6 +77,10 @@ function adopt(d) {
 function ignore(d) {
     router.post(`/devices/${d.id}/ignore`, {}, { preserveScroll: true });
 }
+
+function restore(d) {
+    router.post(`/devices/${d.id}/restore`, {}, { preserveScroll: true });
+}
 </script>
 
 <template>
@@ -133,6 +137,7 @@ function ignore(d) {
                                 <Button size="sm" variant="ghost" @click="ignore(d)">Ignorer</Button>
                                 <Button size="sm" variant="primary" :loading="adopting === d.id" @click="adopt(d)">Adopter</Button>
                             </div>
+                            <Button v-else-if="canOperate && d.adoption_state === 'ignored'" size="sm" @click="restore(d)">Restaurer</Button>
                         </td>
                     </tr>
                 </tbody>

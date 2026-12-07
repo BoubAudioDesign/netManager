@@ -32,6 +32,9 @@ const submit = () => form.post('/login', { onFinish: () => form.reset('password'
                 </label>
                 <Button type="submit" variant="primary" class="w-full" :loading="form.processing">Se connecter</Button>
             </form>
+            <p class="mt-4 text-center text-xs text-muted">
+                © {{ $page.props.app?.year }} {{ $page.props.app?.copyright }} · netManager v{{ $page.props.app?.version }}
+            </p>
         </div>
     </div>
 </template>

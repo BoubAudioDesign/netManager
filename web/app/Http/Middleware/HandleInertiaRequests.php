@@ -15,6 +15,11 @@ class HandleInertiaRequests extends Middleware
         $user = $request->user();
 
         return array_merge(parent::share($request), [
+            'app' => [
+                'version' => config('netmanager.version'),
+                'copyright' => config('netmanager.copyright'),
+                'year' => (int) date('Y'),
+            ],
             'auth' => [
                 'user' => $user ? $user->only('id', 'name', 'email', 'role', 'theme') : null,
             ],

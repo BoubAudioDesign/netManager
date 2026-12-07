@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "netmanager-engine"
-version = "0.1.0"
+version = "0.2.1207"
 description = "Moteur réseau de netManager (plug-ins, collecte, tâches)"
 requires-python = ">=3.10"
 dependencies = [

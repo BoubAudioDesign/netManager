@@ -13,6 +13,12 @@ class NetgearS350Plugin(SnmpSwitchPlugin):
     name = "netgear"
     vendor = "Netgear"
     writable = True
+    # constaté sur GS310TP 1.0.5.12 : écritures appliquées en différé (~1 s), une variable par requête ;
+    # réécrire la liste des membres d'un VLAN repasse ses ports en taggé ; le PVID écrit n'est appliqué qu'une
+    # fois le port non taggé dans ce VLAN
+    sequential_sets = True
+    egress_resets_untagged = True
+    pvid_deferred = True
 
     def facts(self) -> DeviceFacts:
         f = super().facts()

@@ -9,7 +9,7 @@ from . import crypto
 from .db import Database, jload, utcnow
 from .plugins import Registry
 from .sdk import ConnectionInfo, DevicePlugin, DeviceUnreachable, PluginError
-from .sync import store_state
+from .sync import merge_duplicates, store_state
 
 log = logging.getLogger(__name__)
 
@@ -31,7 +31,9 @@ Handler = Callable[[Context, dict[str, Any], dict[str, Any], "dict[str, Any] | N
 
 # --------------------------------------------------------------------- helpers
 def _credential(ctx: Context, device: dict[str, Any], override_id: int | None = None) -> dict[str, Any]:
-    cid = override_id or device.get("credential_id") or ctx.db.setting("default_credential_id")
+    cid = (override_id or device.get("credential_id")
+           or (device.get("role") == "ap" and ctx.db.setting("ap_default_credential_id"))
+           or ctx.db.setting("default_credential_id"))
     if not cid:
         raise JobError("Aucun identifiant associé à l'équipement (ni identifiant par défaut)")
     cred = ctx.db.one("SELECT * FROM credentials WHERE id=%s", (cid,))
@@ -63,6 +65,10 @@ def open_plugin(ctx: Context, device: dict[str, Any], credential: dict[str, Any]
 
 
 def _mark_offline(ctx: Context, device: dict[str, Any] | None, error: str) -> None:
+    if device and device.get("role") == "ap" and device.get("managed_by_device_id"):
+        # borne CAPsMAN : son état vient du contrôleur ; un échec de connexion directe n'en fait pas une borne éteinte
+        ctx.db.run("UPDATE devices SET last_error=%s, updated_at=%s WHERE id=%s", (error[:2000], utcnow(), device["id"]))
+        return
     if device:
         ctx.db.run("UPDATE devices SET status='offline', last_error=%s, updated_at=%s WHERE id=%s",
                    (error[:2000], utcnow(), device["id"]))
@@ -106,6 +112,7 @@ def handle_discover(ctx: Context, job: dict, payload: dict, device: dict | None)
     for d in others:
         if not ctx.db.has_pending_job("collect", d["id"]):
             ctx.db.enqueue("collect", d["id"])
+    summary["merged_duplicates"] = merge_duplicates(ctx.db)
     summary["message"] = (f"{len(created)} nouvel(s) équipement(s) découvert(s) depuis le routeur principal ; "
                           f"collecte en cours sur {len(others)} autre(s) switch(es) / routeur(s)")
     return summary

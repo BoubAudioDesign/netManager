@@ -49,6 +49,7 @@ Route::middleware('auth')->group(function () {
         Route::post('/devices/{device}/snmp', [DeviceController::class, 'snmp']);
         Route::post('/devices/{device}/adopt',[DeviceController::class, 'adopt']);
         Route::post('/devices/{device}/ignore', [DeviceController::class, 'ignore']);
+        Route::post('/devices/{device}/restore', [DeviceController::class, 'restore']);
         Route::put('/devices/{device}/position', [DeviceController::class, 'position']);
         Route::put('/topology/positions', [TopologyController::class, 'positions']);
         Route::put('/devices/{device}/interfaces/bulk', [InterfaceController::class, 'bulk']);

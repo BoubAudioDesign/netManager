@@ -8,7 +8,7 @@ from datetime import timedelta
 
 from .config import get_settings
 from .db import Database, utcnow
-from .sync import cleanup_infra_clients
+from .sync import cleanup_infra_clients, merge_duplicates
 
 log = logging.getLogger("netmanager.scheduler")
 TICK = 20
@@ -25,6 +25,7 @@ def schedule_collects(db: Database) -> None:
     # équipements suivis en temps réel par le sondeur SNMP : collecte complète (configuration) plus espacée
     snmp_interval = max(interval, int(db.setting("poll_interval_snmp", 900)))
     default_cred = db.setting("default_credential_id")
+    ap_default_cred = db.setting("ap_default_credential_id")
     now = utcnow()
     limit = now - timedelta(seconds=interval)
     devices = db.all(
@@ -37,9 +38,10 @@ def schedule_collects(db: Database) -> None:
         (limit, limit),
     )
     for d in devices:
-        if d["role"] == "ap" and d["managed_by_device_id"] and not d["credential_id"]:
-            continue  # borne suivie via son contrôleur CAPsMAN
-        if not d["credential_id"] and not default_cred:
+        # bornes CAPsMAN comprises : le contrôleur donne l'état, la collecte directe ajoute uptime, ports, CPU…
+        # (identifiant de la borne, sinon identifiant des bornes, sinon identifiant par défaut)
+        ap_cred = d["role"] == "ap" and ap_default_cred
+        if not d["credential_id"] and not default_cred and not ap_cred:
             continue
         live = d["snmp_state"] == "ok" and d["snmp_polled_at"] and (now - d["snmp_polled_at"]).total_seconds() < 120
         if live and d["last_sync_at"] and (now - d["last_sync_at"]).total_seconds() < snmp_interval:
@@ -106,6 +108,7 @@ def housekeeping(db: Database, state: dict) -> None:
     if purged:
         log.info("%s client(s) hors ligne depuis longtemps supprimé(s)", purged)
     db.run("DELETE FROM interface_stats WHERE ts < %s", (now - timedelta(days=7),))
+    merge_duplicates(db)  # même équipement enregistré deux fois (autre adresse IP / interface)
     removed = cleanup_infra_clients(db)  # adresses d'équipements comptées comme clients
     if removed:
         log.info("%s adresse(s) d'équipement retirée(s) des clients", removed)

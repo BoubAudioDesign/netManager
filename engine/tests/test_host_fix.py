@@ -122,3 +122,67 @@ def test_infra_macs():
     assert infra.owner("4C:AE:A3:39:F0:00") is None          # même constructeur mais trop loin
     ports = infra.managed_ports([("4C:AE:A3:39:C1:30", "g7"), ("6C:CD:D6:9D:F7:30", "g3"), ("AC:B4:80:3C:3B:70", "g8")], 20)
     assert ports == {"g7"}  # 17 n'est pas adopté
+
+
+# ------------------------------------------------------------------ doublons d'équipements
+class DupDb:
+    def __init__(self, devices, interfaces=()):
+        self.devices = devices
+        self.interfaces = list(interfaces)
+        self.deleted = []
+
+    def all(self, sql, args=None):
+        if "FROM interfaces" in sql:
+            return self.interfaces
+        return [d for d in self.devices if d["id"] not in self.deleted]
+
+    def run(self, sql, args=None):
+        if sql.startswith("DELETE FROM devices"):
+            self.deleted.append(args[0])
+
+
+def dev2(id, name, host, mac, state="pending", synced=False, addresses=()):
+    import json
+    return {"id": id, "name": name, "host": host, "mac": mac, "adoption_state": state, "role": "router",
+            "last_sync_at": "2026-12-07" if synced else None, "facts": json.dumps({"addresses": list(addresses)})}
+
+
+MAINGW = dev2(2, "MainGW", "192.168.130.1", "00:04:23:E1:72:49", "managed", True,
+              ["192.168.130.1/24 (vlan130)", "192.168.88.1/24 (bridge)"])
+
+
+def test_merge_same_mac_keeps_managed_with_admin_address():
+    from netmanager_engine.sync import merge_duplicates
+    db = DupDb([MAINGW, dev2(14, "MAIN-GW", "192.168.88.1", "00:04:23:E1:72:49", "ignored")])
+    merged = merge_duplicates(db)
+    assert db.deleted == [14] and merged[0]["kept"] == 2
+
+
+def test_merge_other_ip_without_mac():
+    from netmanager_engine.sync import merge_duplicates
+    db = DupDb([MAINGW, dev2(30, "192.168.88.1", "192.168.88.1", None)])
+    merge_duplicates(db)
+    assert db.deleted == [30]
+
+
+def test_factory_mikrotik_on_same_ip_is_not_merged():
+    from netmanager_engine.sync import merge_duplicates
+    db = DupDb([MAINGW, dev2(31, "MikroTik", "192.168.88.1", "48:A9:8A:00:00:01")])  # autre équipement
+    assert merge_duplicates(db) == [] and db.deleted == []
+    # … sauf si sa MAC est celle d'un port du routeur
+    db = DupDb([MAINGW, dev2(32, "MainGW-ether2", "192.168.88.1", "00:04:23:E1:72:4A")],
+               [{"device_id": 2, "mac": "00:04:23:E1:72:4A"}])
+    merge_duplicates(db)
+    assert db.deleted == [32]
+
+
+def test_two_managed_devices_are_never_merged():
+    from netmanager_engine.sync import merge_duplicates
+    db = DupDb([MAINGW, dev2(15, "Copie", "192.168.0.9", "00:04:23:E1:72:49", "managed", True)])
+    assert merge_duplicates(db) == [] and db.deleted == []
+
+
+def test_admin_address_of_collected_device_never_changes():
+    db, d = FakeDb(), dev(status="offline", host="192.168.130.1", last_sync_at="2026-12-07")
+    _maybe_fix_host(db, d, "192.168.88.1", {})
+    assert d["host"] == "192.168.130.1" and db.jobs == []

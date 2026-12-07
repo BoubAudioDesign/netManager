@@ -58,28 +58,37 @@ def guess_role(platform: str | None, board: str | None, mac: str | None = None) 
 def find_device(db: Database, *, mac: str | None = None, host: str | None = None,
                 identity: str | None = None, serial: str | None = None,
                 exclude: int | None = None) -> dict[str, Any] | None:
-    clauses, args = [], []
-    if serial:
-        clauses.append("serial = %s")
-        args.append(serial)
+    """Équipement connu correspondant, critères évalués du plus sûr au moins sûr : n° de série, adresse MAC,
+    adresse d'un port, adresse IP, puis nom — dans netManager ou annoncé par l'équipement lui-même (renommé dans
+    netManager seulement) — à condition qu'il ne désigne qu'un équipement (noms d'usine partagés)."""
+    not_self = " AND id <> %s" if exclude else ""
+    extra = [exclude] if exclude else []
+
+    def first(where: str, *args: Any) -> dict[str, Any] | None:
+        return db.one(f"SELECT * FROM devices WHERE {where}{not_self} ORDER BY id LIMIT 1", [*args, *extra])
+
+    if serial and (d := first("serial = %s", serial)):
+        return d
     if mac:
-        clauses.append("mac = %s")
-        args.append(mac)
-        clauses.append("id IN (SELECT device_id FROM interfaces WHERE mac = %s)")
-        args.append(mac)
-    if host:
-        clauses.append("host = %s")
-        args.append(host)
+        mac = mac.upper()
+        if d := first("mac = %s", mac):
+            return d
+        if d := first("id IN (SELECT device_id FROM interfaces WHERE mac = %s)", mac):
+            return d
+    if host and (d := first("host = %s", host)):
+        return d
+    # autre adresse IP d'un équipement connu (une par VLAN / interface), relevée à sa collecte — seulement pour
+    # un voisin sans adresse MAC : une MAC inconnue désigne un autre équipement (ex. MikroTik d'usine en
+    # 192.168.88.1, adresse que porte aussi le routeur principal)
+    if host and not mac and (d := first("JSON_SEARCH(facts, 'one', %s, NULL, '$.addresses') IS NOT NULL", f"{host}/%")):
+        return d
+    # (pas de rapprochement par adresse MAC voisine ici : des bornes d'une même série ont des adresses proches)
     if identity:
-        clauses.append("name = %s")
-        args.append(identity)
-    if not clauses:
-        return None
-    sql = f"SELECT * FROM devices WHERE ({' OR '.join(clauses)})"
-    if exclude:
-        sql += " AND id <> %s"
-        args.append(exclude)
-    return db.one(sql + " ORDER BY id LIMIT 1", args)
+        rows = db.all(f"SELECT * FROM devices WHERE (name = %s OR JSON_UNQUOTE(JSON_EXTRACT(facts, '$.identity')) = %s)"
+                      f"{not_self} ORDER BY id LIMIT 2", [identity, identity, *extra])
+        if len(rows) == 1:
+            return rows[0]
+    return None
 
 
 def _is_local_cap(address: str | None) -> bool:
@@ -104,9 +113,10 @@ def _maybe_fix_host(db: Database, remote: dict[str, Any], address: str | None, s
     Un routeur a une adresse par VLAN ; celle retenue à la découverte peut ne pas être joignable depuis
     netManager. On adopte l'adresse annoncée si l'actuelle ne répond pas, ou si la nouvelle est sur le réseau
     du serveur et pas l'ancienne. Un équipement joignable ne change pas d'adresse (pas d'oscillation).
+    Un équipement déjà collecté avec succès garde son adresse d'administration : elle a fait ses preuves.
     """
     host = remote.get("host")
-    if not address or address == host:
+    if not address or address == host or remote.get("last_sync_at"):
         return
     try:
         if ipaddress.ip_address(address).is_link_local:
@@ -139,6 +149,73 @@ def _create_discovered(db: Database, n: Neighbor, now: datetime) -> int | None:
         (n.identity or n.address or n.mac, n.address, n.mac, plugin, role or "other",
          "MikroTik" if plugin == "mikrotik" else None, n.board, n.version, now, now, now),
     )
+
+
+ADOPTION_RANK = {"managed": 0, "adopting": 1, "pending": 2, "ignored": 3}
+
+
+def merge_duplicates(db: Database) -> list[dict[str, Any]]:
+    """Filet de sécurité : un même équipement enregistré deux fois (même adresse MAC, ou adresse de l'un
+    parmi les adresses IP de l'autre). On garde la fiche gérée (à défaut la plus ancienne), avec son adresse
+    d'administration ; la fiche en trop est supprimée si elle n'est pas gérée. Deux fiches gérées ne sont
+    jamais fusionnées automatiquement (signalé dans le journal)."""
+    devices = db.all("SELECT id, name, host, mac, adoption_state, last_sync_at, facts, role FROM devices")
+    by_id = {d["id"]: d for d in devices}
+    groups: list[set[int]] = []
+
+    def link(a: int, b: int) -> None:
+        ga = next((g for g in groups if a in g), None)
+        gb = next((g for g in groups if b in g), None)
+        if ga is None and gb is None:
+            groups.append({a, b})
+        elif ga is None:
+            gb.add(a)
+        elif gb is None:
+            ga.add(b)
+        elif ga is not gb:
+            ga |= gb
+            groups.remove(gb)
+
+    by_mac: dict[str, int] = {}
+    for d in devices:
+        if d["mac"]:
+            if d["mac"].upper() in by_mac:
+                link(by_mac[d["mac"].upper()], d["id"])
+            else:
+                by_mac[d["mac"].upper()] = d["id"]
+    ip_owner: dict[str, int] = {}
+    for d in devices:
+        for a in (jload(d["facts"], {}) or {}).get("addresses", []) or []:
+            ip = str(a).split("/")[0]
+            ip_owner.setdefault(ip, d["id"])
+    port_macs: dict[int, set[str]] = {}
+    for r in db.all("SELECT device_id, mac FROM interfaces WHERE mac IS NOT NULL"):
+        port_macs.setdefault(r["device_id"], set()).add(r["mac"].upper())
+    for d in devices:
+        o = ip_owner.get(d["host"]) if d["host"] else None
+        if o is None or o == d["id"]:
+            continue
+        # même adresse IP : même équipement seulement si l'adresse MAC ne le contredit pas
+        if not d["mac"] or d["mac"].upper() in port_macs.get(o, set()):
+            link(o, d["id"])
+
+    merged = []
+    for g in groups:
+        ordered = sorted(g, key=lambda i: (ADOPTION_RANK.get(by_id[i]["adoption_state"], 9),
+                                          by_id[i]["last_sync_at"] is None, i))
+        keep = by_id[ordered[0]]
+        for i in ordered[1:]:
+            dup = by_id[i]
+            if dup["adoption_state"] == "managed":
+                log.warning("Doublon probable non fusionné (deux fiches gérées) : « %s » #%s et « %s » #%s",
+                            keep["name"], keep["id"], dup["name"], dup["id"])
+                continue
+            db.run("UPDATE neighbors SET remote_device_id=%s WHERE remote_device_id=%s", (keep["id"], i))
+            db.run("UPDATE devices SET managed_by_device_id=%s WHERE managed_by_device_id=%s", (keep["id"], i))
+            db.run("DELETE FROM devices WHERE id=%s", (i,))
+            log.info("Doublon supprimé : « %s » (%s) = « %s » (%s)", dup["name"], dup["host"], keep["name"], keep["host"])
+            merged.append({"kept": keep["id"], "removed": i, "name": dup["name"], "host": dup["host"]})
+    return merged
 
 
 def cleanup_infra_clients(db: Database) -> int:
@@ -293,7 +370,9 @@ def store_state(db: Database, device: dict[str, Any], state: DeviceState, now: d
                 db.run(
                     "UPDATE devices SET role='ap', managed_by_device_id=%s, "
                     "adoption_state=IF(adoption_state='ignored','ignored','managed'), status=%s, "
-                    "model=COALESCE(%s, model), serial=COALESCE(%s, serial), os_version=COALESCE(%s, os_version), "
+                    # borne collectée directement : modèle / version de sa propre collecte, pas du contrôleur
+                    "model=IF(last_sync_at IS NULL, COALESCE(%s, model), model), serial=COALESCE(%s, serial), "
+                    "os_version=IF(last_sync_at IS NULL, COALESCE(%s, os_version), os_version), "
                     "host=COALESCE(%s, host), mac=COALESCE(mac, %s), plugin=COALESCE(plugin,'mikrotik'), "
                     "last_seen_at=%s, updated_at=%s WHERE id=%s",
                     (did, status, ap.board, ap.serial, ap.version, ap.address, ap.mac, now, now, dev["id"]),

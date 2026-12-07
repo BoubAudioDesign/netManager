@@ -171,6 +171,12 @@ class DeviceController extends Controller
         $data = $request->validate(['credential_id' => ['nullable', 'exists:credentials,id']]);
         if (! empty($data['credential_id'])) {
             $device->credential_id = $data['credential_id'];
+        } elseif (! $device->credential_id && $device->plugin && $device->role !== 'ap') {
+            // identifiant le plus utilisé par les équipements adoptés du même type (ex. autre switch ProCurve)
+            $device->credential_id = Device::where('adoption_state', 'managed')->where('plugin', $device->plugin)
+                ->whereNotNull('credential_id')->where('id', '!=', $device->id)
+                ->selectRaw('credential_id, COUNT(*) n')->groupBy('credential_id')->orderByDesc('n')
+                ->value('credential_id');
         }
 
         if ($device->role === 'ap') {
@@ -193,6 +199,16 @@ class DeviceController extends Controller
         }
 
         return response()->json(['job' => $job]);
+    }
+
+    /** Annule « Ignorer » : l'équipement revient en attente d'adoption. */
+    public function restore(Device $device)
+    {
+        abort_unless($device->adoption_state === 'ignored', 422, "Cet équipement n'est pas ignoré.");
+        $device->update(['adoption_state' => 'pending']);
+        Jobs::audit('device.restore', $device->name);
+
+        return back()->with('success', "« {$device->name} » remis en attente d'adoption.");
     }
 
     public function ignore(Device $device)
