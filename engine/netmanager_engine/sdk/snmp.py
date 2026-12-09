@@ -477,6 +477,23 @@ class SnmpSwitchPlugin(DevicePlugin):
                     out.append(MacEntry(mac=":".join(f"{int(p):02X}" for p in parts), interface=m.port_name(int(bp))))
         return out
 
+    def export_config(self) -> dict[str, Any]:
+        """Pas de configuration texte accessible en SNMP : instantané structuré (identité, ports, VLAN, PVID, PoE)."""
+        import json
+        from dataclasses import asdict
+        facts = self.facts()
+        snapshot = {
+            "format": "netmanager-snapshot", "source": "snmp",
+            "device": {"name": facts.identity, "vendor": facts.vendor, "model": facts.model,
+                       "serial": facts.serial, "os_version": facts.os_version},
+            "vlans": [asdict(v) for v in self.vlans()],
+            "interfaces": [{k: v for k, v in asdict(i).items()
+                            if k not in ("rx_bytes", "tx_bytes", "oper_up", "speed_mbps", "poe_power_w", "poe_status")}
+                           for i in self.interfaces()],
+        }
+        return {"format": "json", "extension": "json",
+                "content": json.dumps(snapshot, ensure_ascii=False, indent=2) + chr(10)}
+
     def collect(self) -> DeviceState:
         return DeviceState(facts=self.facts(), interfaces=self.interfaces(), vlans=self.vlans(),
                            macs=self.macs(), neighbors=self.neighbors())
@@ -485,6 +502,7 @@ class SnmpSwitchPlugin(DevicePlugin):
     def handlers(self) -> dict[str, Callable[[dict[str, Any]], list[Change]]]:
         return {
             "port.set_admin": self.op_set_admin,
+            "port.set_description": self.op_set_description,
             "port.set_access": self.op_set_access,
             "port.set_trunk": self.op_set_trunk,
             "vlan.propagate": self.op_vlan_propagate,
@@ -542,6 +560,17 @@ class SnmpSwitchPlugin(DevicePlugin):
     def _matches(varbinds: list[list[Any]], current: dict[str, Any], raise_on_mismatch: bool = False) -> bool:
         for oid, kind, value in varbinds:
             got = current.get(oid)
+            if oid.startswith(OID["vlanStaticRowStatus"] + "."):
+                # RowStatus : createAndGo (4) → active (1), createAndWait (5) → notInService (2/3) ou active,
+                # destroy (6) → ligne absente
+                want = int(value)
+                ok = (got in (None, 0) if want == ROW_DESTROY
+                      else got in (1, 2, 3) if want in (ROW_CREATE_AND_GO, 5) else got == want)
+                if not ok:
+                    if raise_on_mismatch:
+                        raise PluginError(f"L'équipement n'a pas appliqué l'état demandé pour {oid}")
+                    return False
+                continue
             if got is None:
                 continue
             if kind == "x":
@@ -587,6 +616,23 @@ class SnmpSwitchPlugin(DevicePlugin):
     def _guard(self, name: str, force: bool | None, m: SwitchModel) -> None:
         if not force and name in self.uplinks(m):
             raise GuardrailError(f"Le port {name} est un port montant / trunk : confirmation renforcée requise")
+
+    def _alias(self, name: str) -> tuple[int, str]:
+        m = self.model()
+        ifx = next((i for i, n in m.if_name.items() if n == name), None)
+        if ifx is None:
+            raise PluginError(f"Port introuvable : {name}")
+        return ifx, text({int(k): v for k, v in self.w("ifAlias").items() if k.isdigit()}.get(ifx)) or ""
+
+    def op_set_description(self, op: dict[str, Any]) -> list[Change]:
+        """Nom (description) du port sur l'équipement ; vide : supprimé."""
+        name, want = str(op["interface"]), str(op.get("description") or "").strip()[:64]
+        ifx, old = self._alias(name)
+        if old == want:
+            return []
+        oid = f"{OID['ifAlias']}.{ifx}"
+        return [snmp_change(f"Port {name} : nom « {want or '—'} »", [[oid, "s", want]], [[oid, "s", old]],
+                            [f"ifAlias.{ifx} ({name}) = {want or '—'}"])]
 
     def op_set_admin(self, op: dict[str, Any]) -> list[Change]:
         m = self.model()
@@ -708,14 +754,21 @@ class SnmpSwitchPlugin(DevicePlugin):
 
     def op_vlan_propagate(self, op: dict[str, Any]) -> list[Change]:
         m = self.model()
-        trunks = m.trunk_ports()
+        trunks = {m.bp_of(str(p)) for p in op["ports"]} if op.get("ports") is not None else m.trunk_ports()
         target = self._copy(m)
+        renames = []
         for item in op.get("vlans", []):
             vid = int(item["vid"] if isinstance(item, dict) else item)
-            name = (item.get("name") if isinstance(item, dict) else None) or f"VLAN{vid}"
+            given = item.get("name") if isinstance(item, dict) else None
+            name = given or f"VLAN{vid}"
             row = target.setdefault(vid, VlanRow(vid, name))
             row.egress |= trunks
-        return self._vlan_changes(m, target, None, "Propagation")
+            old = m.vlans[vid].name if vid in m.vlans else None
+            if given and op.get("rename") and vid in m.vlans and (old or "") != given[:32]:
+                oid = f"{OID['vlanStaticName']}.{vid}"
+                renames.append(snmp_change(f"VLAN {vid} : nom « {given[:32]} »", [[oid, "s", given[:32]]],
+                                           [[oid, "s", old or ""]], [f"dot1qVlanStaticName.{vid} = {given[:32]}"]))
+        return self._vlan_changes(m, target, None, "Propagation") + renames
 
     def _poe_entry(self, name: str) -> tuple[SwitchModel, dict[str, Any]]:
         m = self.model()

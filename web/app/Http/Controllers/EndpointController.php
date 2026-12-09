@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Endpoint;
 use App\Support\Jobs;
+use App\Support\EndpointPorts;
 use App\Support\MacVlanSync;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
@@ -16,6 +17,7 @@ class EndpointController extends Controller
             'name' => ['required', 'string', 'max:255'],
             'mac' => ['required', 'string', 'max:20'],
             'network_user_id' => ['nullable', 'exists:network_users,id'],
+            'group_id' => ['nullable', 'exists:groups,id'],
             'vlan_vid' => ['nullable', 'integer', 'between:1,4094'],
             'enabled' => ['boolean'],
             'expires_at' => ['nullable', 'date'],
@@ -45,11 +47,16 @@ class EndpointController extends Controller
 
     public function update(Request $request, Endpoint $endpoint)
     {
+        $before = $endpoint->effectiveVlan();
         $endpoint->update($this->validated($request, $endpoint));
+        $endpoint->load('networkUser');
         Jobs::audit('endpoint.update', $endpoint->name, $endpoint->only('mac', 'vlan_vid', 'enabled', 'network_user_id'));
         MacVlanSync::dispatch();
 
-        return back()->with('success', 'Device mis à jour.');
+        // VLAN changé et device déjà connecté : proposer de redémarrer son port pour appliquer le changement
+        $bounce = $endpoint->effectiveVlan() !== $before && $endpoint->enabled ? EndpointPorts::locate([$endpoint]) : [];
+
+        return back()->with('success', 'Device mis à jour.')->with('bounce', $bounce ?: null);
     }
 
     public function destroy(Endpoint $endpoint)

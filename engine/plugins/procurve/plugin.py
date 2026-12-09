@@ -51,6 +51,7 @@ def _q(name: str | None) -> str:
 
 
 class ProcurvePlugin(CliPlugin):
+    SAVE_COMMAND = "write memory"
     name = "procurve"
     device_type = "hp_procurve"
     capabilities = frozenset({Capability.DISCOVERY, Capability.PORTS, Capability.VLANS,
@@ -79,7 +80,7 @@ class ProcurvePlugin(CliPlugin):
             mac=norm_mac(system.get("Base MAC Addr") or local.get("Chassis Id")),
             role="switch",
             driver="procurve",
-            extra={"rom": system.get("ROM Version"), "mac_auth_supported": True, "snmp_configurable": True},
+            extra={"rom": system.get("ROM Version"), "mac_auth_supported": True, "snmp_configurable": True, "config_save": True},
         )
 
     def neighbors(self) -> list[Neighbor]:
@@ -158,6 +159,7 @@ class ProcurvePlugin(CliPlugin):
     def handlers(self) -> dict[str, Callable[[dict[str, Any]], list[Change]]]:
         return {
             "port.set_admin": self.op_set_admin,
+            "port.set_description": self.op_set_description,
             "port.set_access": self.op_set_access,
             "port.set_trunk": self.op_set_trunk,
             "vlan.propagate": self.op_vlan_propagate,
@@ -203,6 +205,19 @@ class ProcurvePlugin(CliPlugin):
             return []
         return [cli_change(f"Supervision SNMP : lecture seule + traps vers {trap_host}", cmds, rb, mask=[community])]
 
+    PORT_LINE = re.compile(r"^(?:no )?(?:interface (\S+) (?:enable|disable|power-over-ethernet)\b|aaa port-access mac-based (\S+)$)")
+
+    def change_scope(self, change: Change) -> str | None:
+        """ProCurve : commandes d'une ligne par port (« interface 5 disable », « aaa port-access mac-based 5 »…)."""
+        cmds = (change.params.get("commands") or []) if change.action == "cli" else []
+        ports = set()
+        for cmd in cmds:
+            m = self.PORT_LINE.match(cmd)
+            if not m:
+                return None
+            ports.add(m.group(1) or m.group(2))
+        return ports.pop() if len(ports) == 1 else None
+
     def _guard(self, port: str, force: bool | None) -> None:
         if not force and port in self._uplinks():
             raise GuardrailError(f"Le port {port} est un port montant / trunk : confirmation renforcée requise")
@@ -222,6 +237,17 @@ class ProcurvePlugin(CliPlugin):
         on, off = f"interface {port} enable", f"interface {port} disable"
         return [cli_change(f"{'Activation' if enabled else 'Désactivation'} du port {port}",
                            [on if enabled else off], [off if enabled else on])]
+
+    def op_set_description(self, op: dict[str, Any]) -> list[Change]:
+        """Nom (description) du port sur l'équipement ; vide : supprimé."""
+        port, want = str(op["interface"]), str(op.get("description") or "").strip()[:64]
+        self._port(port)
+        old = self.config().names.get(port) or ""
+        if old == want:
+            return []
+        set_, clear = (lambda n: f"interface {port} name {_q(n)}"), f"no interface {port} name"
+        return [cli_change(f"Port {port} : nom « {want or '—'} »", [set_(want) if want else clear],
+                           [set_(old) if old else clear])]
 
     def _ensure_vlan(self, cfg: RunningConfig, vid: int, name: str | None = None) -> tuple[list[str], list[str]]:
         if vid in cfg.vlans:
@@ -282,20 +308,33 @@ class ProcurvePlugin(CliPlugin):
         return [cli_change(f"Port {port} : trunk VLAN {label}" + (f" (natif {native})" if native else ""), cmds, rb + rb_tail)]
 
     def op_vlan_propagate(self, op: dict[str, Any]) -> list[Change]:
+        """VLAN déclarés et taggés sur les ports donnés (`ports`) ou sur tous les trunks ; `rename` aligne le nom."""
         cfg = self.config()
-        trunks = cfg.trunk_ports()
+        if op.get("ports") is not None:
+            trunks = {str(p) for p in op["ports"]}
+            for p in trunks:
+                self._port(p)
+        else:
+            trunks = cfg.trunk_ports()
         changes = []
         for item in op.get("vlans", []):
             vid = int(item["vid"] if isinstance(item, dict) else item)
             name = item.get("name") if isinstance(item, dict) else None
             cmds, rb = self._ensure_vlan(cfg, vid, name)
-            missing = trunks - (cfg.vlans[vid].tagged if vid in cfg.vlans else set())
+            label = "déclaré et taggé"
+            if vid in cfg.vlans and name and op.get("rename") and (cfg.vlans[vid].name or "") != name[:32]:
+                old = cfg.vlans[vid].name
+                cmds.append(f"vlan {vid} name {_q(name[:32])}")
+                rb = [f"vlan {vid} name {_q(old or f'VLAN{vid}')}"] + rb
+                label = f"renommé « {name[:32]} », taggé"
+            cur = cfg.vlans[vid] if vid in cfg.vlans else None
+            missing = trunks - (cur.tagged | cur.untagged if cur else set())
             if missing:
                 ports = compress_ports(missing)
                 cmds.append(f"vlan {vid} tagged {ports}")
                 rb = [f"vlan {vid} no tagged {ports}"] + rb
             if cmds:
-                changes.append(cli_change(f"VLAN {vid} : déclaré et taggé sur les trunks [{compress_ports(missing) or '—'}]", cmds, rb))
+                changes.append(cli_change(f"VLAN {vid} : {label} sur [{compress_ports(missing) or '—'}]", cmds, rb))
         return changes
 
     def op_poe_set(self, op: dict[str, Any]) -> list[Change]:

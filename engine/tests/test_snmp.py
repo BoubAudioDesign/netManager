@@ -28,6 +28,7 @@ class FakeSnmp:
         for oid, kind, value in varbinds:
             self.values[oid] = bytes.fromhex(value) if kind == "x" else int(value) if kind in ("i", "u") else str(value).encode()
             if oid.startswith(OID["vlanStaticRowStatus"] + ".") and int(value) == 4:
+                self.values[oid] = 1  # createAndGo → active, comme un vrai agent SNMP
                 vid = oid.rsplit(".", 1)[1]
                 self.values.setdefault(f"{OID['vlanStaticEgress']}.{vid}", b"\x00\x00")
                 self.values.setdefault(f"{OID['vlanStaticUntagged']}.{vid}", b"\x00\x00")
@@ -240,3 +241,19 @@ def test_write_ignored_by_device_is_detected(netgear, monkeypatch):
     res = p.apply([{"op": "port.set_access", "interface": "g2", "vlan": 10}])
     assert not res.applied and "sans l'appliquer" in res.error
     fake.set = real_set
+
+
+def test_vlan_creation_rowstatus_verified_as_active(netgear):
+    """createAndGo (4) est relu « active » (1) : ce n'est pas un échec."""
+    p, fake = netgear
+    real_set = fake.set
+
+    def set_active(varbinds):
+        real_set(varbinds)
+        for oid, _k, value in varbinds:
+            if oid.startswith(OID["vlanStaticRowStatus"] + ".") and int(value) == 4:
+                fake.values[oid] = 1  # le switch passe la ligne à « active »
+    fake.set = set_active
+    res = p.apply([{"op": "vlan.propagate", "vlans": [{"vid": 30, "name": "Invités"}]}])
+    assert res.applied, res.error
+    assert fake.values[f"{OID['vlanStaticRowStatus']}.30"] == 1

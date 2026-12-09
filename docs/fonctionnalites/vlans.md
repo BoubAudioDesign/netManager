@@ -1,0 +1,20 @@
+# VLAN
+
+Pour les administrateurs réseau. Mis à jour : 2026-12-09. Le routeur MikroTik est le maître des VLAN.
+
+## Ce que fait la fonction
+- **Créer et modifier** un VLAN (numéro, nom, couleur).
+- **Propager** un VLAN aux équipements de la topologie, de façon sélective : on choisit les ports ou les équipements, et la propagation suit les liens (trunk) entre les équipements.
+- **Nommage cohérent** : le même nom sur le routeur et les switches. Le nom est repris de la bonne source à la synchronisation (ex. VLAN 8 = « Vlan domotique », et non le nom d'un service Wi-Fi).
+- **Routeur MikroTik (L3)** : interface `vlan<vid>-<nom>`, pool DHCP `nm-vlan<vid>`, serveur `dhcp-vlan<vid>`, options DHCP et DNS.
+- **Zone de pare-feu** : affectation du VLAN à une zone (voir [pare-feu](pare-feu.md)).
+
+## Plan avant application
+La page **VLAN** calcule le plan : équipements et ports concernés, commandes par équipement. Rien n'est appliqué tant que vous ne confirmez pas.
+
+## Limites
+- Les VLAN connectés directement au routeur n'ont pas besoin de routage supplémentaire.
+- Suppression d'un VLAN sur les équipements : non disponible pour l'instant.
+- Une modification de VLAN sur un port montant demande une confirmation renforcée (voir [ports-poe](ports-poe.md)).
+
+Voir aussi : [Accès réseau](acces-radius.md), [Pare-feu](pare-feu.md).

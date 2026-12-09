@@ -83,6 +83,7 @@ CREATE USER IF NOT EXISTS 'radius'@'localhost' IDENTIFIED BY '${RADIUS_DB_PASSWO
 ALTER USER 'radius'@'localhost' IDENTIFIED BY '${RADIUS_DB_PASSWORD}';
 GRANT SELECT ON netmanager.endpoints TO 'radius'@'localhost';
 GRANT SELECT ON netmanager.network_users TO 'radius'@'localhost';
+GRANT SELECT ON netmanager.\`groups\` TO 'radius'@'localhost';
 GRANT SELECT ON netmanager.settings TO 'radius'@'localhost';
 GRANT INSERT ON netmanager.radius_auth_log TO 'radius'@'localhost';
 GRANT UPDATE (last_auth_at, last_nas_ip, last_port, last_result) ON netmanager.endpoints TO 'radius'@'localhost';

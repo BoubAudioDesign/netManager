@@ -8,6 +8,7 @@ from datetime import timedelta
 
 from .config import get_settings
 from .db import Database, utcnow
+from .reachability import Reachability
 from .sync import cleanup_infra_clients, merge_duplicates
 
 log = logging.getLogger("netmanager.scheduler")
@@ -32,6 +33,8 @@ def schedule_collects(db: Database) -> None:
         "SELECT id, credential_id, role, managed_by_device_id, snmp_state, snmp_polled_at, last_sync_at FROM devices "
         "WHERE adoption_state='managed' AND plugin IS NOT NULL AND host IS NOT NULL "
         "AND (last_sync_at IS NULL OR last_sync_at < %s) "
+        # hors ligne (ping) : pas de tentative à chaque intervalle, la collecte repart au retour de l'équipement
+        "AND (reachable IS NULL OR reachable=1) "
         # une seule tentative par intervalle, y compris en cas d'échec (équipement injoignable)
         "AND id NOT IN (SELECT device_id FROM net_jobs WHERE type IN ('collect','discover') "
         "               AND device_id IS NOT NULL AND (status IN ('queued','running') OR created_at >= %s))",
@@ -79,15 +82,23 @@ def schedule_wifi(db: Database) -> None:
 
 def clients_presence(db: Database) -> None:
     """À chaque cycle : client « hors ligne » s'il n'a été vu nulle part (wifi, table MAC, ARP active) depuis
-    `client_offline_minutes` (15 min par défaut)."""
-    seconds = max(2, int(db.setting("client_offline_minutes", 15) or 15)) * 60
-    # au moins deux collectes complètes : un client n'est revu qu'à chaque collecte de son équipement
+    `client_offline_minutes` (10 min par défaut) ET que l'équipement où il était vu a été relu depuis sans le revoir
+    (ou est injoignable). Un switch interrogé en SNMP toutes les 15 min retire donc un client débranché dès la
+    collecte suivante, sans attendre deux collectes complètes.
+    Filet de sécurité : hors ligne dans tous les cas après deux collectes complètes sans être revu."""
+    now = utcnow()
+    timeout = now - timedelta(seconds=max(2, int(db.setting("client_offline_minutes", 10) or 10)) * 60)
+    db.run(
+        "UPDATE clients c LEFT JOIN devices d ON d.id = c.device_id SET c.online = 0 "
+        "WHERE c.online = 1 AND (c.last_seen_at IS NULL OR (c.last_seen_at < %s AND ("
+        "c.device_id IS NULL OR d.id IS NULL OR d.reachable = 0 OR d.last_sync_at > c.last_seen_at)))",
+        (timeout,),
+    )
     collect = int(db.setting("poll_interval", 300))
     if db.one("SELECT id FROM devices WHERE snmp_state='ok' LIMIT 1"):
         collect = max(collect, int(db.setting("poll_interval_snmp", 900)))
-    seconds = max(seconds, 2 * collect + 60)
-    db.run("UPDATE clients SET online=0 WHERE online=1 AND (last_seen_at IS NULL OR last_seen_at < %s)",
-           (utcnow() - timedelta(seconds=seconds),))
+    cap = now - timedelta(seconds=max(2 * collect + 60, (now - timeout).total_seconds()))
+    db.run("UPDATE clients SET online=0 WHERE online=1 AND last_seen_at < %s", (cap,))
 
 
 def purge_clients(db: Database) -> int:
@@ -122,8 +133,10 @@ def main() -> None:
     signal.signal(signal.SIGINT, _stop)
     db = Database(get_settings())
     state: dict = {}
+    reach = Reachability()
     while _running:
         try:
+            reach.tick(db)
             schedule_collects(db)
             schedule_wifi(db)
             schedule_discovery(db, state)

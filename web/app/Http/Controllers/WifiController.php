@@ -142,6 +142,22 @@ class WifiController extends Controller
         return $data;
     }
 
+    /** Données du QR code de connexion (clé déchiffrée : opérateurs et administrateurs, consultation journalisée). */
+    public function qr(WifiNetwork $network)
+    {
+        Jobs::audit('wifi.qr', $network->ssid);
+
+        return response()->json([
+            'name' => $network->name,
+            'ssid' => $network->ssid,
+            'security' => $network->security,
+            'passphrase' => $network->security === 'open' || ! $network->passphrase ? null : Crypto::decrypt($network->passphrase),
+            'hidden' => (bool) $network->hide_ssid,
+            'vlan' => $network->vlan_vid,
+            'ends_at' => $network->is_temporary ? $network->ends_at?->toIso8601String() : null,
+        ]);
+    }
+
     public function store(Request $request)
     {
         $data = $this->validated($request);

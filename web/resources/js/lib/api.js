@@ -37,4 +37,5 @@ export const JOB_LABELS = {
     wifi_apply: 'Wifi',
     adopt: 'Adoption',
     test: 'Test de connexion',
+    presence: 'Joignabilité',
 };

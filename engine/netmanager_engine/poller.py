@@ -76,7 +76,8 @@ class Poller:
         return self.db.all(
             "SELECT id, name, host, plugin, credential_id, snmp_state, status, poll_requested_at "
             "FROM devices WHERE adoption_state='managed' AND host IS NOT NULL "
-            "AND (snmp_state IS NOT NULL OR plugin IN ('netgear','snmp'))"
+            "AND (snmp_state IS NOT NULL OR plugin IN ('netgear','snmp')) "
+            "AND (reachable IS NULL OR reachable=1)"
         )
 
     def due(self, dev: dict[str, Any], interval: float) -> bool:
@@ -124,9 +125,14 @@ class Poller:
             cid = dev["credential_id"] or db.setting("default_credential_id")
             cred = db.one("SELECT * FROM credentials WHERE id=%s", (cid,)) if cid else None
             if cred:
-                return ConnectionInfo(host=dev["host"], username=cred.get("username") or "",
-                                      password=crypto.decrypt(cred.get("secret")), port=cred.get("port") or 161,
-                                      timeout=2, options=jload(cred.get("options"), {}) or {})
+                from .jobs import credential_options
+                options = credential_options(cred)
+                if options.get("community") or cred.get("username"):
+                    # compte SSH (Netgear S350…) + communauté SNMP dédiée : seule la communauté sert ici
+                    return ConnectionInfo(host=dev["host"], password=options.get("community") or "", port=161,
+                                          timeout=2, options=options)
+                return ConnectionInfo(host=dev["host"], username="", password=crypto.decrypt(cred.get("secret")),
+                                      port=cred.get("port") or 161, timeout=2, options=options)
         return ConnectionInfo(host=dev["host"], password=str(db.setting("snmp_community") or ""), port=161, timeout=2)
 
     def poll(self, dev: dict[str, Any]) -> None:

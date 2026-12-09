@@ -1,7 +1,8 @@
 <script setup>
-import { ref, watch } from 'vue';
-import { Head, Link, router } from '@inertiajs/vue3';
-import { ChevronRight } from 'lucide-vue-next';
+import { computed, ref, watch } from 'vue';
+import { Head, Link, router, usePage } from '@inertiajs/vue3';
+import { ChevronRight, Trash2 } from 'lucide-vue-next';
+import Button from '../../Components/ui/Button.vue';
 import Card from '../../Components/ui/Card.vue';
 import Tabs from '../../Components/ui/Tabs.vue';
 import JobStatus from '../../Components/JobStatus.vue';
@@ -12,11 +13,38 @@ import { useSort } from '../../lib/useSort';
 import { dateTime } from '../../lib/format';
 import { JOB_LABELS } from '../../lib/api';
 
-const props = defineProps({ jobs: Object, audit: Array, tab: String, status: String });
+const props = defineProps({ jobs: Object, audit: Array, tab: String, status: String, device: Number, devices: { type: Array, default: () => [] } });
+const page = usePage();
+const canOperate = computed(() => ['operator', 'admin'].includes(page.props.auth?.user?.role));
 const tab = ref(props.tab || 'jobs');
 const open = ref(null);
 const status = ref(props.status || '');
-watch(status, (s) => router.get('/journal', { tab: 'jobs', status: s || undefined }, { preserveState: true, replace: true }));
+const device = ref(props.device || '');
+watch([status, device], ([s, d]) => {
+    selected.value = [];
+    router.get('/journal', { tab: 'jobs', status: s || undefined, device: d || undefined }, { preserveState: true, replace: true });
+});
+
+// ---- effacement : sélection, ou par état (pour l'équipement filtré le cas échéant)
+const selected = ref([]);
+const deletable = computed(() => props.jobs.data.filter((j) => ['done', 'failed'].includes(j.status)));
+const allSelected = computed(() => deletable.value.length > 0 && deletable.value.every((j) => selected.value.includes(j.id)));
+function toggleAll() {
+    selected.value = allSelected.value ? [] : deletable.value.map((j) => j.id);
+}
+function toggle(id) {
+    selected.value = selected.value.includes(id) ? selected.value.filter((x) => x !== id) : [...selected.value, id];
+}
+const deviceName = computed(() => props.devices.find((d) => d.id === Number(device.value))?.name);
+function clear(what) {
+    const scope = deviceName.value ? ` de ${deviceName.value}` : '';
+    const label = { selection: `les ${selected.value.length} entrée(s) sélectionnée(s)`, failed: `tous les échecs${scope}`, done: `toutes les tâches terminées${scope}`, all: `tout l'historique${scope} (hors tâches en cours)` }[what];
+    if (!confirm(`Effacer ${label} ?`)) return;
+    const data = what === 'selection' ? { ids: selected.value } : { status: what, device: device.value || null };
+    router.delete('/journal/jobs', { data, preserveScroll: true, onSuccess: () => (selected.value = []) });
+}
+const clearChoice = ref('');
+watch(clearChoice, (v) => { if (v) { clear(v); clearChoice.value = ''; } });
 
 const jobSort = useSort(() => props.jobs.data, 'journal-jobs', {
     device: 'device.name', user: (j) => j.user?.name || 'Système',
@@ -36,6 +64,19 @@ function duration(j) {
     <Card flush>
         <div class="flex flex-wrap items-center gap-3 px-4 pt-2">
             <Tabs v-model="tab" :tabs="[{ key: 'jobs', label: 'Tâches' }, { key: 'audit', label: 'Audit des modifications' }]" class="flex-1" />
+            <template v-if="tab === 'jobs' && canOperate">
+                <Button v-if="selected.length" size="sm" :icon="Trash2" @click="clear('selection')">Effacer la sélection ({{ selected.length }})</Button>
+                <select v-model="clearChoice" class="nm-input w-auto" title="Effacer des entrées du journal">
+                    <option value="">Effacer…</option>
+                    <option value="failed">Les échecs{{ deviceName ? ` (${deviceName})` : '' }}</option>
+                    <option value="done">Les tâches terminées{{ deviceName ? ` (${deviceName})` : '' }}</option>
+                    <option value="all">Tout l'historique{{ deviceName ? ` (${deviceName})` : '' }}</option>
+                </select>
+            </template>
+            <select v-if="tab === 'jobs'" v-model="device" class="nm-input w-auto">
+                <option value="">Tous les équipements</option>
+                <option v-for="d in devices" :key="d.id" :value="d.id">{{ d.name }}</option>
+            </select>
             <select v-if="tab === 'jobs'" v-model="status" class="nm-input w-auto">
                 <option value="">Tous les états</option><option value="failed">Échecs</option><option value="done">Terminées</option>
                 <option value="running">En cours</option><option value="queued">En file</option>
@@ -45,12 +86,16 @@ function duration(j) {
         <template v-if="tab === 'jobs'">
             <div class="overflow-x-auto">
                 <table v-if="jobs.data.length" class="nm-table">
-                    <thead><tr><th /><SortTh :sort="jobSort" k="created_at">Date</SortTh><SortTh :sort="jobSort" k="type">Tâche</SortTh>
+                    <thead><tr><th class="w-6"><input v-if="canOperate" type="checkbox" class="accent-[var(--nm-primary)]" :checked="allSelected" title="Tout sélectionner" @change="toggleAll" /></th><th /><SortTh :sort="jobSort" k="created_at">Date</SortTh><SortTh :sort="jobSort" k="type">Tâche</SortTh>
                         <SortTh :sort="jobSort" k="device">Équipement</SortTh><SortTh :sort="jobSort" k="user">Par</SortTh>
                         <SortTh :sort="jobSort" k="status">État</SortTh><SortTh :sort="jobSort" k="duration">Durée</SortTh><SortTh :sort="jobSort" k="error">Détail</SortTh></tr></thead>
                     <tbody>
                         <template v-for="j in jobSort.rows.value" :key="j.id">
                             <tr class="clickable" @click="open = open === j.id ? null : j.id">
+                                <td class="w-6" @click.stop>
+                                    <input v-if="canOperate && ['done', 'failed'].includes(j.status)" type="checkbox" class="accent-[var(--nm-primary)]"
+                                        :checked="selected.includes(j.id)" @change="toggle(j.id)" />
+                                </td>
                                 <td class="w-6"><ChevronRight :class="['size-4 text-muted transition', open === j.id && 'rotate-90']" /></td>
                                 <td>{{ dateTime(j.created_at) }}</td>
                                 <td>{{ JOB_LABELS[j.type] || j.type }}<span v-if="j.payload?.dry_run" class="text-muted"> (aperçu)</span></td>
@@ -58,10 +103,11 @@ function duration(j) {
                                 <td>{{ j.user?.name || 'Système' }}</td>
                                 <td><JobStatus :status="j.status" /></td>
                                 <td>{{ duration(j) }}</td>
-                                <td class="max-w-80 truncate text-bad">{{ j.error }}</td>
+                                <td v-if="j.error" class="max-w-80 truncate text-bad" :title="j.error">{{ j.error }}</td>
+                                <td v-else :class="['max-w-80 truncate', j.type === 'presence' ? 'text-ok' : 'text-muted']">{{ j.result?.message }}</td>
                             </tr>
                             <tr v-if="open === j.id">
-                                <td colspan="8" class="bg-surface-2 !whitespace-normal">
+                                <td colspan="9" class="bg-surface-2 !whitespace-normal">
                                     <div class="space-y-3 py-1">
                                         <p v-if="j.error" class="text-sm text-bad">{{ j.error }}</p>
                                         <ChangeList v-if="j.result?.changes?.length" :changes="j.result.changes" />

@@ -10,6 +10,6 @@ class Vlan extends Model
 
     protected function casts(): array
     {
-        return ['propagate' => 'boolean'];
+        return ['propagate' => 'boolean', 'l3' => 'array'];
     }
 }

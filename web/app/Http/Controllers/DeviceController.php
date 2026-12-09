@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\ConfigExport;
 use App\Models\Credential;
 use App\Models\Device;
 use App\Models\Endpoint;
@@ -68,13 +69,53 @@ class DeviceController extends Controller
                 'remote_interface' => $n->remote_interface,
                 'device' => $n->remoteDevice?->only('id', 'name', 'role'),
             ])->values(),
-            'clients' => $clients,
+            'clients' => Presenter::clients($clients),
+            'busy_ports' => self::busyPorts($device),
             'aps' => $device->isCapsmanController()
                 ? $device->managedAps()->withCount(['clients as clients_count' => fn ($q) => $q->where('online', true)])
                     ->orderBy('name')->get(['id', 'name', 'status', 'model', 'host', 'os_version', 'adoption_state'])
                 : [],
             'vlans' => Vlan::orderBy('vid')->get(['id', 'vid', 'name', 'color']),
+            'exports' => ConfigExport::with('user:id,name')->where('device_id', $device->id)->orderByDesc('id')->limit(10)
+                ->get(['id', 'format', 'extension', 'size', 'created_at', 'checked_at', 'user_id'])
+                ->map(fn (ConfigExport $e) => $e->only('id', 'format', 'extension', 'size') + [
+                    'created_at' => $e->created_at?->toIso8601String(), 'checked_at' => $e->checked_at?->toIso8601String(),
+                    'user' => $e->user?->name,
+                ]),
         ];
+    }
+
+    /**
+     * Ports concernés par une modification en attente ou en cours (tâches non simulées) :
+     * nom du port → queued | running. La clé « * » signale une tâche sans port précis.
+     */
+    public static function busyPorts(Device $device): object
+    {
+        $busy = [];
+        $jobs = NetJob::where('device_id', $device->id)->whereIn('status', ['queued', 'running'])
+            ->whereIn('type', ['apply', 'port_bounce'])->get(['id', 'type', 'status', 'payload']);
+        foreach ($jobs as $job) {
+            if ($job->payload['dry_run'] ?? false) {
+                continue;
+            }
+            $names = $job->type === 'port_bounce' ? [$job->payload['interface'] ?? null] : [];
+            foreach ($job->payload['ops'] ?? [] as $op) {
+                $names[] = $op['interface'] ?? null;
+                foreach (['interfaces', 'ports'] as $key) {
+                    foreach ((array) ($op[$key] ?? []) as $n) {
+                        $names[] = $n;
+                    }
+                }
+            }
+            $names = array_filter($names, 'is_string') ?: ['*'];
+            foreach ($names as $n) {
+                if (($busy[$n] ?? null) !== 'running') {
+                    $busy[$n] = $job->status;
+                }
+            }
+        }
+
+        return (object) $busy;
     }
 
     public function show(Device $device)
@@ -217,6 +258,15 @@ class DeviceController extends Controller
         Jobs::audit('device.ignore', $device->name);
 
         return back()->with('success', "« {$device->name} » ignoré.");
+    }
+
+    /** Enregistre la configuration courante de l'équipement comme configuration de démarrage. */
+    public function saveConfig(Device $device)
+    {
+        abort_unless($device->facts['config_save'] ?? false, 422, "Enregistrement de la configuration non pris en charge pour cet équipement.");
+        $job = Jobs::dispatch('apply', $device, ['ops' => [['op' => 'config.save']], 'dry_run' => false]);
+
+        return response()->json(['job' => $job]);
     }
 
     /** Supervision temps réel : configure l'agent SNMP et les traps sur l'équipement (prévisualisation puis application). */

@@ -227,7 +227,11 @@ def test_temp_ssid_lifecycle(make_plugin):
     assert not any(c[1] == "provision" for c in fake.calls)  # plus d'appel bloquant
     sched = fake.row("/system/scheduler", name="nm-expire-nm-guest")
     assert sched["start-date"] == "2026-12-01" and sched["start-time"] == "18:00:00"  # GMT+1
-    assert "access-list add" in sched["on-event"]
+    ev = sched["on-event"]
+    assert "access-list add" in ev  # blocage immédiat
+    assert "slave-configurations=$keep" in ev and "remote-cap provision" in ev  # retrait + re-provisioning
+    assert 'configuration remove [find name=$n]' in ev and ':local n "nm-guest"' in ev  # destruction
+    assert ev.count("{") == ev.count("}")  # script RouterOS équilibré
     # masquage du secret dans la prévisualisation
     assert "bienvenue" not in " ".join(c.command_text() for c in res.changes)
 
@@ -238,6 +242,8 @@ def test_temp_ssid_lifecycle(make_plugin):
     assert fake.row("/caps-man/configuration", name="nm-guest") is None
     assert fake.row("/system/scheduler", name="nm-expire-nm-guest") is None
     assert fake.tables["/caps-man/provisioning"][0]["slave-configurations"] == ""
+    assert fake.row("/caps-man/interface", name="cap3") is None  # interface virtuelle statique retirée
+    assert fake.row("/caps-man/interface", name="cap1") is not None  # radio principale intacte
 
 
 def test_cap_enable(make_plugin):
@@ -264,3 +270,100 @@ def test_arp_active():
     assert arp_active({"complete": "true", "dynamic": "true"})          # RouterOS 6
     assert not arp_active({"complete": "false", "dynamic": "true"})
     assert not arp_active({"complete": "true", "dynamic": "false"})     # entrée statique : ne prouve rien
+
+
+def test_ssid_delete_refuses_master_configuration(make_plugin):
+    """Configuration principale du provisioning : refus clair avant toute modification."""
+    p, fake = make_plugin(rb4011())
+    assert p.apply([{"op": "wifi.ssid.upsert", "name": "nm-guest", "ssid": "Invités", "passphrase": "bienvenue"}]).applied
+    fake.tables["/caps-man/provisioning"][0]["master-configuration"] = "nm-guest"
+    res = p.apply([{"op": "wifi.ssid.delete", "name": "nm-guest"}])
+    assert not res.applied and "configuration principale" in (res.error or "")
+    assert fake.row("/caps-man/configuration", name="nm-guest") is not None
+
+
+def test_vlan_name_ignores_dynamic_entries(make_plugin):
+    t = rb4011()
+    t["/interface/bridge/vlan"] = [
+        {"bridge": "bridge", "vlan-ids": "8", "dynamic": True, "comment": "added by wifi",
+         "current-tagged": "bridge,cap3"},
+        {"bridge": "bridge", "vlan-ids": "8", "comment": "VLAN Domotique", "tagged": "bridge,ether1"},
+        {"bridge": "bridge", "vlan-ids": "9", "comment": "added by caps-man", "tagged": "bridge"},
+    ]
+    t["/interface/vlan"] = [{"name": "vlan9-iot", "vlan-id": 9, "interface": "bridge"}]
+    p, _ = make_plugin(t)
+    vl = {v.vid: v for v in p.collect().vlans}
+    assert vl[8].name == "VLAN Domotique"
+    assert set(vl[8].tagged) == {"bridge", "cap3", "ether1"}
+    assert vl[9].name == "vlan9-iot"
+
+
+def test_bridge_selective_propagate_and_rename(make_plugin):
+    t = rb4011()
+    t["/interface/bridge/vlan"] = [{".id": "*1", "bridge": "bridge", "vlan-ids": "10", "comment": "Bureau", "tagged": "bridge,ether1"}]
+    p, _ = make_plugin(t)
+    chs = p.plan([{"op": "vlan.propagate", "ports": ["ether3"], "rename": True, "include_cpu": True,
+                   "vlans": [{"vid": 10, "name": "Bureaux"}, {"vid": 40, "name": "IoT"}]}])
+    texts = [c.command_text() for c in chs]
+    assert any("comment=Bureaux" in x for x in texts), texts
+    assert any("vlan-ids=40" in x and "ether3" in x and "bridge" in x and "ether1" not in x for x in texts), texts
+    with pytest.raises(PluginError):
+        p.plan([{"op": "vlan.propagate", "ports": ["ether9"], "vlans": [{"vid": 40}]}])
+
+
+def test_l3_vlan_dhcp_create_then_idempotent(make_plugin):
+    t = rb4011()
+    t.update({"/interface/vlan": [], "/ip/address": [{"address": "192.168.1.1/24", "interface": "bridge"}],
+              "/ip/pool": [], "/ip/dhcp-server": [], "/ip/dhcp-server/network": []})
+    p, fake = make_plugin(t)
+    op = {"op": "vlan.l3", "vid": 40, "name": "VLAN IoT", "address": "192.168.40.1/24",
+          "dhcp": {"enabled": True, "ranges": "192.168.40.100-192.168.40.200", "dns": "192.168.40.1, 1.1.1.1",
+                   "domain": "iot.lan", "lease_time": "12h"}}
+    chs = p.plan([op])
+    assert [c.path for c in chs] == ["/interface/vlan", "/ip/address", "/ip/pool", "/ip/dhcp-server", "/ip/dhcp-server/network"]
+    assert chs[0].params["name"] == "vlan40-IoT" and chs[0].params["interface"] == "bridge"
+    assert chs[4].params["dns-server"] == "192.168.40.1,1.1.1.1" and chs[4].params["gateway"] == "192.168.40.1"
+    assert p.apply([op]).applied
+    assert p.plan([op]) == []  # déjà conforme
+    st = {e["vid"]: e for e in p.collect().facts.extra["l3"]}
+    assert st[40]["address"] == "192.168.40.1/24" and st[40]["dhcp"]["ranges"] == "192.168.40.100-192.168.40.200"
+    assert st[40]["dhcp"]["dns"] == "192.168.40.1,1.1.1.1"
+
+
+def test_l3_refuses_overlap_and_gateway_in_pool(make_plugin):
+    t = rb4011()
+    t.update({"/interface/vlan": [], "/ip/address": [{"address": "192.168.40.1/24", "interface": "ether2"}],
+              "/ip/pool": [], "/ip/dhcp-server": [], "/ip/dhcp-server/network": []})
+    p, _ = make_plugin(t)
+    with pytest.raises(PluginError):
+        p.plan([{"op": "vlan.l3", "vid": 40, "name": "IoT", "address": "192.168.40.254/24"}])
+    with pytest.raises(PluginError):
+        p.plan([{"op": "vlan.l3", "vid": 41, "name": "X", "address": "192.168.41.1/24",
+                 "dhcp": {"enabled": True, "ranges": "192.168.41.1-192.168.41.50"}}])
+
+
+def test_multi_bridge_router_uses_bridge_of_ports(make_plugin):
+    t = rb4011()
+    t["/interface/bridge"] = [{"name": "bridge-Audio", "vlan-filtering": True}, {"name": "bridge", "vlan-filtering": True}]
+    t["/interface/bridge/port"][3]["bridge"] = "bridge-Audio"  # ether4
+    t.update({"/interface/vlan": [{".id": "*9", "name": "vlan8-Domo", "vlan-id": 8, "interface": "bridge"}],
+              "/ip/address": [{".id": "*A", "address": "192.168.134.1/24", "interface": "vlan8-Domo"}],
+              "/ip/pool": [], "/ip/dhcp-server": [], "/ip/dhcp-server/network": []})
+    p, _ = make_plugin(t)
+    chs = p.plan([{"op": "vlan.l3", "vid": 8, "name": "VLAN Domotique", "address": "192.168.134.1/24", "ports": ["ether3"]},
+                  {"op": "vlan.propagate", "vlans": [{"vid": 8, "name": "VLAN Domotique"}], "ports": ["ether3"], "include_cpu": True}])
+    texts = [c.command_text() for c in chs]
+    assert not any("/interface/vlan/add" in x or "/ip/address" in x for x in texts), texts  # interface reconnue
+    assert any("bridge=bridge " in x + " " and "ether3" in x for x in texts), texts
+    with pytest.raises(PluginError):
+        p.plan([{"op": "vlan.propagate", "vlans": [{"vid": 8}], "ports": ["ether3", "ether4"]}])
+
+
+def test_port_description(make_plugin):
+    t = rb4011()
+    t["/interface"][3][".id"] = "*4"
+    p, fake = make_plugin(t)
+    [ch] = p.plan([{"op": "port.set_description", "interface": "ether4", "description": "Bureau 4"}])
+    assert ch.path == "/interface" and ch.params == {"comment": "Bureau 4"}
+    assert p.apply([{"op": "port.set_description", "interface": "ether4", "description": "Bureau 4"}]).applied
+    assert p.plan([{"op": "port.set_description", "interface": "ether4", "description": "Bureau 4"}]) == []

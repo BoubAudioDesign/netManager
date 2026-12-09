@@ -6,7 +6,7 @@ import time
 from typing import Any, Callable, Protocol
 
 from .models import Neighbor
-from .plugin import Change, ConnectionInfo, DevicePlugin, DeviceUnreachable, PluginError, UnsupportedOperation
+from .plugin import ApplyResult, Change, ConnectionInfo, DevicePlugin, DeviceUnreachable, PluginError, UnsupportedOperation
 
 # Messages d'erreur des CLI ProCurve / Comware / 3Com
 ERROR_RE = re.compile(
@@ -241,7 +241,28 @@ class CliPlugin(DevicePlugin):
     def handlers(self) -> dict[str, Callable[[dict[str, Any]], list[Change]]]:
         return {}
 
+    # configuration courante, telle que l'affiche l'équipement
+    EXPORT_COMMAND = "show running-config"
+
+    def export_config(self) -> dict[str, Any]:
+        out = self.cli.send_command(self.EXPORT_COMMAND) or ""
+        if error := find_error(out):
+            raise PluginError(f"Export refusé par l'équipement : {error}")
+        return {"format": "text", "extension": "cfg", "content": out.strip(chr(10)) + chr(10)}
+
+    # commande d'enregistrement affichée dans la prévisualisation (netmiko l'envoie : save_config)
+    SAVE_COMMAND = "save"
+
+    def op_config_save(self, op: dict[str, Any]) -> list[Change]:
+        """Enregistre la configuration courante comme configuration de démarrage (changements faits ailleurs
+        que dans netManager : console, interface web…). netManager l'enregistre déjà après chacune de ses
+        modifications."""
+        return [Change("Enregistrement de la configuration courante (démarrage)", "", "save",
+                       {"command": self.SAVE_COMMAND})]
+
     def plan_op(self, op: dict[str, Any]) -> list[Change]:
+        if op.get("op") == "config.save":
+            return self.op_config_save(op)
         handler = self.handlers().get(op.get("op", ""))
         if handler is None:
             raise UnsupportedOperation(f"Opération non supportée par {self.name} : {op.get('op')}")
@@ -253,6 +274,10 @@ class CliPlugin(DevicePlugin):
             self.invalidate()
         elif change.action == "wait":
             time.sleep(float(change.params.get("seconds", 1)))
+        elif change.action == "save":
+            output = self.cli.save() or ""
+            if error := find_error(output):
+                raise PluginError(f"Enregistrement refusé par l'équipement : {error}")
         else:
             raise ValueError(f"Action inconnue : {change.action}")
 
@@ -262,8 +287,128 @@ class CliPlugin(DevicePlugin):
             self.invalidate()
 
     def commit(self, changes: list[Change]) -> None:
-        if self.options.get("save", True) and any(c.action == "cli" for c in changes):
+        # (une opération « config.save » vient d'enregistrer : pas de second enregistrement)
+        if self.options.get("save", True) and any(c.action == "cli" for c in changes)                 and not any(c.action == "save" for c in changes):
             self.cli.save()
+
+    # ------------------------------------------------------- application groupée
+    def change_scope(self, change: Change) -> str | None:
+        """Port concerné si le changement ne touche que ce port (bloc « interface X … quit »), sinon None.
+        Les changements limités à un port peuvent être envoyés ensemble, sans relire la configuration."""
+        cmds = (change.params.get("commands") or []) if change.action == "cli" else []
+        if len(cmds) < 3 or not cmds[0].startswith("interface ") or cmds[-1] not in ("quit", "exit"):
+            return None
+        inner = cmds[1:-1]
+        if any(c.startswith(("interface ", "quit", "exit", "return", "vlan ")) for c in inner):
+            return None
+        return cmds[0].split(None, 1)[1]
+
+    def apply(self, ops: list[dict[str, Any]], dry_run: bool = False) -> ApplyResult:
+        """Comme DevicePlugin.apply, mais les changements limités à un port (PoE, authentification MAC, VLAN
+        d'accès…) sont regroupés : planifiés sur la configuration déjà lue, puis envoyés en une seule session de
+        configuration. Une modification groupée de 48 ports ne relit plus 48 fois la configuration. Tout
+        changement touchant la configuration globale vide d'abord le lot, puis est replanifié sur l'état réel."""
+        if dry_run:
+            return super().apply(ops, dry_run=True)
+        done: list[Change] = []
+        planned: list[Change] = []
+        batch: list[Change] = []
+        touched: dict[str, list[dict[str, Any]]] = {}  # port -> opérations déjà dans le lot
+        timings = {"planification": 0.0, "envoi": 0.0, "verification": 0.0, "enregistrement": 0.0}
+        flushes = 0
+
+        def timed(key: str, fn: Callable[[], Any]) -> Any:
+            t = time.monotonic()
+            try:
+                return fn()
+            finally:
+                timings[key] += time.monotonic() - t
+
+        def flush() -> None:
+            nonlocal flushes
+            if not batch:
+                return
+            pending = list(batch)
+            batch.clear()
+            touched.clear()
+            done.extend(pending)  # pour l'annulation, même si l'envoi échoue en cours de route
+            flushes += 1
+            timed("envoi", lambda: self.cli.send_config([cmd for ch in pending for cmd in ch.params["commands"]]))
+            self.invalidate()
+
+        def plan(op: dict[str, Any]) -> list[Change]:
+            try:
+                return timed("planification", lambda: self.plan_op(op))
+            except PluginError:
+                if not batch:
+                    raise
+                flush()  # planifiée sur une configuration dépassée : on envoie le lot et on replanifie sur l'état réel
+                return timed("planification", lambda: self.plan_op(op))
+
+        try:
+            for op in ops:
+                changes = plan(op)
+                scopes = [self.change_scope(c) for c in changes]
+                if changes and all(scopes) and all(self.batchable(op, touched.get(s, [])) for s in scopes):
+                    batch.extend(changes)
+                    planned.extend(changes)
+                    for s in set(scopes):
+                        touched.setdefault(s, []).append(op)
+                    continue
+                if batch:
+                    flush()
+                    changes = timed("planification", lambda: self.plan_op(op))  # replanifié sur la configuration à jour
+                for change in changes:
+                    planned.append(change)
+                    timed("envoi", lambda: self.execute(change))
+                    done.append(change)
+            flush()
+            if done and self.options.get("verify", True):
+                timed("verification", lambda: self._verify(ops))
+            if done:
+                timed("enregistrement", lambda: self.commit(done))
+        except Exception as exc:  # noqa: BLE001 - on veut tout attraper pour annuler
+            rolled_back = self._rollback(done) if done else False
+            return ApplyResult(changes=planned, applied=False, rolled_back=rolled_back, error=str(exc),
+                               timings={**timings, "sessions": flushes})
+        return ApplyResult(changes=planned, applied=True, timings={**timings, "sessions": flushes})
+
+    # opérations sans effet sur la planification des autres opérations du même port : regroupables
+    INDEPENDENT_OPS = frozenset({"poe.set", "port.set_description", "port.set_admin"})
+    # paires indépendantes l'une de l'autre sur un même port (hors mode multi-VLAN, qui change le type de lien)
+    COMPATIBLE_OPS = frozenset({"port.set_access", "port.set_mac_auth"})
+
+    def batchable(self, op: dict[str, Any], previous: list[dict[str, Any]]) -> bool:
+        """L'opération peut-elle être planifiée sur la configuration déjà lue, malgré les opérations du lot qui
+        touchent le même port ? Sinon le lot est envoyé et la configuration relue avant de la planifier."""
+        if op.get("op") in self.INDEPENDENT_OPS:
+            return True
+        deps = [o for o in previous if o.get("op") not in self.INDEPENDENT_OPS]
+        if not deps:
+            return True
+        kinds = {op.get("op"), *(o.get("op") for o in deps)}
+        return kinds <= self.COMPATIBLE_OPS and not any(o.get("multi_vlan") for o in [op, *deps])
+
+    # opérations idempotentes : une fois appliquées, les replanifier ne doit plus rien donner
+    VERIFIED_OPS = frozenset({"port.set_access", "port.set_trunk", "port.set_admin", "poe.set",
+                              "vlan.propagate", "vlan.ensure", "port.set_mac_auth", "port.set_description"})
+
+    def _verify(self, ops: list[dict[str, Any]]) -> None:
+        """Relit la configuration après application : une commande refusée par l'équipement avec un message non
+        reconnu (Comware…) laisse un écart, signalé comme un échec (et annulé) au lieu d'un faux succès."""
+        self.invalidate()
+        left: list[str] = []
+        for op in ops:
+            if op.get("op") not in self.VERIFIED_OPS:
+                continue
+            try:
+                left += [c.description for c in self.plan_op({**op, "force": True})]
+            except Exception:  # noqa: BLE001 - la vérification ne doit pas masquer l'application
+                continue
+        if left:
+            more = f" (+{len(left) - 4})" if len(left) > 4 else ""
+            raise PluginError("L'équipement n'a pas appliqué la modification (commande refusée sans message reconnu) : "
+                              + " ; ".join(left[:4]) + more)
 
     # --------------------------------------------------------- garde-fous
     @staticmethod

@@ -18,6 +18,8 @@ class Device extends Model
             'last_seen_at' => 'datetime',
             'last_sync_at' => 'datetime',
             'snmp_polled_at' => 'datetime',
+            'firewall_changed_at' => 'datetime',
+            'firewall_synced_at' => 'datetime',
             'poll_requested_at' => 'datetime',
             'map_x' => 'float',
             'map_y' => 'float',

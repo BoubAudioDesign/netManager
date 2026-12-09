@@ -16,6 +16,11 @@ const props = defineProps({
 const emit = defineEmits(['applied']);
 
 const form = reactive({
+    naming: '', // '' = ne pas modifier | pattern | clear
+    pattern: 'Port {n}',
+    start: 1,
+    step: 1,
+    digits: 0, // 0 = sans zéros
     admin: '', // '' = ne pas modifier | up | down
     mode: '', // '' | access | trunk
     pvid: 1,
@@ -40,8 +45,21 @@ const poeOptions = computed(() => props.device.facts?.poe?.port_options || []);
 const poeMaxRange = computed(() => props.device.facts?.poe?.max_power_range_w || [1, 30]);
 const uplinks = computed(() => props.ports.filter((p) => p.is_uplink));
 
+// noms : le compteur {n} s'incrémente dans l'ordre des ports (ajouté en fin de nom s'il est absent)
+const ordered = computed(() => [...props.ports].sort((a, b) => (a.position ?? 0) - (b.position ?? 0)
+    || String(a.name).localeCompare(String(b.name), 'fr', { numeric: true })));
+const names = computed(() => {
+    if (!form.naming) return [];
+    const tpl = form.pattern.includes('{n}') ? form.pattern : `${form.pattern} {n}`;
+    return ordered.value.map((p, i) => {
+        const n = String(Number(form.start || 0) + i * Number(form.step || 1)).padStart(Number(form.digits || 0), '0');
+        return { port: p, name: form.naming === 'clear' ? '' : tpl.replaceAll('{n}', n).trim().slice(0, 64) };
+    });
+});
+
 const payload = computed(() => {
     const d = { interfaces: props.ports.map((p) => p.id), force: form.force };
+    if (form.naming) d.descriptions = Object.fromEntries(names.value.map((x) => [x.port.id, x.name]));
     if (form.admin) d.admin_up = form.admin === 'up';
     if (form.mode) {
         d.mode = form.mode;
@@ -82,6 +100,27 @@ const UNCHANGED = '— Ne pas modifier —';
             <span v-for="p in ports" :key="p.id" class="nm-mono rounded-md bg-hover px-2 py-0.5 text-xs">{{ p.name }}</span>
         </div>
         <p class="text-xs text-muted">Seuls les champs renseignés sont modifiés ; les ports déjà dans l'état demandé sont ignorés.</p>
+
+        <div class="space-y-3">
+            <Field label="Nom des ports" hint="Enregistré sur l'équipement (description du port)">
+                <select v-model="form.naming" class="nm-input">
+                    <option value="">{{ UNCHANGED }}</option>
+                    <option value="pattern">Nommer avec un compteur</option>
+                    <option value="clear">Effacer les noms</option>
+                </select>
+            </Field>
+            <div v-if="form.naming === 'pattern'" class="grid gap-3 sm:grid-cols-4">
+                <Field label="Modèle" hint="{n} = compteur" class="sm:col-span-2"><input v-model="form.pattern" class="nm-input" maxlength="60" /></Field>
+                <Field label="Départ"><input v-model.number="form.start" type="number" class="nm-input" /></Field>
+                <Field label="Pas"><input v-model.number="form.step" type="number" min="1" class="nm-input" /></Field>
+                <Field label="Chiffres" hint="0 = sans zéros (3 → 001)"><input v-model.number="form.digits" type="number" min="0" max="5" class="nm-input" /></Field>
+            </div>
+            <div v-if="form.naming" class="flex flex-wrap gap-1.5 text-xs">
+                <span v-for="x in names" :key="x.port.id" class="rounded-md border border-line px-2 py-0.5">
+                    <span class="nm-mono text-muted">{{ x.port.name }}</span> → {{ x.name || '(sans nom)' }}
+                </span>
+            </div>
+        </div>
 
         <div class="grid gap-4 sm:grid-cols-2">
             <Field label="État du port">

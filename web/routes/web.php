@@ -3,8 +3,10 @@
 use App\Http\Controllers\AccessController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\EndpointController;
+use App\Http\Controllers\FirewallController;
 use App\Http\Controllers\NetworkUserController;
 use App\Http\Controllers\ClientController;
+use App\Http\Controllers\ConfigExportController;
 use App\Http\Controllers\CredentialController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\DeviceController;
@@ -40,13 +42,17 @@ Route::middleware('auth')->group(function () {
     Route::get('/router', [RouterController::class, 'index']);
     Route::get('/journal', [JournalController::class, 'index']);
     Route::get('/access', [AccessController::class, 'index']);
+    Route::get('/firewall', [FirewallController::class, 'index']);
     Route::get('/jobs/{job}', [JobController::class, 'show']);
 
     // ---- Exploitation
-    Route::middleware('role:operator')->group(function () {
+    Route::middleware(['role:operator', 'scope'])->group(function () {
         Route::post('/devices/{device}/sync', [DeviceController::class, 'sync']);
         Route::post('/devices/{device}/test', [DeviceController::class, 'test']);
         Route::post('/devices/{device}/snmp', [DeviceController::class, 'snmp']);
+        Route::post('/devices/{device}/save-config', [DeviceController::class, 'saveConfig']);
+        Route::post('/devices/{device}/export', [ConfigExportController::class, 'store']);
+        Route::get('/exports/{export}/download', [ConfigExportController::class, 'download']);
         Route::post('/devices/{device}/adopt',[DeviceController::class, 'adopt']);
         Route::post('/devices/{device}/ignore', [DeviceController::class, 'ignore']);
         Route::post('/devices/{device}/restore', [DeviceController::class, 'restore']);
@@ -55,11 +61,13 @@ Route::middleware('auth')->group(function () {
         Route::put('/devices/{device}/interfaces/bulk', [InterfaceController::class, 'bulk']);
         Route::put('/devices/{device}/interfaces/{interface}',[InterfaceController::class, 'update'])->scopeBindings();
         Route::post('/devices/{device}/interfaces/{interface}/poe-cycle', [InterfaceController::class, 'poeCycle'])->scopeBindings();
+        Route::post('/devices/{device}/interfaces/{interface}/bounce', [InterfaceController::class, 'bounce'])->scopeBindings();
         Route::put('/devices/{device}/poe', [InterfaceController::class, 'poeGlobal']);
         Route::post('/discovery/run', [DeviceController::class, 'discover']);
         Route::post('/jobs/{job}/confirm', [JobController::class, 'confirm']);
 
         Route::post('/wifi/networks', [WifiController::class, 'store']);
+        Route::get('/wifi/networks/{network}/qr', [WifiController::class, 'qr']);
         Route::put('/wifi/networks/{network}', [WifiController::class, 'update']);
         Route::delete('/wifi/networks/{network}', [WifiController::class, 'destroy']);
 
@@ -67,6 +75,34 @@ Route::middleware('auth')->group(function () {
         Route::put('/vlans/{vlan}', [VlanController::class, 'update']);
         Route::delete('/vlans/{vlan}', [VlanController::class, 'destroy']);
         Route::post('/vlans/propagate', [VlanController::class, 'propagate']);
+        Route::post('/vlans/{vlan}/plan', [VlanController::class, 'plan']);
+        Route::post('/vlans/{vlan}/deploy', [VlanController::class, 'deploy']);
+        Route::post('/vlans/{vlan}/zone', [VlanController::class, 'zone']);
+
+        // pare-feu
+        Route::post('/firewall/{device}/rules', [FirewallController::class, 'store']);
+        Route::post('/firewall/{device}/block-client', [FirewallController::class, 'blockClient']);
+        Route::delete('/firewall/{device}/block-client/{client}', [FirewallController::class, 'unblockClient']);
+        Route::delete('/clients/{client}', [ClientController::class, 'destroy']);
+        Route::put('/firewall/rules/{rule}', [FirewallController::class, 'update']);
+        Route::delete('/firewall/rules/{rule}', [FirewallController::class, 'destroy']);
+        Route::post('/firewall/rules/{rule}/toggle', [FirewallController::class, 'toggle']);
+        Route::post('/firewall/rules/{rule}/move', [FirewallController::class, 'move']);
+        Route::post('/firewall/{device}/reorder', [FirewallController::class, 'reorder']);
+        Route::post('/firewall/address-groups', [FirewallController::class, 'saveAddressGroup']);
+        Route::put('/firewall/address-groups/{group}', [FirewallController::class, 'saveAddressGroup']);
+        Route::delete('/firewall/address-groups/{group}', [FirewallController::class, 'destroyAddressGroup']);
+        Route::post('/firewall/port-groups', [FirewallController::class, 'savePortGroup']);
+        Route::put('/firewall/port-groups/{group}', [FirewallController::class, 'savePortGroup']);
+        Route::delete('/firewall/port-groups/{group}', [FirewallController::class, 'destroyPortGroup']);
+        Route::post('/firewall/{device}/zones', [FirewallController::class, 'saveZone']);
+        Route::post('/firewall/{device}/zones/per-vlan', [FirewallController::class, 'zonesPerVlan']);
+        Route::put('/firewall/zones/{zone}', [FirewallController::class, 'updateZone']);
+        Route::delete('/firewall/zones/{zone}', [FirewallController::class, 'destroyZone']);
+        Route::post('/firewall/{device}/zone-policy', [FirewallController::class, 'zonePolicy']);
+        Route::delete('/journal/jobs', [JournalController::class, 'clear']);
+        Route::post('/firewall/{device}/read', [FirewallController::class, 'read']);
+        Route::post('/firewall/{device}/apply', [FirewallController::class, 'apply']);
 
         Route::post('/access/endpoints', [EndpointController::class, 'store']);
         Route::put('/access/endpoints/{endpoint}', [EndpointController::class, 'update']);
@@ -87,9 +123,14 @@ Route::middleware('auth')->group(function () {
         Route::put('/settings/snmp', [SettingsController::class, 'snmp']);
         Route::post('/settings/snmp/configure-all', [SettingsController::class, 'snmpConfigureAll']);
         Route::put('/access/settings', [AccessController::class, 'settings']);
+        Route::post('/firewall/rules/{rule}/lock', [FirewallController::class, 'lock']);
         Route::post('/credentials', [CredentialController::class, 'store']);
         Route::put('/credentials/{credential}', [CredentialController::class, 'update']);
         Route::delete('/credentials/{credential}', [CredentialController::class, 'destroy']);
+        Route::post('/groups', [\App\Http\Controllers\GroupController::class, 'store']);
+        Route::put('/groups/{group}', [\App\Http\Controllers\GroupController::class, 'update']);
+        Route::delete('/groups/{group}', [\App\Http\Controllers\GroupController::class, 'destroy']);
+        Route::put('/groups/{group}/members', [\App\Http\Controllers\GroupController::class, 'members']);
         Route::post('/users', [UserController::class, 'store']);
         Route::put('/users/{user}', [UserController::class, 'update']);
         Route::delete('/users/{user}', [UserController::class, 'destroy']);

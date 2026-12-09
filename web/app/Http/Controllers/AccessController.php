@@ -29,8 +29,9 @@ class AccessController extends Controller
             'tab' => $request->query('tab', 'devices'),
             'endpoints' => $endpoints,
             'users' => NetworkUser::withCount('endpoints')->orderBy('name')->get(),
+            'groups' => \App\Models\Group::orderBy('name')->get(['id', 'name', 'color', 'default_vlan_vid', 'default_expiry_days']),
             'log' => DB::table('radius_auth_log')->orderByDesc('id')->limit(300)->get(),
-            'vlans' => Vlan::orderBy('vid')->get(['vid', 'name']),
+            'vlans' => Vlan::orderBy('vid')->get(['id', 'vid', 'name']),
             'known' => Client::orderByDesc('last_seen_at')->limit(500)->get(['mac', 'hostname', 'ip']),
             'radius' => [
                 'server' => Setting::read('radius_server_ip'),

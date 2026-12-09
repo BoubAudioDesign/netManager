@@ -144,6 +144,17 @@ class BaseDriver:
             )
         ]
 
+    def op_set_description(self, op: dict[str, Any]) -> list[Change]:
+        """Nom (description) du port sur l'équipement ; vide : supprimé."""
+        iface, want = op["interface"], str(op.get("description") or "").strip()
+        row = next((r for r in self.ros.print("/interface") if r.get("name") == iface), None)
+        if row is None:
+            raise PluginError(f"Interface introuvable : {iface}")
+        if (row.get("comment") or "") == want:
+            return []
+        return [Change(f"Port {iface} : nom « {want or '—'} »", "/interface", "set", {"comment": want},
+                       target_id=row[".id"], before={"comment": row.get("comment") or ""})]
+
     def op_poe_set(self, op: dict[str, Any]) -> list[Change]:
         iface, mode = op["interface"], op.get("mode")
         if not mode:

@@ -60,47 +60,56 @@
     --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 
-html,
-body {
-    background: var(--nm-bg);
-    color: var(--nm-fg);
-    font-size: 14px;
+@layer base {
+    html,
+    body {
+        background: var(--nm-bg);
+        color: var(--nm-fg);
+        font-size: 14px;
+    }
 }
 
-* {
-    border-color: var(--nm-line);
+/* Couches Tailwind v4 : une règle hors couche l'emporte sur les classes utilitaires (pl-8, w-72,
+   border-primary…). Les styles communs sont donc déclarés en « base » / « components » pour rester
+   surchargeables par les utilitaires. */
+@layer base {
+    * {
+        border-color: var(--nm-line);
+    }
+
+    ::selection {
+        background: var(--nm-primary-soft);
+    }
 }
 
-::selection {
-    background: var(--nm-primary-soft);
-}
+@layer components {
+    .nm-table {
+        @apply w-full text-left text-[13px];
+    }
+    .nm-table th {
+        @apply px-4 py-2.5 text-xs font-medium text-muted uppercase tracking-wide border-b border-line bg-surface-2 whitespace-nowrap;
+    }
+    .nm-table td {
+        @apply px-4 py-2.5 border-b border-line whitespace-nowrap;
+    }
+    .nm-table tbody tr {
+        @apply transition-colors;
+    }
+    .nm-table tbody tr.clickable {
+        @apply cursor-pointer hover:bg-hover;
+    }
 
-.nm-table {
-    @apply w-full text-left text-[13px];
-}
-.nm-table th {
-    @apply px-4 py-2.5 text-xs font-medium text-muted uppercase tracking-wide border-b border-line bg-surface-2 whitespace-nowrap;
-}
-.nm-table td {
-    @apply px-4 py-2.5 border-b border-line whitespace-nowrap;
-}
-.nm-table tbody tr {
-    @apply transition-colors;
-}
-.nm-table tbody tr.clickable {
-    @apply cursor-pointer hover:bg-hover;
-}
+    .nm-input {
+        @apply w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-fg outline-none transition
+            placeholder:text-muted focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:opacity-60;
+    }
 
-.nm-input {
-    @apply w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-fg outline-none transition
-        placeholder:text-muted focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:opacity-60;
-}
+    .nm-label {
+        @apply mb-1 block text-xs font-medium text-muted;
+    }
 
-.nm-label {
-    @apply mb-1 block text-xs font-medium text-muted;
-}
-
-.nm-mono {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 12px;
+    .nm-mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 12px;
+    }
 }

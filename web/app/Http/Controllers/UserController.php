@@ -15,6 +15,7 @@ class UserController extends Controller
             'name' => ['required', 'string', 'max:255'],
             'email' => ['required', 'email', Rule::unique('users', 'email')->ignore($user?->id)],
             'role' => ['required', Rule::in(array_keys(User::ROLES))],
+            'group_id' => ['nullable', 'exists:groups,id'],
             'password' => [$user ? 'nullable' : 'required', 'nullable', 'string', 'min:8'],
         ];
     }
@@ -37,7 +38,7 @@ class UserController extends Controller
             return back()->with('error', 'Vous ne pouvez pas retirer vos propres droits d\'administration.');
         }
         $user->update($data);
-        Jobs::audit('user.update', $user->email, ['role' => $user->role]);
+        Jobs::audit('user.update', $user->email, ['role' => $user->role, 'group' => $user->group?->name]);
 
         return back()->with('success', 'Utilisateur mis à jour.');
     }

@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import { Link, router, usePage } from '@inertiajs/vue3';
 import {
-    Laptop, Layers, LayoutDashboard, LogOut, Menu, Network, Router, ScrollText, Server, Settings, ShieldCheck, Wifi,
+    Laptop, Layers, LayoutDashboard, LogOut, Menu, Network, Router, ScrollText, Server, Settings, ShieldCheck, BrickWall, Wifi,
 } from 'lucide-vue-next';
 import ThemeToggle from '../Components/ThemeToggle.vue';
 import Toasts from '../Components/Toasts.vue';
@@ -24,6 +24,7 @@ const nav = computed(() => [
     { href: '/wifi', label: 'Wifi', icon: Wifi },
     { href: '/vlans', label: 'VLAN', icon: Layers },
     { href: '/access', label: 'Accès réseau', icon: ShieldCheck },
+    { href: '/firewall', label: 'Pare-feu', icon: BrickWall },
     { href: '/router', label: 'Routeur', icon: Router },
     { href: '/journal', label: 'Journal', icon: ScrollText },
     ...(user.value?.role === 'admin' ? [{ href: '/settings', label: 'Paramètres', icon: Settings }] : []),

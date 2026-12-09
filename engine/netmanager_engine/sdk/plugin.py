@@ -95,6 +95,8 @@ class Change:
             return f"(attente {self.params.get('seconds', 1)} s)"
         if self.action == "cli":
             return "\n".join(self.params.get("commands", []))
+        if self.action == "save":
+            return str(self.params.get("command") or "(enregistrement de la configuration)")
         if self.action == "snmp":
             return "\n".join(self.params.get("display") or
                              [f"SET {oid} = {value}" for oid, _t, value in self.params.get("set", [])])
@@ -118,14 +120,18 @@ class ApplyResult:
     applied: bool
     rolled_back: bool = False
     error: str | None = None
+    timings: dict[str, float] | None = None  # durée des étapes (s) : planification, envoi, vérification…
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "changes": [c.to_dict() for c in self.changes],
             "applied": self.applied,
             "rolled_back": self.rolled_back,
             "error": self.error,
         }
+        if self.timings:
+            out["timings"] = {k: round(v, 1) for k, v in self.timings.items()}
+        return out
 
 
 class DevicePlugin(ABC):
@@ -158,6 +164,15 @@ class DevicePlugin(ABC):
 
     @abstractmethod
     def collect(self) -> DeviceState: ...
+
+    def firewall_state(self) -> dict[str, Any]:
+        """Règles de pare-feu en place : {"rules": [{position, chain, action, comment, origin, key, summary…}], …}.
+        origin : netmanager | defconf | hotspot | dynamic | manual. Opérations associées : firewall.sync, firewall.order."""
+        raise UnsupportedOperation(f"Gestion du pare-feu non prise en charge par {self.name}")
+
+    def export_config(self) -> dict[str, Any]:
+        """Configuration complète de l'équipement : {"format": "text" | "json", "extension": "cfg"…, "content": str}."""
+        raise UnsupportedOperation(f"Export de configuration non pris en charge par {self.name}")
 
     # -- écriture -----------------------------------------------------
     def plan_op(self, op: dict[str, Any]) -> list[Change]:

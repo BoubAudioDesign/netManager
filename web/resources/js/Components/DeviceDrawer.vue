@@ -1,7 +1,7 @@
 <script setup>
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { Link, router, usePage } from '@inertiajs/vue3';
-import { ArrowLeft, ExternalLink, Plug, RefreshCw } from 'lucide-vue-next';
+import { ArrowLeft, ExternalLink, Loader2, Plug, RefreshCw } from 'lucide-vue-next';
 import Drawer from './ui/Drawer.vue';
 import Button from './ui/Button.vue';
 import StatusDot from './ui/StatusDot.vue';
@@ -22,11 +22,14 @@ const loading = ref(false);
 const selectedPort = ref(null);
 const busy = ref(false);
 
-async function load() {
+async function load(silent = false) {
     if (!props.deviceId) return;
-    loading.value = true;
+    const id = props.deviceId;
+    if (!silent) loading.value = true;
     try {
-        data.value = (await http.get(`/devices/${props.deviceId}/panel`)).data;
+        const fresh = (await http.get(`/devices/${id}/panel`)).data;
+        if (id !== props.deviceId) return; // autre équipement sélectionné entre-temps
+        data.value = fresh;
         if (selectedPort.value) selectedPort.value = data.value.interfaces.find((i) => i.id === selectedPort.value.id) || null;
     } finally {
         loading.value = false;
@@ -34,7 +37,31 @@ async function load() {
 }
 watch(() => props.deviceId, (id) => { selectedPort.value = null; data.value = null; if (id) load(); }, { immediate: true });
 
+// rafraîchissement automatique tant que le panneau est ouvert (plus rapide pendant une modification)
+const busyPorts = computed(() => (Array.isArray(data.value?.busy_ports) ? {} : data.value?.busy_ports || {}));
+const hasBusy = computed(() => Object.keys(busyPorts.value).length > 0);
+let timer = null;
+let polling = false;
+function schedule() {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+        if (props.deviceId && data.value && !polling && document.visibilityState === 'visible') {
+            polling = true;
+            try { await load(true); } catch { /* réseau : nouvel essai au cycle suivant */ } finally { polling = false; }
+        }
+        schedule();
+    }, hasBusy.value ? 2000 : 5000);
+}
+schedule();
+onBeforeUnmount(() => clearTimeout(timer));
+
 const d = computed(() => data.value?.device);
+// clients découverts, triés par port (ordre naturel) puis par nom
+const portCollator = new Intl.Collator('fr', { numeric: true, sensitivity: 'base' });
+const clientName = (c) => c.alias || c.known?.name || c.hostname || c.ip || c.mac;
+const clients = computed(() => [...(data.value?.clients || [])].sort((a, b) =>
+    portCollator.compare((a.connection === 'wifi' ? a.ssid : a.interface_name) || '', (b.connection === 'wifi' ? b.ssid : b.interface_name) || '')
+    || portCollator.compare(clientName(a), clientName(b))));
 const poe = computed(() => (data.value?.interfaces || []).reduce((s, i) => s + (i.poe_power_w || 0), 0));
 
 function sync() {
@@ -73,7 +100,7 @@ function adopt() {
 
         <div v-if="!data" class="p-6 text-sm text-muted">Chargement…</div>
         <div v-else-if="selectedPort" class="p-5">
-            <PortEditor :device="d" :port="selectedPort" :vlans="data.vlans" @applied="load" />
+            <PortEditor :device="d" :port="selectedPort" :vlans="data.vlans" :busy="busyPorts[selectedPort.name] || null" @applied="load(true)" />
         </div>
         <div v-else class="space-y-5 p-5">
             <div class="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
@@ -90,7 +117,10 @@ function adopt() {
 
             <div v-if="data.interfaces.some((i) => i.physical)">
                 <div class="nm-label mb-2">Ports — cliquer pour configurer</div>
-                <SwitchPanel :interfaces="data.interfaces" @select="(p) => (selectedPort = p)" />
+                <SwitchPanel :interfaces="data.interfaces" :busy="busyPorts" @select="(p) => (selectedPort = p)" />
+                <p v-if="hasBusy" class="mt-2 flex items-center gap-2 text-xs text-warn">
+                    <Loader2 class="size-3.5 animate-spin" /> Modification en cours — mise à jour automatique à la fin de la tâche.
+                </p>
             </div>
 
             <div v-if="data.aps.length">
@@ -102,6 +132,26 @@ function adopt() {
                         <span class="text-xs text-muted">{{ ap.clients_count }} client(s)</span>
                     </li>
                 </ul>
+            </div>
+
+            <div v-if="clients.length">
+                <div class="nm-label mb-2">Clients découverts ({{ clients.length }})</div>
+                <ul class="divide-y divide-line rounded-lg border border-line text-sm">
+                    <li v-for="c in clients" :key="c.id" class="flex items-center gap-3 px-3 py-2"
+                        :style="c.known ? { boxShadow: `inset 3px 0 0 ${c.known.color || 'var(--color-primary)'}` } : null">
+                        <span class="nm-mono w-20 shrink-0 truncate" :title="c.connection === 'wifi' ? c.ssid : c.interface_name">
+                            {{ c.connection === 'wifi' ? (c.ssid || 'wifi') : ifaceShort(c.interface_name) || '—' }}
+                        </span>
+                        <span class="min-w-0 flex-1 truncate" :class="c.known && 'font-medium'" :title="c.mac">{{ clientName(c) }}</span>
+                        <span v-if="c.known?.group" class="inline-flex max-w-32 shrink-0 items-center gap-1.5 truncate text-xs">
+                            <span class="size-2 shrink-0 rounded-full" :style="{ background: c.known.color }" />{{ c.known.group }}
+                        </span>
+                        <span class="nm-mono w-28 shrink-0 truncate text-right text-xs text-muted">{{ c.ip || c.mac }}</span>
+                    </li>
+                </ul>
+                <p v-if="clients.some((c) => c.via_uplink)" class="mt-1 text-xs text-muted">
+                    Certains clients sont vus derrière un port montant (équipement non géré entre les deux).
+                </p>
             </div>
 
             <div v-if="data.neighbors.length">

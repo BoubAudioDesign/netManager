@@ -36,6 +36,30 @@ def expiry_tag(name: str) -> str:
     return f"nm-expire-{name}"
 
 
+def expiry_script(name: str, ssid: str) -> str:
+    """Script RouterOS (CAPsMAN legacy, v6 et v7) exécuté à l'échéance par /system scheduler."""
+    tag, n = expiry_tag(name), ros_quote(name)
+    rx = ros_quote("^" + re.escape(ssid) + "$")
+    add = f'/caps-man access-list add ssid-regexp="{rx}" action=reject comment="{tag}"'
+    return " ".join([
+        f'/system scheduler remove [find name="{tag}"];',
+        f':local n "{n}"; :local nid [/caps-man configuration find name=$n];',
+        # 1. blocage immédiat des connexions au SSID
+        f':do {{:if ([:len [/caps-man access-list find]] > 0) do={{{add} place-before=0}} else={{{add}}}}} on-error={{}};',
+        # 2. retrait du SSID des configurations esclaves de chaque règle de provisioning
+        ':foreach r in=[/caps-man provisioning find] do={',
+        ':local keep ""; :local hit false;',
+        ':foreach c in=[/caps-man provisioning get $r slave-configurations] do={',
+        ':if ($c = $n || $c = $nid) do={:set hit true} else={:if ([:len $keep] > 0) do={:set keep ($keep . ",")}; :set keep ($keep . $c)}};',
+        ':if ($hit) do={/caps-man provisioning set $r slave-configurations=$keep}};',
+        # 3. re-provisioning (les interfaces virtuelles du SSID disparaissent), puis suppression de la configuration
+        ':do {/caps-man interface remove [find configuration=$n master-interface!=none dynamic=no]} on-error={};',
+        ':do {/caps-man remote-cap provision [find]} on-error={};',
+        ':delay 15s;',
+        ':do {/caps-man configuration remove [find name=$n]} on-error={}',
+    ])
+
+
 def parse_gmt_offset(value: Any) -> int:
     if isinstance(value, int):
         return value
@@ -206,10 +230,39 @@ class Capsman:
             changes += self._reprovision()
         return changes
 
+    def _references(self, name: str) -> None:
+        """Références qu'on ne retire pas d'office : configuration principale d'une règle de provisioning ou
+        interface CAPsMAN statique (créées hors netManager). Sans ce contrôle, la suppression échouerait sur le
+        routeur (« configuration in use ») après avoir déjà retiré le SSID des règles."""
+        masters = [r.get("radio-mac") or r.get(".id") for r in safe(lambda: self.ros.print(PROV), [])
+                   if r.get("master-configuration") == name]
+        if masters:
+            raise PluginError(f"La configuration « {name} » est la configuration principale du provisioning "
+                              f"({', '.join(map(str, masters))}) : la remplacer sur le routeur avant de la supprimer")
+        masters_if = [r.get("name") for r in safe(lambda: self.ros.print(CIF), [])
+                      if r.get("configuration") == name and str(r.get("master-interface") or "none") == "none"]
+        if masters_if:
+            raise PluginError(f"Interface(s) radio principale(s) utilisant « {name} » : {', '.join(map(str, masters_if))}"
+                              " : changer leur configuration sur le routeur avant de supprimer le SSID")
+
+    def _virtual_interfaces(self, name: str) -> list[Change]:
+        """Interfaces virtuelles statiques du SSID (provisioning « create-enabled ») : le re-provisioning ne les
+        retire pas toujours ; les dynamiques disparaissent seules."""
+        return [Change(f"Suppression de l'interface virtuelle {r.get('name')}", CIF, "remove", {},
+                       target_id=r[".id"], before={k: v for k, v in r.items() if not k.startswith(".")})
+                for r in safe(lambda: self.ros.print(CIF), [])
+                if r.get("configuration") == name and str(r.get("master-interface") or "none") != "none"
+                and not ros_bool(r.get("dynamic"))]
+
     def op_ssid_delete(self, op: dict[str, Any]) -> list[Change]:
+        """Destruction complète du SSID : règles de provisioning, re-provisioning des bornes (les clients sont
+        déconnectés), configuration, blocage et tâche d'expiration posés par netManager."""
         name = op["name"]
         tag = expiry_tag(name)
+        if next((c for c in self.ros.print(CFG) if c.get("name") == name), None):
+            self._references(name)
         changes = self._provisioning(name, add=False)
+        changes += self._virtual_interfaces(name)
         if changes:
             changes += self._reprovision()
             changes.append(Change("Attente de la suppression des interfaces virtuelles", "", "wait", {"seconds": 10}))
@@ -228,8 +281,10 @@ class Capsman:
         return changes
 
     def op_ssid_expiry(self, op: dict[str, Any]) -> list[Change]:
-        """Filet de sécurité : tâche planifiée sur le routeur qui bloque le SSID à l'échéance,
-        même si netManager est arrêté."""
+        """Filet de sécurité : tâche planifiée sur le routeur qui détruit le SSID à l'échéance, même si
+        netManager est arrêté : blocage immédiat (liste d'accès), retrait des règles de provisioning,
+        re-provisioning des bornes (clients déconnectés, SSID plus diffusé), puis suppression de la
+        configuration. Au retour de netManager, sa propre suppression retire le blocage."""
         name, ssid = op["name"], op["ssid"]
         tag = expiry_tag(name)
         at = datetime.fromisoformat(str(op["at"]).replace("Z", "+00:00"))
@@ -240,10 +295,7 @@ class Capsman:
         major, minor = self.p.version_tuple()
         start_date = local.strftime("%Y-%m-%d") if (major, minor) >= (7, 10) else local.strftime("%b/%d/%Y").lower()
 
-        rx = ros_quote("^" + re.escape(ssid) + "$")
-        add = f'/caps-man access-list add ssid-regexp="{rx}" action=reject comment="{tag}"'
-        script = (f':if ([:len [/caps-man access-list find]] > 0) do={{{add} place-before=0}} else={{{add}}}; '
-                  f'/system scheduler remove [find name="{tag}"]')
+        script = expiry_script(name, ssid)
         params = {"start-date": start_date, "start-time": local.strftime("%H:%M:%S"),
                   "interval": "0s", "on-event": script}
         existing = next((r for r in safe(lambda: self.ros.print(SCHED), []) if r.get("name") == tag), None)

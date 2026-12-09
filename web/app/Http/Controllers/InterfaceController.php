@@ -13,6 +13,7 @@ class InterfaceController extends Controller
     public function update(Request $request, Device $device, NetInterface $interface)
     {
         $data = $request->validate([
+            'description' => ['sometimes', 'nullable', 'string', 'max:64'],
             'admin_up' => ['sometimes', 'boolean'],
             'mac_auth' => ['sometimes', 'boolean'],
             'mac_auth_multi_vlan' => ['sometimes', 'boolean'],
@@ -46,6 +47,8 @@ class InterfaceController extends Controller
         $data = $request->validate([
             'interfaces' => ['required', 'array', 'min:1'],
             'interfaces.*' => ['integer'],
+            'descriptions' => ['array'],                       // nom par port (id => nom), compteur calculé à l'écran
+            'descriptions.*' => ['nullable', 'string', 'max:64'],
             'admin_up' => ['sometimes', 'boolean'],
             'mac_auth' => ['sometimes', 'boolean'],
             'mac_auth_multi_vlan' => ['sometimes', 'boolean'],
@@ -60,7 +63,8 @@ class InterfaceController extends Controller
             'dry_run' => ['boolean'],
         ]);
 
-        $form = collect($data)->except(['interfaces', 'dry_run'])->all();
+        $form = collect($data)->except(['interfaces', 'dry_run', 'descriptions'])->all();
+        $names = $data['descriptions'] ?? [];
         if (empty($form['mode'])) {
             unset($form['mode'], $form['pvid'], $form['tagged_vlans']);
         }
@@ -73,6 +77,9 @@ class InterfaceController extends Controller
         $ports = $device->interfaces()->whereIn('id', $data['interfaces'])->where('physical', true)->orderBy('position')->get();
         foreach ($ports as $if) {
             $f = $form;
+            if (array_key_exists($if->id, $names)) {
+                $f['description'] = (string) $names[$if->id];
+            }
             // l'authentification MAC ne s'active que sur un port d'accès (actuel ou demandé)
             $access = ($f['mode'] ?? $if->mode) === 'access';
             if (! empty($f['mac_auth']) && ! $access) {
@@ -116,6 +123,17 @@ class InterfaceController extends Controller
                 'enable_all' => (bool) ($data['enable_all'] ?? false), 'disable_all' => (bool) ($data['disable_all'] ?? false)]],
             'dry_run' => (bool) ($data['dry_run'] ?? true),
         ]);
+
+        return response()->json(['job' => $job]);
+    }
+
+    /** Redémarre le port (désactivation puis réactivation) : le device se reconnecte et se ré-authentifie. */
+    public function bounce(Device $device, NetInterface $interface)
+    {
+        abort_unless($interface->physical, 422, 'Seul un port physique peut être redémarré.');
+        abort_if($interface->is_uplink && ! $interface->mac_auth, 422,
+            "« {$interface->name} » est un port montant : le redémarrer couperait les équipements situés derrière.");
+        $job = Jobs::dispatch('port_bounce', $device, ['interface' => $interface->name, 'seconds' => 5]);
 
         return response()->json(['job' => $job]);
     }

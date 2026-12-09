@@ -192,7 +192,7 @@ class Crs1xxDriver(BaseDriver):
     def op_vlan_propagate(self, op: dict[str, Any]) -> list[Change]:
         eg = VidTable(self.ros.print(EG), EG, "tagged-ports")
         sv = VidTable(self.ros.print(SV), SV, "ports")
-        trunks = eg.ports() - {CPU_PORT}
+        trunks = set(op["ports"]) if op.get("ports") is not None else eg.ports() - {CPU_PORT}
         if op.get("include_cpu"):
             trunks.add(CPU_PORT)
         for item in op.get("vlans", []):

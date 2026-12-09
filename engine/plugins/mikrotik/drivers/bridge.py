@@ -33,6 +33,7 @@ class BridgeVlanTable:
             vids = parse_vids(r.get("vlan-ids"))
             entry = {
                 "id": r.get(".id"),
+                "comment": r.get("comment"),
                 "bridge": r.get("bridge"),
                 "vids": vids,
                 "tagged": set(split_list(r.get("tagged"))),
@@ -131,6 +132,17 @@ class BridgeDriver(BaseDriver):
         filtering = [b for b in bridges if ros_bool(b.get("vlan-filtering"))]
         return (filtering or bridges)[0]["name"]
 
+    def bridge_for(self, ports: list[str] | None) -> str:
+        """Bridge portant les ports donnés (un routeur peut avoir plusieurs bridges) ; à défaut le bridge principal."""
+        if ports:
+            owner = {str(r.get("interface")): r.get("bridge") for r in safe(lambda: self.ros.print(BP), [])}
+            found = {owner[p] for p in ports if owner.get(p)}
+            if len(found) > 1:
+                raise PluginError(f"Ports répartis sur plusieurs bridges ({', '.join(sorted(found))}) : propagation à faire bridge par bridge")
+            if found:
+                return found.pop()
+        return self._main_bridge()
+
     def port_vlans(self) -> dict[str, PortView]:
         ports = safe(lambda: self.ros.print(BP), [])
         if not ports:
@@ -150,19 +162,27 @@ class BridgeDriver(BaseDriver):
         return view
 
     def vlans(self) -> list[Vlan]:
+        """Un VLAN peut figurer dans plusieurs entrées du bridge : entrée statique (commentaire = nom donné par
+        l'administrateur) et entrées dynamiques (« added by wifi », « added by pvid »…). Ports fusionnés ; nom
+        pris sur l'entrée statique commentée, sinon sur l'interface VLAN du routeur, jamais sur une entrée dynamique."""
         out: dict[int, Vlan] = {}
         for r in safe(lambda: self.ros.print(BV), []):
+            dynamic = ros_bool(r.get("dynamic")) or str(r.get("comment") or "").lower().startswith("added by")
+            comment = None if dynamic else (str(r.get("comment") or "").strip() or None)
             for vid in parse_vids(r.get("vlan-ids")):
-                out[vid] = Vlan(
-                    vid=vid,
-                    name=r.get("comment") or None,
-                    tagged=split_list(r.get("current-tagged") or r.get("tagged")),
-                    untagged=split_list(r.get("current-untagged") or r.get("untagged")),
-                )
+                v = out.setdefault(vid, Vlan(vid=vid))
+                if comment and not v.name:
+                    v.name = comment
+                for attr, keys in (("tagged", ("current-tagged", "tagged")), ("untagged", ("current-untagged", "untagged"))):
+                    ports = split_list(r.get(keys[0]) or r.get(keys[1]))
+                    getattr(v, attr).extend(p for p in ports if p not in getattr(v, attr))
         for r in safe(lambda: self.ros.print("/interface/vlan"), []):
             vid = to_int(r.get("vlan-id"))
-            if vid and vid not in out:
-                out[vid] = Vlan(vid=vid, name=r.get("name"))
+            if not vid:
+                continue
+            v = out.setdefault(vid, Vlan(vid=vid))
+            if not v.name:
+                v.name = str(r.get("comment") or "").strip() or r.get("name")
         return [out[k] for k in sorted(out)]
 
     def macs(self) -> list[MacEntry]:
@@ -281,19 +301,38 @@ class BridgeDriver(BaseDriver):
         return changes + table.diff()
 
     def op_vlan_propagate(self, op: dict[str, Any]) -> list[Change]:
-        """Déclare les VLAN et les ajoute en taggé sur tous les ports trunk existants."""
-        bridge = self._main_bridge()
+        """Déclare les VLAN et les ajoute en taggé : sur les ports donnés (`ports`, propagation sélective le long
+        de la topologie) ou, à défaut, sur tous les ports trunk existants. `rename` : aligne le nom (commentaire)
+        d'un VLAN déjà déclaré. `include_cpu` : le bridge lui-même (interface VLAN routée sur l'équipement)."""
+        bridge = self.bridge_for(op.get("ports"))
         bridges = {b.get("name") for b in self._bridges()}
         table = self._table()
-        trunks = table.tagged_ports()
-        if not op.get("include_cpu"):
-            trunks -= bridges
-        elif bridge not in trunks:
-            trunks.add(bridge)
+        if op.get("ports") is not None:
+            members = {str(r.get("interface")) for r in safe(lambda: self.ros.print(BP), [])}
+            unknown = [p for p in op["ports"] if p not in members]
+            if unknown:
+                raise PluginError(f"Ports absents du bridge {bridge} : {', '.join(unknown)}")
+            trunks = set(op["ports"])
+            if op.get("include_cpu"):
+                trunks.add(bridge)
+        else:
+            trunks = table.tagged_ports()
+            if not op.get("include_cpu"):
+                trunks -= bridges
+            elif bridge not in trunks:
+                trunks.add(bridge)
+        renames: list[Change] = []
         for item in op.get("vlans", []):
             vid = int(item["vid"] if isinstance(item, dict) else item)
             name = item.get("name") if isinstance(item, dict) else None
+            existed = vid in table.vids
             table.ensure(vid, bridge, name)
             for t in trunks:
-                table.set_tagged(vid, t, True, bridge)
-        return table.diff()
+                if t not in table.vids[vid]["untagged"]:
+                    table.set_tagged(vid, t, True, bridge)
+            if existed and name and op.get("rename"):
+                e = next((e for e in table.entries if e["vids"] == [vid]), None)
+                if e and (e.get("comment") or "") != name:
+                    renames.append(Change(f"VLAN {vid} : nom « {name} »", BV, "set", {"comment": name},
+                                          target_id=e["id"], before={"comment": e.get("comment") or ""}))
+        return table.diff() + renames

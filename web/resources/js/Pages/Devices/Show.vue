@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue';
 import { Head, Link, router, usePage } from '@inertiajs/vue3';
-import { Activity, ArrowUp, ChevronLeft, Pencil, PlugZap, RefreshCw, ShieldCheck, SlidersHorizontal, Trash2, Zap } from 'lucide-vue-next';
+import { Activity, ArrowUp, ChevronLeft, Loader2, Download, FileText, Pencil, PlugZap, RefreshCw, Save, ShieldCheck, SlidersHorizontal, Trash2, Zap } from 'lucide-vue-next';
 import Card from '../../Components/ui/Card.vue';
 import Button from '../../Components/ui/Button.vue';
 import Badge from '../../Components/ui/Badge.vue';
@@ -20,13 +20,14 @@ import SnmpSetup from '../../Components/SnmpSetup.vue';
 import { useAutoRefresh } from '../../lib/useAutoRefresh';
 import SortTh from '../../Components/ui/SortTh.vue';
 import { useSort } from '../../lib/useSort';
-import { ago, bps, ROLE_LABELS, speed, uptime } from '../../lib/format';
+import { ago, bps, dateTime, ROLE_LABELS, speed, uptime } from '../../lib/format';
 import { http, JOB_LABELS } from '../../lib/api';
 import { runJob } from '../../lib/useJobFlow';
 
 const props = defineProps({
     device: Object, interfaces: Array, neighbors: Array, clients: Array, aps: Array, vlans: Array,
-    jobs: Array, credentials: Array, plugins: Array,
+    jobs: Array, credentials: Array, plugins: Array, exports: { type: Array, default: () => [] },
+    busy_ports: { type: Object, default: () => ({}) },
 });
 
 const page = usePage();
@@ -37,7 +38,11 @@ const selected = ref(null);
 const editing = ref(false);
 const busy = ref(false);
 // données temps réel (sondeur SNMP) : rechargement partiel toutes les 5 s, suspendu pendant l'édition de l'équipement
-useAutoRefresh(['device', 'interfaces', 'clients', 'neighbors', 'aps'], { paused: () => editing.value });
+// modification en cours : rafraîchissement rapide, la fin de tâche (et sa synchronisation) apparaît d'elle-même
+const busyPorts = computed(() => (Array.isArray(props.busy_ports) ? {} : props.busy_ports || {}));
+const hasBusy = computed(() => Object.keys(busyPorts.value).length > 0);
+useAutoRefresh(['device', 'interfaces', 'clients', 'neighbors', 'aps', 'busy_ports', 'jobs'],
+    { paused: () => editing.value, ms: () => (hasBusy.value ? 2000 : 5000) });
 
 const physical = computed(() => props.interfaces.filter((i) => i.physical));
 const logical = computed(() => props.interfaces.filter((i) => !i.physical));
@@ -71,7 +76,7 @@ const portSort = useSort(physical, 'device-ports', {
     link: (p) => p.neighbor_name || (clientsByPort.value[p.name] || []).map((c) => c.alias || c.hostname || c.ip || c.mac)[0] || p.endpoint_names?.[0],
 });
 const clientSort = useSort(() => props.clients, 'device-clients', {
-    name: (c) => c.alias || c.hostname, place: (c) => (c.connection === 'wifi' ? c.ssid : c.interface_name),
+    name: (c) => c.alias || c.known?.name || c.hostname, group: (c) => c.known?.group, place: (c) => (c.connection === 'wifi' ? c.ssid : c.interface_name),
 });
 const neighborSort = useSort(() => props.neighbors, 'device-neighbors', {
     address: (n) => n.address || n.mac, model: (n) => n.board || n.platform,
@@ -108,6 +113,29 @@ function bulkApplied() {
 function sync() {
     busy.value = true;
     runJob(() => http.post(`/devices/${props.device.id}/sync`), { success: 'Synchronisation terminée.', pending: () => (busy.value = false) });
+}
+const exporting = ref(false);
+function exportConfig() {
+    exporting.value = true;
+    runJob(() => http.post(`/devices/${props.device.id}/export`), {
+        success: (job) => {
+            if (job.result?.export_id) window.location.href = `/exports/${job.result.export_id}/download`;
+            return job.result?.message || 'Configuration exportée.';
+        },
+        pending: () => (exporting.value = false),
+        reload: false,
+    }).then(() => router.reload({ only: ['exports'] }));
+}
+function formatSize(bytes) {
+    return bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} Ko` : `${bytes} o`;
+}
+
+function saveConfig() {
+    if (!confirm(`Enregistrer la configuration courante de « ${props.device.name} » comme configuration de démarrage ?\n(Elle sera conservée au prochain redémarrage.)`)) return;
+    busy.value = true;
+    runJob(() => http.post(`/devices/${props.device.id}/save-config`), {
+        success: "Configuration enregistrée sur l'équipement.", pending: () => (busy.value = false), reload: false,
+    });
 }
 function test() {
     busy.value = true;
@@ -151,6 +179,10 @@ function remove() {
                     <p v-if="device.last_error" class="mt-2 rounded-lg bg-bad/10 px-3 py-2 text-xs text-bad">{{ device.last_error }}</p>
                 </div>
                 <div class="flex flex-wrap gap-2">
+                    <Button v-if="canOperate && device.facts.config_save" :icon="Save" :loading="busy" @click="saveConfig"
+                        title="Enregistrer la configuration courante (save / write memory)">Enregistrer la config</Button>
+                    <Button v-if="canOperate && device.plugin && device.host" :icon="Download" :loading="exporting" @click="exportConfig"
+                        title="Exporter la configuration et la télécharger (conservée dans netManager)">Exporter la config</Button>
                     <Button v-if="canOperate && device.plugin" :icon="PlugZap" :loading="busy" @click="test">Tester</Button>
                     <Button v-if="canOperate && device.plugin" variant="primary" :icon="RefreshCw" :loading="busy" @click="sync">Synchroniser</Button>
                     <Button v-if="role === 'admin'" :icon="Pencil" @click="editing = true">Modifier</Button>
@@ -158,8 +190,13 @@ function remove() {
                 </div>
             </div>
             <div v-if="physical.length" class="mt-5">
-                <SwitchPanel :interfaces="interfaces" :selected="selectedPort?.name" @select="(p) => (selected = p.id)" />
+                <SwitchPanel :interfaces="interfaces" :busy="busyPorts" :selected="selectedPort?.name" @select="(p) => (selected = p.id)" />
             </div>
+            <p v-if="hasBusy" class="mt-3 flex items-center gap-2 text-sm text-warn">
+                <Loader2 class="size-4 animate-spin" />
+                Modification en cours<template v-if="Object.keys(busyPorts).filter((k) => k !== '*').length">
+                    sur {{ Object.keys(busyPorts).filter((k) => k !== '*').length }} port(s)</template> — affichage mis à jour automatiquement à la fin de la tâche.
+            </p>
             <div class="mt-4 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4 lg:grid-cols-6">
                 <div><div class="nm-label">Ports connectés</div>{{ physical.filter((p) => p.oper_up).length }} / {{ physical.length }}</div>
                 <div><div class="nm-label">Clients</div>{{ clients.length }}</div>
@@ -202,7 +239,8 @@ function remove() {
                             <td v-if="canOperate" @click.stop="toggleCheck(p, idx, $event)">
                                 <input type="checkbox" class="pointer-events-none accent-[var(--nm-primary)]" :checked="checked.includes(p.id)" />
                             </td>
-                            <td><span class="nm-mono">{{ p.name }}</span> <ArrowUp v-if="p.is_uplink" class="inline size-3.5 text-primary" /> <span v-if="p.comment" class="text-xs text-muted">{{ p.comment }}</span></td>
+                            <td><span class="nm-mono">{{ p.name }}</span> <Loader2 v-if="busyPorts[p.name]" :class="['inline size-3.5 text-warn', busyPorts[p.name] === 'running' && 'animate-spin']"
+                                :title="busyPorts[p.name] === 'running' ? 'Mise à jour en cours…' : 'Mise à jour en attente…'" /> <ArrowUp v-if="p.is_uplink" class="inline size-3.5 text-primary" /> <span v-if="p.comment" class="text-xs text-muted">{{ p.comment }}</span></td>
                             <td><Badge :tone="!p.admin_up ? 'gray' : p.oper_up ? 'green' : 'amber'">{{ !p.admin_up ? 'Désactivé' : p.oper_up ? 'Connecté' : 'Déconnecté' }}</Badge></td>
                             <td>{{ p.oper_up ? speed(p.speed_mbps) : '—' }}</td>
                             <td>
@@ -227,7 +265,7 @@ function remove() {
                                 <span v-else class="text-muted">—</span>
                             </td>
                             <td class="max-w-80 truncate">
-                                {{ p.neighbor_name || (clientsByPort[p.name] || []).map((c) => c.alias || c.hostname || c.ip || c.mac).slice(0, 2).join(', ') || (p.endpoint_names?.length ? '' : '—') }}
+                                {{ p.neighbor_name || (clientsByPort[p.name] || []).map((c) => c.alias || c.known?.name || c.hostname || c.ip || c.mac).slice(0, 2).join(', ') || (p.endpoint_names?.length ? '' : '—') }}
                                 <span v-if="(clientsByPort[p.name] || []).length > 2" class="text-muted">+{{ clientsByPort[p.name].length - 2 }}</span>
                                 <span v-for="e in (p.endpoint_names || []).slice(0, 2)" :key="e" class="ml-1.5 inline-flex items-center gap-1 text-primary" title="Device déclaré dans Accès réseau">
                                     <ShieldCheck class="size-3.5" />{{ e }}
@@ -242,15 +280,25 @@ function remove() {
 
                 <template v-else-if="tab === 'clients'">
                     <table v-if="clients.length" class="nm-table">
-                        <thead><tr><SortTh :sort="clientSort" k="name">Client</SortTh><SortTh :sort="clientSort" k="ip">IP</SortTh>
+                        <thead><tr><SortTh :sort="clientSort" k="name">Client</SortTh><SortTh :sort="clientSort" k="group">Groupe</SortTh><SortTh :sort="clientSort" k="ip">IP</SortTh>
                             <SortTh :sort="clientSort" k="mac">MAC</SortTh><SortTh :sort="clientSort" k="place">Port / SSID</SortTh>
                             <SortTh :sort="clientSort" k="vlan">VLAN</SortTh><SortTh :sort="clientSort" k="signal">Signal</SortTh></tr></thead>
                         <tbody>
                             <tr v-for="c in clientSort.rows.value" :key="c.id">
-                                <td>{{ c.alias || c.hostname || '—' }}</td>
+                                <td :style="c.known ? { boxShadow: `inset 3px 0 0 ${c.known.color || 'var(--color-primary)'}` } : null">
+                                    <span :class="c.known && 'font-medium'">{{ c.alias || c.known?.name || c.hostname || '—' }}</span>
+                                    <div v-if="c.known && (c.alias || c.hostname) && (c.alias || c.hostname) !== c.known.name" class="text-xs text-muted">{{ c.alias || c.hostname }}</div>
+                                </td>
+                                <td>
+                                    <span v-if="c.known?.group" class="inline-flex items-center gap-1.5">
+                                        <span class="size-2.5 rounded-full" :style="{ background: c.known.color }" />{{ c.known.group }}
+                                    </span>
+                                    <span v-else-if="c.known" class="text-xs text-muted">connu, sans groupe</span>
+                                    <span v-else class="text-xs text-muted">—</span>
+                                </td>
                                 <td class="nm-mono">{{ c.ip || '—' }}</td>
                                 <td class="nm-mono">{{ c.mac }}</td>
-                                <td>{{ c.connection === 'wifi' ? c.ssid : c.interface_name }}</td>
+                                <td>{{ c.connection === 'wifi' ? c.ssid : c.interface_name }}<span v-if="c.via_uplink" class="text-xs text-muted" title="Vu derrière un port montant (équipement non géré entre les deux)"> · derrière</span></td>
                                 <td>{{ c.vlan || '—' }}</td>
                                 <td>{{ c.signal ? c.signal + ' dBm' : '—' }}</td>
                             </tr>
@@ -313,6 +361,21 @@ function remove() {
 
                 <div v-else-if="tab === 'info'" class="divide-y divide-line">
                 <div class="p-4 text-sm"><SnmpSetup :device="device" /></div>
+                <div class="space-y-2 p-4 text-sm">
+                    <div class="flex items-center gap-2 font-medium"><FileText class="size-4 text-muted" /> Exports de configuration</div>
+                    <p v-if="!exports.length" class="text-xs text-muted">Aucun export. « Exporter la config » enregistre la configuration courante ici et la télécharge.</p>
+                    <ul v-else class="divide-y divide-line rounded-lg border border-line">
+                        <li v-for="e in exports" :key="e.id" class="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 py-2">
+                            <span class="tabular-nums">{{ dateTime(e.created_at) }}</span>
+                            <span class="text-xs text-muted">{{ e.format === 'json' ? 'instantané JSON (SNMP)' : `.${e.extension}` }} · {{ formatSize(e.size) }}</span>
+                            <span v-if="e.user" class="text-xs text-muted">par {{ e.user }}</span>
+                            <span v-if="e.checked_at && e.checked_at !== e.created_at" class="text-xs text-muted">identique au dernier contrôle {{ ago(e.checked_at) }}</span>
+                            <a v-if="canOperate" :href="`/exports/${e.id}/download`" class="ml-auto inline-flex items-center gap-1 text-primary hover:underline">
+                                <Download class="size-3.5" /> Télécharger
+                            </a>
+                        </li>
+                    </ul>
+                </div>
                 <dl class="grid gap-x-8 gap-y-3 p-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
                     <div><dt class="nm-label">Numéro de série</dt><dd>{{ device.serial || '—' }}</dd></div>
                     <div><dt class="nm-label">MAC</dt><dd class="nm-mono">{{ device.mac || '—' }}</dd></div>
@@ -346,7 +409,7 @@ function remove() {
 
     <Drawer :open="!!selectedPort" :title="selectedPort ? `Port ${selectedPort.name}` : ''" :subtitle="device.name" @close="selected = null">
         <div v-if="selectedPort" class="p-5">
-            <PortEditor :device="device" :port="selectedPort" :vlans="vlans" />
+            <PortEditor :device="device" :port="selectedPort" :vlans="vlans" :busy="busyPorts[selectedPort.name] || null" />
         </div>
     </Drawer>
     <Drawer :open="bulkOpen && checkedPorts.length > 0" :title="`Configurer ${checkedPorts.length} port(s)`" :subtitle="device.name" @close="bulkOpen = false">

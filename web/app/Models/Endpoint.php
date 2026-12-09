@@ -40,6 +40,11 @@ class Endpoint extends Model
         });
     }
 
+    public function group(): BelongsTo
+    {
+        return $this->belongsTo(Group::class);
+    }
+
     public function networkUser(): BelongsTo
     {
         return $this->belongsTo(NetworkUser::class);

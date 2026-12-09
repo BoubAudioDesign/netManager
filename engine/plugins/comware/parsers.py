@@ -324,8 +324,10 @@ def parse_mac_auth_connections(text: str) -> dict[str, list[int]]:
     out: dict[str, list[int]] = {}
     for block in re.split(r"\n(?=\s*Slot ID:)", text or ""):
         kv = {k.strip().lower(): v.strip() for k, v in re.findall(r"^\s*([^:\n]+?)\s*:\s*(.*?)\s*$", block, re.M)}
-        iface, state = kv.get("access interface"), kv.get("user access state", "")
-        if not iface or not state.lower().startswith("success"):
+        iface, state = kv.get("access interface"), kv.get("user access state")
+        # « User access state » absent des anciens firmwares (R31xx) : la commande ne liste alors que les
+        # sessions en ligne
+        if not iface or (state is not None and not state.lower().startswith("success")):
             continue
         vlan = kv.get("authorization untagged vlan", "")
         if not vlan.isdigit():

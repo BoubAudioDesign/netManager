@@ -1,9 +1,16 @@
-"""Worker : exécute les tâches de la file net_jobs (une seule tâche à la fois par équipement)."""
+"""Worker : exécute les tâches de la file net_jobs.
+
+Plusieurs tâches tournent en parallèle (NM_WORKERS, 4 par défaut), jamais deux pour un même équipement :
+une longue modification sur un switch ne bloque plus la collecte ni les prévisualisations des autres.
+"""
 from __future__ import annotations
 
 import logging
+import os
 import signal
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from .config import get_settings
 from .db import Database, jdump, utcnow
@@ -23,6 +30,7 @@ FOR UPDATE SKIP LOCKED
 """
 
 _running = True
+_claim_lock = threading.Lock()  # une réservation à la fois : deux tâches d'un même équipement jamais en parallèle
 
 
 def _stop(*_args: object) -> None:
@@ -31,12 +39,42 @@ def _stop(*_args: object) -> None:
 
 
 def claim(db: Database) -> dict | None:
-    with db.transaction() as cur:
-        cur.execute(CLAIM_SQL)
-        job = cur.fetchone()
-        if job:
-            cur.execute("UPDATE net_jobs SET status='running', started_at=%s WHERE id=%s", (utcnow(), job["id"]))
-        return job
+    with _claim_lock:
+        with db.transaction() as cur:
+            cur.execute(CLAIM_SQL)
+            job = cur.fetchone()
+            if job:
+                cur.execute("UPDATE net_jobs SET status='running', started_at=%s WHERE id=%s", (utcnow(), job["id"]))
+            return job
+
+
+class Runner:
+    def __init__(self, settings, registry: Registry):
+        self.settings = settings
+        self.registry = registry
+        self.local = threading.local()
+
+    def ctx(self) -> Context:
+        # une connexion à la base par fil d'exécution (pymysql n'est pas partageable entre threads)
+        if not hasattr(self.local, "ctx"):
+            self.local.ctx = Context(Database(self.settings), self.registry)
+        return self.local.ctx
+
+    def run(self, job: dict) -> None:
+        ctx = self.ctx()
+        log.info("Tâche #%s %s (équipement %s)", job["id"], job["type"], job["device_id"])
+        try:
+            status, result, error = run_job(ctx, job)
+        except Exception as exc:  # noqa: BLE001 - la tâche ne doit jamais rester « running »
+            status, result, error = "failed", None, f"Erreur interne : {exc}"
+        try:
+            ctx.db.run("UPDATE net_jobs SET status=%s, result=%s, error=%s, finished_at=%s WHERE id=%s",
+                       (status, jdump(result), error, utcnow(), job["id"]))
+        except Exception:  # noqa: BLE001 - connexion perdue : nouvelle tentative avec une connexion neuve
+            ctx.db.conn = None
+            ctx.db.run("UPDATE net_jobs SET status=%s, result=%s, error=%s, finished_at=%s WHERE id=%s",
+                       (status, jdump(result), error, utcnow(), job["id"]))
+        log.info("Tâche #%s → %s %s", job["id"], status, error or "")
 
 
 def main() -> None:
@@ -46,30 +84,33 @@ def main() -> None:
     settings = get_settings()
     db = Database(settings)
     registry = Registry(settings.plugins_dir).load()
-    log.info("Plug-ins chargés : %s %s", list(registry.plugins), registry.errors or "")
-    ctx = Context(db, registry)
+    workers = max(1, int(os.environ.get("NM_WORKERS", "4")))
+    log.info("Plug-ins chargés : %s %s — %s tâche(s) en parallèle", list(registry.plugins), registry.errors or "", workers)
+    runner = Runner(settings, registry)
+    active: set = set()
     recovered = False
 
-    while _running:
-        try:
-            if not recovered:
-                db.run("UPDATE net_jobs SET status='failed', error='Interrompue (redémarrage du worker)', "
-                       "finished_at=%s WHERE status='running'", (utcnow(),))
-                recovered = True
-            job = claim(db)
-        except Exception as exc:  # noqa: BLE001 - base pas encore prête, coupure...
-            log.warning("Base indisponible : %s", exc)
-            db.conn = None
-            time.sleep(5)
-            continue
-        if not job:
-            time.sleep(1)
-            continue
-        log.info("Tâche #%s %s (équipement %s)", job["id"], job["type"], job["device_id"])
-        status, result, error = run_job(ctx, job)
-        db.run("UPDATE net_jobs SET status=%s, result=%s, error=%s, finished_at=%s WHERE id=%s",
-               (status, jdump(result), error, utcnow(), job["id"]))
-        log.info("Tâche #%s → %s %s", job["id"], status, error or "")
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="job") as pool:
+        while _running:
+            active = {f for f in active if not f.done()}
+            if len(active) >= workers:
+                time.sleep(0.3)
+                continue
+            try:
+                if not recovered:
+                    db.run("UPDATE net_jobs SET status='failed', error='Interrompue (redémarrage du worker)', "
+                           "finished_at=%s WHERE status='running'", (utcnow(),))
+                    recovered = True
+                job = claim(db)
+            except Exception as exc:  # noqa: BLE001 - base pas encore prête, coupure...
+                log.warning("Base indisponible : %s", exc)
+                db.conn = None
+                time.sleep(5)
+                continue
+            if not job:
+                time.sleep(1)
+                continue
+            active.add(pool.submit(runner.run, job))
 
 
 if __name__ == "__main__":

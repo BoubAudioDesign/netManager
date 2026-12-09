@@ -8,7 +8,15 @@ class Credential extends Model
 {
     protected $guarded = ['id'];
 
-    protected $hidden = ['secret'];
+    // options : réglages propres au transport ; options.snmp_community est chiffrée (jamais envoyée au navigateur)
+    protected $hidden = ['secret', 'options'];
+
+    protected $appends = ['has_snmp_community'];
+
+    public function getHasSnmpCommunityAttribute(): bool
+    {
+        return ! empty($this->options['snmp_community']);
+    }
 
     protected function casts(): array
     {

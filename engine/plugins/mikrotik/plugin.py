@@ -20,6 +20,8 @@ from netmanager_engine.sdk import (
 )
 
 from .capsman import Capsman
+from .firewall import Firewall
+from .l3 import VlanL3
 from .client import LibrouterosClient, RosClient
 from .drivers import BaseDriver, BridgeDriver, Crs1xxDriver
 from .util import guess_role, is_crs1xx, parse_uptime, ros_bool, safe, split_list, to_int
@@ -92,6 +94,7 @@ class MikrotikPlugin(DevicePlugin):
                 "free_memory": to_int(res.get("free-memory")),
                 # dot1x mac-auth (RouterOS 7) ou table MAC-based VLAN (CRS1xx)
                 "mac_auth_supported": driver == "crs1xx" or (major or 0) >= 7,
+                "firewall": guess_role(board) == "router",  # pare-feu simplifié (routeurs)
                 "snmp_configurable": True,
             },
         )
@@ -176,6 +179,10 @@ class MikrotikPlugin(DevicePlugin):
             addresses=self.addresses(),
             wan_interface=self.wan_interface(),
         )
+        # couche 3 des VLAN (interfaces VLAN, adresses, DHCP) : le routeur est maître, netManager en garde une image
+        l3 = safe(lambda: VlanL3(self).state(), [])
+        if l3:
+            state.facts.extra["l3"] = l3
         capsman = Capsman(self)
         if capsman.enabled():
             state.capsman = True
@@ -188,6 +195,7 @@ class MikrotikPlugin(DevicePlugin):
         c = Capsman(self)
         return {
             "port.set_admin": d.op_set_admin,
+            "port.set_description": d.op_set_description,
             "port.set_access": d.op_set_access,
             "port.set_trunk": d.op_set_trunk,
             "poe.set": d.op_poe_set,
@@ -204,7 +212,68 @@ class MikrotikPlugin(DevicePlugin):
             "capsman.enable": c.op_manager_enable,
             "cap.enable": c.op_cap_enable,
             "snmp.configure": self.op_snmp_configure,
+            "vlan.l3": lambda op: VlanL3(self).op_l3({**op, "bridge": op.get("bridge") or self._l3_bridge(d, op.get("ports"))}),
+            "firewall.sync": lambda op: Firewall(self).op_sync(op),
+            "firewall.order": lambda op: Firewall(self).op_order(op),
         }
+
+    @staticmethod
+    def _l3_bridge(d: BaseDriver, ports: list[str] | None) -> str | None:
+        pick = getattr(d, "bridge_for", None)
+        return pick(ports) if pick else None
+
+    def firewall_state(self) -> dict[str, Any]:
+        return Firewall(self).state()
+
+    EXPORT_FILE = "nm-export"
+
+    def export_config(self, section: str | None = None) -> dict[str, Any]:
+        """`/export` (mots de passe masqués, comportement par défaut de RouterOS 7) ; section : ex. « /ip firewall ».
+
+
+        L'API ne renvoie pas le texte de `/export` : on l'exporte en arrière-plan (`/execute`, l'export peut
+        dépasser le délai de l'API sur un CRS lent) dans un fichier temporaire, lu par morceaux puis supprimé.
+        """
+        from netmanager_engine.sdk import PluginError
+        files = lambda: [r for r in self.ros.print("/file") if str(r.get("name", "")).startswith(self.EXPORT_FILE)]  # noqa: E731
+        for old in files():  # reste d'un export interrompu
+            self.ros.remove("/file", old[".id"])
+        self.ros.call("/", "execute", script=f"{section or ''}/export file={self.EXPORT_FILE}")
+        last, stable, entry = -1, 0, None
+        for _ in range(90):  # ≤ 90 s : export terminé quand la taille ne bouge plus
+            time.sleep(1)
+            found = files()
+            if not found:
+                continue
+            entry = found[0]
+            size = to_int(entry.get("size")) or 0
+            stable = stable + 1 if size == last and size > 0 else 0
+            last = size
+            if stable >= 2:
+                break
+        if entry is None or last <= 0:
+            raise PluginError("L'export RouterOS n'a pas produit de fichier")
+        try:
+            data, offset = b"", 0
+            try:
+                while offset < last:
+                    chunk = self.ros.call("/file", "read", file=entry["name"], offset=str(offset), **{"chunk-size": "32768"})
+                    part = str((chunk[0] if chunk else {}).get("data") or "").encode()
+                    if not part:
+                        break
+                    data += part
+                    offset += len(part)
+            except Exception:  # noqa: BLE001 - commande /file/read absente
+                data = b""
+            content = data.decode(errors="replace")
+            if not content:  # RouterOS sans /file/read : propriété « contents » (fichiers ≤ 4 Ko)
+                content = str(entry.get("contents") or "")
+            if len(content.encode()) < last:
+                raise PluginError("Lecture du fichier d'export incomplète (RouterOS trop ancien pour /file/read ?)")
+        finally:
+            for f in files():
+                self.ros.remove("/file", f[".id"])
+        return {"format": "text", "extension": "rsc", "content": content}
 
     def op_snmp_configure(self, op: dict[str, Any]) -> list[Change]:
         """Supervision temps réel : communauté en lecture seule réservée à netManager, traps « interfaces »."""

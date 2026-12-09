@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
 import { Head, router, useForm, usePage } from '@inertiajs/vue3';
-import { Clock, Lock, Plus, Trash2, Unlock, Wifi, WifiOff } from 'lucide-vue-next';
+import { Clock, Lock, Plus, QrCode, Trash2, Unlock, Wifi, WifiOff } from 'lucide-vue-next';
 import Card from '../../Components/ui/Card.vue';
 import Button from '../../Components/ui/Button.vue';
 import Badge from '../../Components/ui/Badge.vue';
@@ -13,13 +13,16 @@ import EmptyState from '../../Components/ui/EmptyState.vue';
 import SortTh from '../../Components/ui/SortTh.vue';
 import { useSort } from '../../lib/useSort';
 import DeviceDrawer from '../../Components/DeviceDrawer.vue';
+import WifiQr from '../../Components/WifiQr.vue';
 import { ago, dateTime, isoToLocal, localToIso } from '../../lib/format';
 import { http } from '../../lib/api';
 import { runJob } from '../../lib/useJobFlow';
+import { useAutoRefresh } from '../../lib/useAutoRefresh';
 
 const props = defineProps({ networks: Array, aps: Array, controllers: Array, vlans: Array });
 const page = usePage();
 const canOperate = computed(() => ['operator', 'admin'].includes(page.props.auth?.user?.role));
+const qrNetwork = ref(null); // réseau dont on affiche le QR code de connexion
 const netSort = useSort(() => props.networks, 'wifi-networks', {
     validity: (n) => (n.is_temporary ? n.starts_at : null), controller: 'controller.name',
 });
@@ -35,6 +38,13 @@ const STATES = {
 
 const drawer = ref(null);
 const adopting = ref(null);
+
+// suivi des opérations en cours (activation, expiration, suppression…) : liste rechargée toutes les 3 s tant
+// qu'un réseau est dans un état transitoire, sinon toutes les 30 s (bornes, clients)
+const TRANSIENT = ['activating', 'expiring', 'deleting'];
+const busyNetworks = computed(() => props.networks.some((n) => TRANSIENT.includes(n.state)));
+useAutoRefresh(['networks', 'aps'], { ms: 3000, paused: () => !busyNetworks.value || showForm.value });
+useAutoRefresh(['networks', 'aps'], { ms: 30000, paused: () => busyNetworks.value || showForm.value });
 const editing = ref(null);
 const showForm = ref(false);
 const endMode = ref('duration');
@@ -125,6 +135,7 @@ const durations = [[1, '1 heure'], [2, '2 heures'], [4, '4 heures'], [8, '8 heur
                             </td>
                             <td>{{ n.controller?.name || '—' }}</td>
                             <td class="text-right" @click.stop>
+                                <Button v-if="canOperate" size="sm" variant="ghost" :icon="QrCode" title="QR code de connexion (image pour écran / vidéoprojecteur)" @click="qrNetwork = n" />
                                 <Button v-if="canOperate" size="sm" variant="ghost" :icon="Trash2" title="Supprimer" @click="destroy(n)" />
                             </td>
                         </tr>
@@ -217,4 +228,5 @@ const durations = [[1, '1 heure'], [2, '2 heures'], [4, '4 heures'], [8, '8 heur
         </template>
     </Modal>
     <DeviceDrawer :device-id="drawer" @close="drawer = null" />
+    <WifiQr :network="qrNetwork" @close="qrNetwork = null" />
 </template>

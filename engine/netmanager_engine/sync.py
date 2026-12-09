@@ -21,6 +21,13 @@ AP_PREFIXES = ("cap", "wap", "rbcap", "rbwap", "audience")
 NETGEAR_RE = re.compile(r"\b(gs|gc|ms|xs)\d{3}[a-z]*\b|\bs3[35]0\b|\bs3300\b|\bm4[23]00\b|prosafe")
 
 
+
+def _vlan_placeholder(name: str, vid: int) -> bool:
+    """Nom provisoire : vide, « VLAN 8 » / « VLAN 0008 » (nom par défaut des switches), « Défaut », « added by … »."""
+    n = (name or "").strip()
+    return (not n or n == "Défaut" or n.lower().startswith("added by")
+            or re.fullmatch(rf"vlan\s*0*{vid}", n, re.IGNORECASE) is not None)
+
 def guess_plugin(platform: str | None, board: str | None, identity: str | None = None,
                  mac: str | None = None, port: str | None = None) -> str | None:
     text = " ".join(filter(None, [platform, board, identity])).lower()
@@ -350,9 +357,46 @@ def store_state(db: Database, device: dict[str, Any], state: DeviceState, now: d
                        (ids[iname], now, rx, tx))
 
     # --- 4. VLAN découverts --------------------------------------------------
+    # nom pris sur l'équipement ; un nom déjà enregistré n'est remplacé que s'il était provisoire (« VLAN 8 »,
+    # « Défaut ») ou repris par erreur d'une entrée dynamique (« added by wifi ») — un nom saisi dans netManager reste
+    known = {r["vid"]: r["name"] for r in db.all("SELECT vid, name FROM vlans")}
     for v in state.vlans:
-        db.run("INSERT IGNORE INTO vlans (vid, name, propagate, created_at, updated_at) VALUES (%s,%s,1,%s,%s)",
-               (v.vid, v.name or ("Défaut" if v.vid == 1 else f"VLAN {v.vid}"), now, now))
+        name = (v.name or "").strip()
+        if name.lower().startswith("added by"):
+            name = ""
+        if v.vid not in known:
+            db.run("INSERT IGNORE INTO vlans (vid, name, propagate, created_at, updated_at) VALUES (%s,%s,1,%s,%s)",
+                   (v.vid, name or ("Défaut" if v.vid == 1 else f"VLAN {v.vid}"), now, now))
+            known[v.vid] = name
+            continue
+        old = str(known[v.vid] or "")
+        if name and _vlan_placeholder(old, v.vid) and not _vlan_placeholder(name, v.vid) and name != old:
+            db.run("UPDATE vlans SET name=%s, updated_at=%s WHERE vid=%s", (name, now, v.vid))
+            known[v.vid] = name
+        elif old.lower().startswith("added by"):
+            # aucun vrai nom nulle part : libellé neutre plutôt que le commentaire automatique de RouterOS
+            neutral = "Défaut" if v.vid == 1 else f"VLAN {v.vid}"
+            db.run("UPDATE vlans SET name=%s, updated_at=%s WHERE vid=%s", (neutral, now, v.vid))
+            known[v.vid] = neutral
+
+    # --- 4 bis. couche 3 des VLAN (routeur maître) : image lue sur le routeur ---------
+    # un VLAN est rattaché au routeur qui le route : le routeur principal (is_seed) l'emporte, sinon le premier vu
+    if role == "router" and "l3" in facts.extra:
+        seen_l3 = set()
+        for e in facts.extra.get("l3") or []:
+            vid = int(e.get("vid") or 0)
+            if not vid:
+                continue
+            seen_l3.add(vid)
+            db.run("INSERT IGNORE INTO vlans (vid, name, propagate, created_at, updated_at) VALUES (%s,%s,1,%s,%s)",
+                   (vid, e.get("comment") or f"VLAN {vid}", now, now))
+            db.run("UPDATE vlans SET l3=%s, l3_device_id=%s, updated_at=%s WHERE vid=%s AND "
+                   "(l3_device_id IS NULL OR l3_device_id=%s OR %s=1)",
+                   (jdump(e), did, now, vid, did, 1 if device.get("is_seed") else 0))
+        sql = "UPDATE vlans SET l3=NULL, l3_device_id=NULL WHERE l3_device_id=%s"
+        if seen_l3:
+            sql += f" AND vid NOT IN ({','.join(['%s'] * len(seen_l3))})"
+        db.run(sql, [did, *sorted(seen_l3)])
 
     # --- 5. wifi (contrôleur CAPsMAN) ---------------------------------------
     ap_ids: dict[str, int] = {}
@@ -434,6 +478,15 @@ def store_state(db: Database, device: dict[str, Any], state: DeviceState, now: d
     infra = InfraMacs(db)
     # ports menant à un équipement adopté : voisin LLDP / MNDP, ou adresses MAC de cet équipement apprises sur le port
     managed_ports |= infra.managed_ports([(m.mac, m.interface) for m in state.macs], did)
+    # équipements adoptés vus par port dans la table MAC : liaison déduite quand le LLDP manque d'un côté
+    mac_devices: dict[str, set[int]] = {}
+    for m in state.macs:
+        if (o := infra.owner(m.mac)) and o["id"] != did and o["adoption_state"] == "managed":
+            mac_devices.setdefault(m.interface, set()).add(o["id"])
+    if state.macs:
+        db.run("UPDATE interfaces SET mac_devices=NULL WHERE device_id=%s AND mac_devices IS NOT NULL", (did,))
+        for port, ids in mac_devices.items():
+            db.run("UPDATE interfaces SET mac_devices=%s WHERE device_id=%s AND name=%s", (jdump(sorted(ids)), did, port))
     physical = {i.name for i in state.interfaces if i.physical}
     # port en authentification MAC : chaque MAC y est un device authentifié, même si le port est vu
     # comme montant (téléphone IP annoncé en LLDP, petit switch…)

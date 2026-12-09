@@ -82,6 +82,8 @@ def _permit(vids: set[int], undo: bool = False) -> list[str]:
 
 
 class ComwarePlugin(CliPlugin):
+    SAVE_COMMAND = "save force"
+    EXPORT_COMMAND = "display current-configuration"
     name = "comware"
     device_type = "hp_comware"
     capabilities = frozenset({Capability.DISCOVERY, Capability.PORTS, Capability.VLANS,
@@ -110,7 +112,7 @@ class ComwarePlugin(CliPlugin):
             driver=f"comware{ver.get('major') or ''}",
             extra={"mac_auth_supported": (ver.get("major") or 0) >= 7,
                    "mac_auth_multi_vlan_supported": (ver.get("major") or 0) >= 7, "poe": self.poe_info(),
-                   "snmp_configurable": True},
+                   "snmp_configurable": True, "config_save": True},
         )
 
     # ------------------------------------------------------------ PoE
@@ -273,6 +275,7 @@ class ComwarePlugin(CliPlugin):
     def handlers(self) -> dict[str, Callable[[dict[str, Any]], list[Change]]]:
         return {
             "port.set_admin": self.op_set_admin,
+            "port.set_description": self.op_set_description,
             "port.set_access": self.op_set_access,
             "port.set_trunk": self.op_set_trunk,
             "vlan.propagate": self.op_vlan_propagate,
@@ -411,6 +414,16 @@ class ComwarePlugin(CliPlugin):
             return cmds + [f"port hybrid pvid vlan {ic.hybrid_pvid}"]
         return ["port link-type access", f"port access vlan {ic.access_vlan}"]
 
+    def op_set_description(self, op: dict[str, Any]) -> list[Change]:
+        """Nom (description) du port sur l'équipement ; vide : supprimé."""
+        cfg = self.config()
+        name, ic = self._iface(cfg, op["interface"])
+        want, old = str(op.get("description") or "").strip()[:80], ic.description or ""
+        if old == want:
+            return []
+        cmd = lambda d: f"description {d}" if d else "undo description"  # noqa: E731
+        return [cli_change(f"{name} : nom « {want or '—'} »", _block(name, [cmd(want)]), _block(name, [cmd(old)]))]
+
     def op_set_admin(self, op: dict[str, Any]) -> list[Change]:
         cfg = self.config()
         name, ic = self._iface(cfg, op["interface"])
@@ -474,12 +487,17 @@ class ComwarePlugin(CliPlugin):
                 rb.append(f"port trunk pvid vlan {ic.trunk_pvid}")
             rb_cmds = _block(name, rb) if rb else []
         else:
-            port_cmds = (["port link-type access"] if ic.link_type == "hybrid" else []) + ["port link-type trunk"]
+            # Comware refuse de changer le type de lien d'un port en authentification MAC : on la désactive d'abord
+            # (rétablie en cas d'annulation) ; un trunk relie un équipement, pas un poste à authentifier
+            mac_off = ["undo mac-authentication"] if ic.mac_auth else []
+            port_cmds = mac_off + (["port link-type access"] if ic.link_type == "hybrid" else []) + ["port link-type trunk"]
             if 1 not in wanted:
                 port_cmds.append("undo port trunk permit vlan 1")
             port_cmds += _permit(wanted) + [f"port trunk pvid vlan {pvid}"]
-            rb_cmds = _block(name, self._restore(ic))
+            rb_cmds = _block(name, self._restore(ic) + (["mac-authentication"] if ic.mac_auth else []))
         label = ", ".join(map(str, sorted(vids))) or "—"
+        if ic.link_type != "trunk" and ic.mac_auth:
+            label += " — authentification MAC désactivée (incompatible avec un trunk)"
         return [cli_change(f"{name} : trunk VLAN {label}" + (f" (natif {native})" if native else ""),
                            pre + (_block(name, port_cmds) if port_cmds else []), rb_cmds + rb_vlans)]
 
@@ -496,14 +514,30 @@ class ComwarePlugin(CliPlugin):
         pre, rb = self._ensure_vlans(cfg, vids, names)
         if pre:
             changes.append(cli_change(f"Création des VLAN {', '.join(map(str, sorted(vids - set(cfg.vlans))))}", pre, rb))
-        for port in sorted(cfg.trunk_ports()):
+        if op.get("rename"):
+            for v in sorted(vids & set(cfg.vlans)):
+                want, old = (names.get(v) or "")[:31], cfg.vlans.get(v)
+                if want and (old or "") != want:
+                    changes.append(cli_change(f"VLAN {v} : nom « {want} »", [f"vlan {v}", f"name {want}", "quit"],
+                                              [f"vlan {v}", f"name {old}" if old else "undo name", "quit"]))
+        selective = op.get("ports") is not None
+        targets = sorted({full_name(str(p)) for p in op["ports"]}) if selective else sorted(cfg.trunk_ports())
+        for port in targets:
             ic = cfg.iface(port)
-            if ic.link_type != "trunk":
-                continue
-            add = vids - ic.trunk_permit
-            if add:
-                changes.append(cli_change(f"{port} : VLAN {', '.join(map(str, sorted(add)))} autorisés (taggés)",
-                                          _block(port, _permit(add)), _block(port, _permit(add, undo=True))))
+            if ic.link_type == "trunk":
+                add = vids - ic.trunk_permit
+                if add:
+                    changes.append(cli_change(f"{port} : VLAN {', '.join(map(str, sorted(add)))} autorisés (taggés)",
+                                              _block(port, _permit(add)), _block(port, _permit(add, undo=True))))
+            elif selective and ic.link_type == "hybrid":
+                add = vids - set(ic.hybrid_tagged) - set(ic.hybrid_untagged)
+                if add:
+                    lists = format_vid_lists(add)
+                    changes.append(cli_change(f"{port} : VLAN {', '.join(map(str, sorted(add)))} taggés (hybride)",
+                                              _block(port, [f"port hybrid vlan {c} tagged" for c in lists]),
+                                              _block(port, [f"undo port hybrid vlan {c}" for c in lists])))
+            elif selective:
+                raise PluginError(f"{port} est en mode accès : le passer en trunk avant d'y propager des VLAN")
         return changes
 
     def op_poe_set(self, op: dict[str, Any]) -> list[Change]:

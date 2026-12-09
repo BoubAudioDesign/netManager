@@ -187,3 +187,25 @@ def test_comware_mac_auth_multi_vlan_state_and_changes(registry):
                                           "undo port hybrid vlan 10", "quit"]
     with pytest.raises(PluginError):
         p.plan([{"op": "port.set_trunk", "interface": "GigabitEthernet1/0/4", "vlans": [10, 20]}])
+
+
+MA_CONNECTIONS_R31 = """ Total connections: 1
+
+Slot ID: 1
+User MAC address: 2ccf-67d9-1d61
+Access interface: GigabitEthernet1/0/26
+Username: 2ccf67d91d61
+Authentication domain: netmanager
+Initial VLAN: 1
+Authorization untagged VLAN: 4
+Authorization tagged VLAN: N/A
+Online from: 2026/12/08 15:45:23
+"""
+
+
+def test_comware_mac_auth_sessions_old_firmware():
+    """Comware 7.1.045 R3113 : pas de ligne « User access state »."""
+    from nm_plugins.comware.parsers import parse_mac_auth_connections
+    assert parse_mac_auth_connections(MA_CONNECTIONS_R31) == {"GigabitEthernet1/0/26": [4]}
+    failed = MA_CONNECTIONS.replace("User access state: Successful", "User access state: Failed", 1)
+    assert "GigabitEthernet1/0/3" not in parse_mac_auth_connections(failed)

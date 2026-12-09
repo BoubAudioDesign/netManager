@@ -1,12 +1,14 @@
 <script setup>
 import { computed } from 'vue';
-import { ArrowUp, Zap } from 'lucide-vue-next';
+import { ArrowUp, Loader2, Zap } from 'lucide-vue-next';
 import { portNumber, speed } from '../lib/format';
 
 /** Vue « face avant » : ports colorés selon l'état et la vitesse, comme sur l'équipement. */
 const props = defineProps({
     interfaces: { type: Array, required: true },
     selected: { type: String, default: null },
+    // ports en cours de modification : nom → queued | running
+    busy: { type: Object, default: () => ({}) },
     compact: Boolean,
 });
 const emit = defineEmits(['select']);
@@ -42,6 +44,7 @@ function tooltip(p) {
     if (p.neighbor_name) parts.push(`→ ${p.neighbor_name}`);
     if (p.endpoint_names?.length) parts.push(p.endpoint_names.join(', '));
     if (p.comment) parts.push(p.comment);
+    if (props.busy?.[p.name]) parts.push(props.busy[p.name] === 'running' ? 'Mise à jour en cours…' : 'Mise à jour en attente…');
     return parts.join(' · ');
 }
 </script>
@@ -62,6 +65,7 @@ function tooltip(p) {
                             ['sfp', 'sfp-plus'].includes(p.type) ? 'rounded-sm' : '',
                             color(p),
                             selected === p.name ? 'ring-2 ring-primary ring-offset-2 ring-offset-surface-2' : 'hover:brightness-110',
+                            busy?.[p.name] && selected !== p.name ? 'ring-2 ring-warn ring-offset-1 ring-offset-surface-2 animate-pulse' : '',
                         ]"
                         @click="emit('select', p)"
                     >
@@ -69,6 +73,7 @@ function tooltip(p) {
                         <span v-if="isFiber(p) && !fiber.includes(p)" class="absolute -bottom-1.5 rounded bg-surface px-0.5 text-[7px] leading-tight text-muted"
                             title="Port combo : module SFP inséré">SFP</span>
                         <Zap v-if="p.poe_power_w > 0" class="absolute -right-1 -top-1 size-3.5 rounded-full bg-surface p-0.5 text-warn" />
+                        <Loader2 v-if="busy?.[p.name]" :class="['absolute -bottom-1.5 -right-1.5 size-4 rounded-full bg-surface p-0.5 text-warn', busy[p.name] === 'running' && 'animate-spin']" />
                         <ArrowUp v-if="p.is_uplink" class="absolute -left-1 -top-1 size-3.5 rounded-full bg-surface p-0.5 text-primary" />
                     </button>
                 </div>

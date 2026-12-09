@@ -35,7 +35,7 @@ class TopologyController extends Controller
         return Inertia::render('Topology', [
             'devices' => $devices,
             'links' => array_values($links),
-            'clients' => $clients,
+            'clients' => \App\Support\Presenter::clients($clients),
         ]);
     }
 

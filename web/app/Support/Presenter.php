@@ -3,6 +3,7 @@
 namespace App\Support;
 
 use App\Models\Device;
+use App\Models\Endpoint;
 use App\Models\NetInterface;
 
 /** Mise en forme des modèles pour les pages Inertia. */
@@ -38,6 +39,29 @@ class Presenter
             'snmp_polled_at' => $d->snmp_polled_at?->toIso8601String(),
             'is_controller' => $d->isCapsmanController(),
         ];
+    }
+
+    /**
+     * Clients découverts, complétés du device déclaré dans « Accès réseau » (même adresse MAC) et de son groupe :
+     * `known` = { name, group, color } ou null si la MAC n'est pas connue.
+     *
+     * @param  iterable<\App\Models\Client>  $clients
+     */
+    public static function clients(iterable $clients): array
+    {
+        $clients = collect($clients);
+        $norms = $clients->map(fn ($c) => Endpoint::normalizeMac($c->mac))->filter()->unique()->values()->all();
+        $known = $norms
+            ? Endpoint::with('group:id,name,color')->whereIn('mac_norm', $norms)->get(['id', 'name', 'mac_norm', 'group_id'])->keyBy('mac_norm')
+            : collect();
+
+        return $clients->map(function ($c) use ($known) {
+            $e = $known[Endpoint::normalizeMac($c->mac)] ?? null;
+
+            return $c->toArray() + ['known' => $e ? [
+                'id' => $e->id, 'name' => $e->name, 'group' => $e->group?->name, 'color' => $e->group?->color,
+            ] : null];
+        })->values()->all();
     }
 
     public static function iface(NetInterface $i): array

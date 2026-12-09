@@ -14,6 +14,14 @@ class PortOps
         $force = (bool) ($data['force'] ?? false);
         $ops = [];
 
+        // nom du port : poussé sur l'équipement (description), relu à la synchronisation
+        if (array_key_exists('description', $data)) {
+            $name = trim((string) $data['description']);
+            if ($name !== trim((string) $if->comment)) {
+                $ops[] = ['op' => 'port.set_description', 'interface' => $if->name, 'description' => $name];
+            }
+        }
+
         if (array_key_exists('admin_up', $data) && (bool) $data['admin_up'] !== $if->admin_up) {
             if (! $data['admin_up'] && $if->is_uplink && ! $force) {
                 self::needsForce("« {$if->name} » est un port montant : le désactiver peut couper l'accès à une partie du réseau.");
@@ -37,6 +45,7 @@ class PortOps
             }
         }
 
+        $macOp = null;
         $macAuth = array_key_exists('mac_auth', $data) ? (bool) $data['mac_auth'] : (bool) $if->mac_auth;
         $multi = $macAuth && (array_key_exists('mac_auth_multi_vlan', $data)
             ? (bool) $data['mac_auth_multi_vlan'] : (bool) $if->mac_auth_multi_vlan);
@@ -47,8 +56,14 @@ class PortOps
             if ($macAuth && ! Setting::read('radius_secret')) {
                 throw ValidationException::withMessages(['mac_auth' => 'Serveur RADIUS non configuré (relancer deploy/install.sh).']);
             }
-            $ops[] = ['op' => 'port.set_mac_auth', 'interface' => $if->name, 'enabled' => $macAuth,
+            $macOp = ['op' => 'port.set_mac_auth', 'interface' => $if->name, 'enabled' => $macAuth,
                 'multi_vlan' => $multi, 'force' => $force];
+            // désactivation avant le changement de VLAN (un trunk refuse l'auth MAC),
+            // activation après (elle exige un port déjà en access)
+            if (! $macAuth) {
+                $ops[] = $macOp;
+                $macOp = null;
+            }
         }
 
         if (in_array($if->mode, ['access', 'trunk'], true) && ! empty($data['mode'])) {
@@ -70,6 +85,10 @@ class PortOps
                     ? ['op' => 'port.set_access', 'interface' => $if->name, 'vlan' => $pvid ?: 1, 'force' => $force]
                     : ['op' => 'port.set_trunk', 'interface' => $if->name, 'vlans' => $tagged, 'native' => $pvid, 'force' => $force];
             }
+        }
+
+        if (! empty($macOp)) {
+            $ops[] = $macOp;
         }
 
         return $ops;

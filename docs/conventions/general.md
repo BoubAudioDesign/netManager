@@ -1,0 +1,29 @@
+# Conventions générales
+
+## Langue
+- Interface, messages à l'utilisateur, docstrings, commentaires, documentation : **français**.
+- Identifiants (classes, fonctions, variables, routes, tables, colonnes, clés JSON) : **anglais**.
+- Un message d'erreur destiné à l'utilisateur est en français, dans `PluginError` (moteur) ou `ValidationException` / `abort()` (web).
+
+## Nommage
+- Fichiers Python : `snake_case.py` ; classes `PascalCase`.
+- Fichiers Vue : `PascalCase.vue` dans `Components/` et `Pages/<Domaine>/`.
+- Contrôleurs : `<Domaine>Controller.php`, un par domaine.
+- Modèles au singulier (`Device`, `NetInterface`, `FirewallRule`) ; tables au pluriel, préfixe `net_` pour les tables de tâches (`net_jobs`).
+- Exceptions existantes : `NetInterface` (table `interfaces`) et `NetJob` (table `net_jobs`) portent le préfixe `Net`. Ne pas généraliser ce préfixe aux nouveaux modèles.
+
+## Version
+- Fichier `VERSION` au format **`0.2.MMDD`** (mois et jour de la version, ex. `0.2.1207` pour le 7 décembre), suivi d'un numéro de publication du jour si besoin (ex. `0.2.12091` : première publication du 9 décembre).
+- Le fichier `VERSION` est la seule source : l'interface (`config/netmanager.php`) et le moteur le lisent. Chaque changement de version a son entrée dans [journal-des-versions](../suivi/journal-des-versions.md).
+- Le pied de page de l'interface affiche la version et le copyright « © BoubAudioDesign ».
+
+## Commits
+- Message court en français ou en anglais, préfixé par la version quand il s'agit d'une version : `v0.2.1207 : version, Netgear SNMP, doublons`.
+- Un commit par changement cohérent. Pas de commit sans demande explicite de l'utilisateur.
+
+## Organisation du dépôt
+- `web/` : application Laravel + Inertia (contrôleurs, modèles, pages Vue).
+- `engine/` : moteur Python (`netmanager_engine/`), plug-ins (`plugins/`), tests (`tests/`).
+- `deploy/` : installation et services. Ne rien mettre de sensible dedans.
+- `docs/` : toute la documentation (voir [documentation.md](documentation.md)).
+- Fichiers générés (`web/public/build/`, `node_modules/`, `vendor/`, `.venv/`) : jamais commités.

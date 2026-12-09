@@ -6,9 +6,12 @@ from dataclasses import asdict
 from typing import Any, Callable
 
 from . import crypto
-from .db import Database, jload, utcnow
+from .db import Database, jdump, jload, utcnow
 from .plugins import Registry
-from .sdk import ConnectionInfo, DevicePlugin, DeviceUnreachable, PluginError
+import hashlib
+import time
+
+from .sdk import ConnectionInfo, DevicePlugin, DeviceUnreachable, PluginError, UnsupportedOperation
 from .sync import merge_duplicates, store_state
 
 log = logging.getLogger(__name__)
@@ -42,6 +45,14 @@ def _credential(ctx: Context, device: dict[str, Any], override_id: int | None = 
     return cred
 
 
+def credential_options(cred: dict[str, Any]) -> dict[str, Any]:
+    """Options de l'identifiant ; la communauté SNMP (chiffrée en base) est déchiffrée sous options["community"]."""
+    options = dict(jload(cred.get("options"), {}) or {})
+    if options.get("snmp_community"):
+        options["community"] = crypto.decrypt(options.pop("snmp_community"))
+    return options
+
+
 def open_plugin(ctx: Context, device: dict[str, Any], credential: dict[str, Any] | None = None) -> DevicePlugin:
     name = device.get("plugin")
     if not name:
@@ -58,7 +69,7 @@ def open_plugin(ctx: Context, device: dict[str, Any], credential: dict[str, Any]
         password=crypto.decrypt(cred.get("secret")),
         port=cred.get("port"),
         use_tls=bool(cred.get("use_tls")),
-        options=jload(cred.get("options"), {}) or {},
+        options=credential_options(cred),
     )
     options = {"driver": device["driver"]} if device.get("driver") else {}
     return info.cls(conn, options=options)
@@ -182,7 +193,10 @@ def handle_apply(ctx: Context, job: dict, payload: dict, device: dict | None) ->
             ctx.db.run("UPDATE devices SET snmp_state='configured', snmp_error=NULL, poll_requested_at=%s "
                        "WHERE id=%s", (utcnow(), device["id"]))
         if not dry_run and result.changes:
+            # synchronisation en fin de tâche : les pages ouvertes reflètent aussitôt l'état réel de l'équipement
+            t = time.monotonic()
             store_state(ctx.db, _reload(ctx, device["id"]), plugin.collect())
+            out.setdefault("timings", {})["synchronisation"] = round(time.monotonic() - t, 1)
     return out
 
 
@@ -273,7 +287,197 @@ def handle_macvlan_sync(ctx: Context, job: dict, payload: dict, device: dict | N
     return result.to_dict()
 
 
+def handle_port_bounce(ctx: Context, job: dict, payload: dict, device: dict | None) -> dict:
+    """Redémarre un port (désactivation, pause, réactivation) : le device se reconnecte et se ré-authentifie,
+    par exemple pour rejoindre le VLAN qui vient de lui être attribué. L'état intermédiaire n'est jamais
+    enregistré sur l'équipement : en cas de problème, un redémarrage du switch rétablit le port."""
+    device = _require(device)
+    iface, seconds = payload["interface"], max(2, min(int(payload.get("seconds", 5)), 30))
+    with open_plugin(ctx, device) as plugin:
+        plugin.options["save"] = False
+        down = plugin.apply([{"op": "port.set_admin", "interface": iface, "enabled": False, "force": True}])
+        if down.error:
+            raise JobError(f"Désactivation du port impossible : {down.error}", down.to_dict())
+        if not down.changes:
+            raise JobError(f"Le port {iface} est déjà désactivé : rien à redémarrer")
+        time.sleep(seconds)
+        up = plugin.apply([{"op": "port.set_admin", "interface": iface, "enabled": True, "force": True}])
+        if up.error:  # nouvel essai : un port laissé coupé priverait le device de réseau
+            time.sleep(2)
+            up = plugin.apply([{"op": "port.set_admin", "interface": iface, "enabled": True, "force": True}])
+            if up.error:
+                raise JobError(f"Port {iface} désactivé mais réactivation en échec : {up.error} — à réactiver "
+                               "(fiche du port ou redémarrage du switch, l'état coupé n'ayant pas été enregistré)")
+    ctx.db.run("UPDATE devices SET poll_requested_at=%s WHERE id=%s", (utcnow(), device["id"]))  # état à jour
+    return {"message": f"Port {iface} redémarré ({seconds} s)", "interface": iface}
+
+
+# --------------------------------------------------------------------- pare-feu
+def firewall_ops(ctx: Context, device: dict) -> list[dict]:
+    """Règles netManager de l'équipement (base) → opérations génériques firewall.sync / firewall.order."""
+    db = ctx.db
+    # règles spécifiques dans l'ordre choisi, puis politiques par défaut des paires de zones (comme UniFi)
+    rules = db.all("SELECT * FROM firewall_rules WHERE device_id=%s ORDER BY is_zone_default, position, id", (device["id"],))
+    zones_db = {z["id"]: z for z in db.all("SELECT * FROM firewall_zones WHERE device_id=%s", (device["id"],))}
+    zones = {str(z["id"]): {"name": z["name"], "interfaces": jload(z["interfaces"], []) or []}
+             for z in zones_db.values() if z["kind"] != "gateway"}
+    port_groups = {r["id"]: r for r in db.all("SELECT * FROM firewall_port_groups")}
+    used = {int(r[f"{s}_value"]) for r in rules for s in ("src", "dst")
+            if r[f"{s}_type"] == "group" and str(r[f"{s}_value"] or "").isdigit()}
+    groups = {}
+    for g in db.all("SELECT * FROM firewall_address_groups"):
+        if g["id"] in used:
+            groups[str(g["id"])] = jload(g["addresses"], []) or []
+    out = []
+    for r in rules:
+        if r.get("is_zone_default") and r["action"] == "limited":
+            out.extend(_limited_policy(r, zones_db, port_groups))
+            continue
+        protocol, ports = r["protocol"] or "any", None
+        if r["port_type"] == "ports":
+            ports = r["port_value"]
+        elif r["port_type"] == "group":
+            pg = port_groups.get(int(r["port_value"])) if str(r["port_value"] or "").isdigit() else None
+            if not pg:
+                raise JobError(f"Règle #{r['id']} : groupe de ports introuvable")
+            ports, protocol = pg["ports"], pg["protocol"] or protocol
+        src_zone, dst_zone, chain = r.get("src_zone_id"), r.get("dst_zone_id"), r["chain"]
+        if dst_zone and zones_db.get(dst_zone, {}).get("kind") == "gateway":
+            chain, dst_zone = "input", None  # zone « Routeur » : trafic à destination du routeur
+        out.append({
+            "id": r["id"], "chain": chain, "action": r["action"], "enabled": bool(r["enabled"]),
+            "src_zone": src_zone, "dst_zone": dst_zone,
+            "in_interface": r["in_interface"], "out_interface": r["out_interface"],
+            "src": {"type": r["src_type"], "value": r["src_value"]}, "dst": {"type": r["dst_type"], "value": r["dst_value"]},
+            "protocol": protocol, "ports": ports, "comment": r["comment"],
+        })
+    manager = db.setting("snmp_trap_host") or db.setting("radius_server_ip")
+    op = {"rules": out, "groups": groups, "zones": zones, "manager": manager}
+    return [{"op": "firewall.sync", **op}, {"op": "firewall.order", **op}]
+
+
+def _limited_policy(r: dict, zones_db: dict, port_groups: dict) -> list[dict]:
+    """Politique « limitée » d'une paire de zones : une autorisation par service choisi, puis blocage du reste."""
+    src_zone, dst_zone, chain = r.get("src_zone_id"), r.get("dst_zone_id"), r["chain"]
+    if dst_zone and zones_db.get(dst_zone, {}).get("kind") == "gateway":
+        chain, dst_zone = "input", None
+    base = {"chain": chain, "enabled": bool(r["enabled"]), "src_zone": src_zone, "dst_zone": dst_zone,
+            "in_interface": None, "out_interface": None,
+            "src": {"type": "any", "value": None}, "dst": {"type": "any", "value": None}}
+    pair = f"{zones_db.get(r.get('src_zone_id'), {}).get('name', '?')} -> {zones_db.get(r.get('dst_zone_id'), {}).get('name', '?')}"
+    out = []
+    for sid in jload(r.get("services"), []) or []:
+        pg = port_groups.get(int(sid)) if str(sid).isdigit() else None
+        if not pg:
+            raise JobError(f"Politique {pair} : service #{sid} introuvable")
+        proto = pg["protocol"] or "tcp"
+        out.append({**base, "id": f"{r['id']}s{pg['id']}", "action": "accept", "protocol": proto,
+                    "ports": None if proto == "icmp" else pg["ports"], "comment": f"Zones {pair} : {pg['name']}"})
+    out.append({**base, "id": r["id"], "action": "drop", "protocol": "any", "ports": None,
+                "comment": f"Zones {pair} : reste bloque"})
+    return out
+
+
+def _store_firewall_state(ctx: Context, device: dict, state: dict) -> None:
+    ctx.db.run("INSERT INTO firewall_snapshots (device_id, data, read_at) VALUES (%s,%s,%s) "
+               "ON DUPLICATE KEY UPDATE data=VALUES(data), read_at=VALUES(read_at)",
+               (device["id"], jdump(state), utcnow()))
+
+
+def handle_firewall_read(ctx: Context, job: dict, payload: dict, device: dict | None) -> dict:
+    device = _require(device)
+    with open_plugin(ctx, device) as plugin:
+        try:
+            state = plugin.firewall_state()
+        except UnsupportedOperation as exc:
+            raise JobError(str(exc)) from exc
+    _store_firewall_state(ctx, device, state)
+    return {"rules": len(state.get("rules", [])), "message": f"{len(state.get('rules', []))} règle(s) lue(s)"}
+
+
+def handle_firewall_apply(ctx: Context, job: dict, payload: dict, device: dict | None) -> dict:
+    """Prévisualise ou applique les règles netManager. Avant toute modification : sauvegarde des règles en place
+    (export « /ip firewall » conservé dans les exports de configuration, type « firewall »)."""
+    device = _require(device)
+    dry_run = bool(payload.get("dry_run", True))
+    ops = firewall_ops(ctx, device)
+    with open_plugin(ctx, device) as plugin:
+        if dry_run:
+            result = plugin.apply(ops[:1], dry_run=True)
+            if not result.changes:
+                # rien à ajouter / modifier / supprimer : l'ordre du bloc peut encore différer (réorganisation seule)
+                result = plugin.apply(ops[1:], dry_run=True)
+            out = result.to_dict()
+            out["dry_run"] = True
+            if not result.changes:
+                # routeur déjà conforme (ex. groupe de ports équivalent aux ports saisis) : plus rien à appliquer
+                ctx.db.run("UPDATE devices SET firewall_synced_at=%s WHERE id=%s", (utcnow(), device["id"]))
+                out["in_sync"] = True
+            return out
+        # 1. sauvegarde
+        try:
+            exp = plugin.export_config(section="/ip/firewall")
+        except TypeError:
+            exp = plugin.export_config()
+        content = exp["content"]
+        backup_id = ctx.db.run(
+            "INSERT INTO config_exports (device_id, kind, format, extension, content, size, sha256, user_id, created_at, checked_at) "
+            "VALUES (%s,'firewall',%s,%s,%s,%s,%s,%s,%s,%s)",
+            (device["id"], exp.get("format", "text"), exp.get("extension", "rsc"), content, len(content.encode()),
+             hashlib.sha256(content.encode()).hexdigest(), job.get("user_id"), utcnow(), utcnow()))
+        # 2. application (annulation automatique en cas d'erreur), puis remise en ordre du bloc
+        result = plugin.apply(ops)
+        out = result.to_dict()
+        out["dry_run"] = False
+        out["backup_id"] = backup_id
+        if result.error:
+            raise JobError(result.error + (" (modifications annulées)" if result.rolled_back else ""), out)
+        state = plugin.firewall_state()
+    _store_firewall_state(ctx, device, state)
+    ctx.db.run("UPDATE devices SET firewall_synced_at=%s WHERE id=%s", (utcnow(), device["id"]))
+    out["message"] = f"Pare-feu appliqué ({len(result.changes)} modification(s)) — sauvegarde préalable n°{backup_id}"
+    return out
+
+
+EXPORTS_KEPT = 30  # exports conservés par équipement
+
+
+def handle_export(ctx: Context, job: dict, payload: dict, device: dict | None) -> dict:
+    """Exporte la configuration de l'équipement et la conserve dans netManager (historique daté)."""
+    device = _require(device)
+    with open_plugin(ctx, device) as plugin:
+        try:
+            exp = plugin.export_config()
+        except UnsupportedOperation as exc:
+            raise JobError(str(exc)) from exc
+    content = exp["content"]
+    digest = hashlib.sha256(content.encode()).hexdigest()
+    size = len(content.encode())
+    last = ctx.db.one("SELECT id, sha256 FROM config_exports WHERE device_id=%s AND kind='full' ORDER BY id DESC LIMIT 1",
+                      (device["id"],))
+    if last and last["sha256"] == digest:
+        # configuration identique au dernier export : pas de nouvelle copie
+        ctx.db.run("UPDATE config_exports SET checked_at=%s WHERE id=%s", (utcnow(), last["id"]))
+        return {"export_id": last["id"], "unchanged": True, "size": size, "message": "Configuration inchangée depuis le dernier export"}
+    now = utcnow()
+    eid = ctx.db.run(
+        "INSERT INTO config_exports (device_id, format, extension, content, size, sha256, user_id, created_at, checked_at) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (device["id"], exp.get("format", "text"), exp.get("extension", "cfg"), content, size, digest,
+         job.get("user_id"), now, now))
+    old = ctx.db.all("SELECT id FROM config_exports WHERE device_id=%s AND kind='full' ORDER BY id DESC LIMIT 1000 OFFSET %s",
+                     (device["id"], EXPORTS_KEPT))
+    for row in old:
+        ctx.db.run("DELETE FROM config_exports WHERE id=%s", (row["id"],))
+    return {"export_id": eid, "unchanged": False, "size": size, "lines": content.count(chr(10)),
+            "message": f"Configuration exportée ({size // 1024 or 1} Ko)"}
+
+
 HANDLERS: dict[str, Handler] = {
+    "export": handle_export,
+    "port_bounce": handle_port_bounce,
+    "firewall_read": handle_firewall_read,
+    "firewall_apply": handle_firewall_apply,
     "macvlan_sync": handle_macvlan_sync,
     "test": handle_test,
     "collect": handle_collect,

@@ -33,7 +33,7 @@ class SettingsController extends Controller
                 'ap_default_credential_id' => Setting::read('ap_default_credential_id'),
                 'poll_interval' => (int) Setting::read('poll_interval', 300),
                 'discovery_interval' => (int) Setting::read('discovery_interval', 3600),
-                'client_offline_minutes' => (int) Setting::read('client_offline_minutes', 15),
+                'client_offline_minutes' => (int) Setting::read('client_offline_minutes', 10),
                 'client_retention_days' => (int) Setting::read('client_retention_days', 7),
             ],
             'snmp' => [
@@ -51,7 +51,12 @@ class SettingsController extends Controller
                 ]),
             'devices' => Device::whereIn('role', ['router', 'switch'])->orderBy('name')->get(['id', 'name', 'host', 'role']),
             'credentials' => Credential::orderBy('name')->get(),
-            'users' => User::orderBy('name')->get(['id', 'name', 'email', 'role', 'created_at']),
+            'users' => User::orderBy('name')->get(['id', 'name', 'email', 'role', 'group_id', 'created_at']),
+            'groups' => \App\Models\Group::withCount(['users', 'networkUsers', 'endpoints'])->orderBy('name')->get(),
+            'networkUsers' => \App\Models\NetworkUser::orderBy('name')->get(['id', 'name', 'group_id']),
+            'endpoints' => \App\Models\Endpoint::orderBy('name')->get(['id', 'name', 'mac', 'group_id']),
+            'vlans' => \App\Models\Vlan::orderBy('vid')->get(['id', 'vid', 'name']),
+            'scopeDevices' => Device::where('adoption_state', 'managed')->orderBy('name')->get(['id', 'name', 'role']),
             'plugins' => $plugins,
         ]);
     }

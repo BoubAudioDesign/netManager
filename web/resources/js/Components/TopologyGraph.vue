@@ -48,7 +48,12 @@ function elements() {
         for (const c of props.clients) {
             const group = perDevice[c.device_id];
             const position = pos[c.device_id] ? clientRing(pos[c.device_id], group.length, group.indexOf(c)) : undefined;
-            nodes.push({ position, data: { id: `c${c.id}`, label: c.alias || c.hostname || c.ip || c.mac, role: 'client', status: 'client', img: icon('client', muted) } });
+            // device connu (Accès réseau) : pictogramme et bordure à la couleur de son groupe
+            const color = c.known ? c.known.color || primary : null;
+            nodes.push({ position, data: {
+                id: `c${c.id}`, label: c.alias || c.known?.name || c.hostname || c.ip || c.mac, role: 'client', status: 'client',
+                img: icon('client', color || muted), ...(color ? { color } : {}),
+            } });
             edges.push({ data: { id: `cl${c.id}`, source: `d${c.device_id}`, target: `c${c.id}`, label: c.connection === 'wifi' ? (c.ssid || 'wifi') : c.interface_name, client: 1 } });
         }
     }
@@ -71,6 +76,7 @@ function style() {
         { selector: 'node[status = "offline"]', style: { 'border-color': token('bad') } },
         { selector: 'node[status = "pending"]', style: { 'border-style': 'dashed', 'border-color': token('primary') } },
         { selector: 'node[role = "client"]', style: { width: 28, height: 28, shape: 'ellipse', 'font-size': 9, color: muted, 'border-width': 1 } },
+        { selector: 'node[role = "client"][color]', style: { 'border-color': 'data(color)', 'border-width': 2, color: fg } },
         { selector: 'node:selected', style: { 'border-color': token('primary'), 'border-width': 3 } },
         { selector: 'edge', style: {
             width: 2, 'line-color': line, 'curve-style': 'bezier', label: 'data(label)', 'font-size': 9, color: muted,

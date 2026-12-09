@@ -3,9 +3,11 @@
 namespace App\Http\Controllers;
 
 use App\Models\Device;
+use App\Models\FirewallZone;
 use App\Models\NetInterface;
 use App\Models\Vlan;
 use App\Support\Jobs;
+use App\Support\VlanTopology;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
@@ -14,22 +16,35 @@ class VlanController extends Controller
 {
     public function index()
     {
-        $ifaces = NetInterface::where('physical', true)->get(['device_id', 'mode', 'pvid', 'tagged_vlans']);
+        $ifaces = NetInterface::where('physical', true)->get(['device_id', 'mode', 'pvid', 'tagged_vlans', 'is_uplink']);
         $vlans = Vlan::orderBy('vid')->get()->map(function (Vlan $v) use ($ifaces) {
             $access = $ifaces->where('mode', 'access')->where('pvid', $v->vid);
             $trunk = $ifaces->filter(fn ($i) => in_array($v->vid, $i->tagged_vlans ?? []));
 
+            $present = $access->merge($trunk)->pluck('device_id')->unique()->values();
+
             return $v->toArray() + [
                 'access_ports' => $access->count(),
                 'trunk_ports' => $trunk->count(),
-                'devices' => $access->merge($trunk)->pluck('device_id')->unique()->count(),
+                'devices' => $present->count(),
+                'device_ids' => $present->all(),
             ];
         });
 
         $devices = Device::where('adoption_state', 'managed')->whereIn('role', ['router', 'switch'])
             ->whereNotNull('plugin')->orderBy('name')->get(['id', 'name', 'role', 'model', 'plugin']);
+        // routeurs MikroTik pouvant porter la couche 3 (routeur principal en premier)
+        $routers = Device::where('adoption_state', 'managed')->where('role', 'router')->where('plugin', 'mikrotik')
+            ->orderByDesc('is_seed')->orderBy('name')->get(['id', 'name', 'is_seed', 'facts'])
+            ->map(fn ($d) => ['id' => $d->id, 'name' => $d->name, 'is_seed' => (bool) $d->is_seed, 'firewall' => (bool) ($d->facts['firewall'] ?? false)]);
+        // cibles de propagation : routeurs, switches et bornes adoptés
+        $targets = Device::where('adoption_state', 'managed')->whereIn('role', ['router', 'switch', 'ap'])
+            ->orderByRaw("FIELD(role, 'router', 'switch', 'ap')")->orderBy('name')->get(['id', 'name', 'role', 'model', 'plugin', 'status']);
+        $zones = FirewallZone::whereIn('device_id', $routers->pluck('id'))->where('kind', 'custom')->orderBy('position')
+            ->get(['id', 'device_id', 'name', 'color', 'interfaces']);
 
-        return Inertia::render('Vlans/Index', ['vlans' => $vlans, 'devices' => $devices]);
+        return Inertia::render('Vlans/Index', ['vlans' => $vlans, 'devices' => $devices, 'routers' => $routers,
+            'targets' => $targets, 'zones' => $zones]);
     }
 
     private function rules(?Vlan $vlan = null): array
@@ -65,6 +80,113 @@ class VlanController extends Controller
         $vlan->delete();
 
         return back()->with('success', 'VLAN supprimé de netManager (la configuration des équipements est inchangée).');
+    }
+
+    // ------------------------------------------------------------ déploiement (routeur maître → switches)
+    private function root(?int $routerId): Device
+    {
+        $root = $routerId ? Device::findOrFail($routerId)
+            : Device::where('adoption_state', 'managed')->where('role', 'router')->orderByDesc('is_seed')->orderBy('name')->first();
+        abort_unless($root && $root->role === 'router', 422, 'Routeur maître introuvable.');
+
+        return $root;
+    }
+
+    private function planInput(Request $request): array
+    {
+        return $request->validate([
+            'router_id' => ['nullable', 'integer', 'exists:devices,id'],
+            'devices' => ['array'],
+            'devices.*' => ['integer'],
+            'redundant' => ['boolean'],
+        ]);
+    }
+
+    /** Plan de propagation : équipements traversés et ports taggés (sans rien modifier). */
+    public function plan(Request $request, Vlan $vlan)
+    {
+        $data = $this->planInput($request);
+
+        return response()->json(VlanTopology::plan($this->root($data['router_id'] ?? null), $data['devices'] ?? [], (bool) ($data['redundant'] ?? true)));
+    }
+
+    /**
+     * Prévisualisation du déploiement : une tâche (dry-run) par équipement — couche 3 et DHCP sur le routeur maître,
+     * VLAN déclaré, nommé et taggé sur les ports de la topologie partout ailleurs. Chaque tâche est ensuite confirmée.
+     */
+    public function deploy(Request $request, Vlan $vlan)
+    {
+        $data = $this->planInput($request) + $request->validate([
+            'l3' => ['nullable', 'array'],
+            'l3.address' => ['nullable', 'string', 'max:43', 'regex:/^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/'],
+            'l3.dhcp_enabled' => ['boolean'],
+            'l3.ranges' => ['nullable', 'string', 'max:255'],
+            'l3.dns' => ['nullable', 'string', 'max:255'],
+            'l3.domain' => ['nullable', 'string', 'max:64'],
+            'l3.lease_time' => ['nullable', 'string', 'max:16'],
+            'l3.ntp' => ['nullable', 'string', 'max:255'],
+        ]);
+        $root = $this->root($data['router_id'] ?? null);
+        $plan = VlanTopology::plan($root, $data['devices'] ?? [], (bool) ($data['redundant'] ?? true));
+        $l3 = $data['l3'] ?? null;
+        $routed = ($l3['address'] ?? null) || $vlan->l3_device_id === $root->id;
+        $item = ['vid' => $vlan->vid, 'name' => $vlan->name];
+
+        $jobs = [];
+        foreach ($plan['devices'] as $d) {
+            if ($d['role'] === 'ap' || ! $d['plugin']) {
+                continue;
+            }
+            $ops = [];
+            if ($d['root'] && ($l3['address'] ?? null)) {
+                abort_unless($root->plugin === 'mikrotik', 422, 'Couche 3 et DHCP : routeur MikroTik uniquement.');
+                $ops[] = ['op' => 'vlan.l3', 'vid' => $vlan->vid, 'name' => $vlan->name, 'address' => $l3['address'], 'ports' => $d['ports'],
+                    'dhcp' => ['enabled' => (bool) ($l3['dhcp_enabled'] ?? false), 'ranges' => $l3['ranges'] ?? '',
+                        'dns' => $l3['dns'] ?? '', 'domain' => $l3['domain'] ?? '', 'lease_time' => $l3['lease_time'] ?? '1d',
+                        'ntp' => $l3['ntp'] ?? '']];
+            }
+            if ($d['ports'] || $d['root']) {
+                $ops[] = ['op' => 'vlan.propagate', 'vlans' => [$item], 'ports' => $d['ports'], 'rename' => true,
+                    'include_cpu' => $d['root'] && $routed];
+            }
+            if ($ops) {
+                $device = Device::find($d['id']);
+                $jobs[] = ['device' => ['id' => $device->id, 'name' => $device->name, 'root' => $d['root']],
+                    'job' => Jobs::dispatch('apply', $device, ['ops' => $ops, 'dry_run' => true])];
+            }
+        }
+        abort_unless($jobs, 422, 'Rien à déployer : aucun équipement géré sur le chemin.');
+
+        return response()->json(['jobs' => $jobs, 'plan' => $plan]);
+    }
+
+    /** Range l'interface du VLAN (routeur maître) dans une zone du pare-feu, existante ou nouvelle. */
+    public function zone(Request $request, Vlan $vlan)
+    {
+        $data = $request->validate(['zone' => ['required']]);
+        $vlan->refresh();
+        $iface = $vlan->l3['interface'] ?? null;
+        $device = $vlan->l3_device_id ? Device::find($vlan->l3_device_id) : null;
+        abort_unless($iface && $device, 422, "Interface du VLAN pas encore relue sur le routeur : synchroniser puis réessayer.");
+        abort_unless($device->facts['firewall'] ?? false, 422, 'Pare-feu non pris en charge sur ce routeur.');
+        // retirée des autres zones du routeur (une interface n'appartient qu'à une zone)
+        foreach (FirewallZone::where('device_id', $device->id)->get() as $z) {
+            if (in_array($iface, $z->interfaces ?? [], true)) {
+                $z->update(['interfaces' => array_values(array_diff($z->interfaces, [$iface]))]);
+            }
+        }
+        if ($data['zone'] === 'new') {
+            $count = FirewallZone::where('device_id', $device->id)->where('kind', 'custom')->count();
+            $zone = FirewallZone::create(['device_id' => $device->id, 'name' => mb_substr($vlan->name, 0, 64), 'kind' => 'custom',
+                'color' => $vlan->color ?: '#64748b', 'interfaces' => [$iface], 'position' => $count + 1]);
+        } else {
+            $zone = FirewallZone::where('device_id', $device->id)->where('kind', 'custom')->findOrFail((int) $data['zone']);
+            $zone->update(['interfaces' => array_values(array_unique([...($zone->interfaces ?? []), $iface]))]);
+        }
+        $device->forceFill(['firewall_changed_at' => now()])->save();
+        Jobs::audit('firewall.zone.update', $device->name, ['zone' => $zone->id, 'interface' => $iface, 'vlan' => $vlan->vid]);
+
+        return response()->json(['zone' => $zone->only('id', 'name'), 'device_id' => $device->id]);
     }
 
     public function propagate(Request $request)

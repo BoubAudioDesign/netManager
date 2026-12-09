@@ -1,7 +1,7 @@
 <script setup>
 import { computed, reactive, watch } from 'vue';
 import { usePage } from '@inertiajs/vue3';
-import { AlertTriangle, ArrowUp, CheckCircle2, Eye, RotateCw, Zap } from 'lucide-vue-next';
+import { AlertTriangle, ArrowUp, CheckCircle2, Eye, Loader2, RotateCw, Zap } from 'lucide-vue-next';
 import Button from './ui/Button.vue';
 import Field from './ui/Field.vue';
 import Toggle from './ui/Toggle.vue';
@@ -15,6 +15,7 @@ const props = defineProps({
     device: { type: Object, required: true },
     port: { type: Object, required: true },
     vlans: { type: Array, required: true },
+    busy: { type: String, default: null }, // modification en attente / en cours sur ce port
 });
 const emit = defineEmits(['applied']);
 
@@ -26,6 +27,7 @@ const form = reactive({});
 let snapshot = '';
 function load() {
     Object.assign(form, {
+        description: props.port.comment || '',
         admin_up: props.port.admin_up,
         mac_auth: !!props.port.mac_auth,
         mac_auth_multi_vlan: !!props.port.mac_auth_multi_vlan,
@@ -56,6 +58,7 @@ const poeOptions = computed(() => props.device.facts?.poe?.port_options || []);
 const poeMaxRange = computed(() => props.device.facts?.poe?.max_power_range_w || [1, 30]);
 
 const dirty = computed(() =>
+    form.description.trim() !== (props.port.comment || '').trim() ||
     form.admin_up !== props.port.admin_up ||
     (macAuthCapable.value && form.mac_auth !== !!props.port.mac_auth) ||
     (multiVlanCapable.value && form.mac_auth_multi_vlan !== !!props.port.mac_auth_multi_vlan) ||
@@ -88,6 +91,10 @@ function poeCycle() {
 
 <template>
     <div class="space-y-5">
+        <p v-if="busy" class="flex items-center gap-2 rounded-lg bg-warn/10 p-3 text-sm text-warn">
+            <Loader2 :class="['size-4 shrink-0', busy === 'running' && 'animate-spin']" />
+            {{ busy === 'running' ? 'Mise à jour du port en cours sur l’équipement…' : 'Mise à jour du port en attente…' }}
+        </p>
         <!-- Résumé -->
         <div class="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
             <div>
@@ -115,6 +122,9 @@ function poeCycle() {
         </div>
 
         <fieldset :disabled="!canEdit" class="space-y-5">
+            <Field label="Nom du port" hint="Enregistré sur l'équipement (description du port) et repris dans netManager ; vide : supprimé">
+                <input v-model="form.description" class="nm-input" maxlength="64" :placeholder="port.name" />
+            </Field>
             <Toggle v-model="form.admin_up" label="Port activé" description="Ouvrir ou fermer le port" />
             <Toggle v-if="macAuthCapable" v-model="form.mac_auth" label="Authentification MAC (RADIUS)"
                 description="Seuls les devices autorisés (Accès réseau) passent, dans le VLAN qui leur est attribué" />

@@ -1,86 +1,249 @@
 <script setup>
-import { computed, ref } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
 import { Head, router, useForm, usePage } from '@inertiajs/vue3';
-import { AlertTriangle, CheckCircle2, Eye, Layers, Plus, Send, Trash2 } from 'lucide-vue-next';
+import { AlertTriangle, CheckCircle2, Eye, Layers, Loader2, Network, Plus, Rocket, Send, Server, Trash2 } from 'lucide-vue-next';
 import Card from '../../Components/ui/Card.vue';
 import Button from '../../Components/ui/Button.vue';
 import Modal from '../../Components/ui/Modal.vue';
 import Field from '../../Components/ui/Field.vue';
 import Toggle from '../../Components/ui/Toggle.vue';
 import Badge from '../../Components/ui/Badge.vue';
+import Tabs from '../../Components/ui/Tabs.vue';
 import EmptyState from '../../Components/ui/EmptyState.vue';
 import SortTh from '../../Components/ui/SortTh.vue';
 import { useSort } from '../../lib/useSort';
 import ChangeList from '../../Components/ChangeList.vue';
-import { http } from '../../lib/api';
+import { errorMessage, http, pollJob } from '../../lib/api';
 import { useJobFlow } from '../../lib/useJobFlow';
+import { toastError, toastSuccess } from '../../lib/toasts';
 
-const props = defineProps({ vlans: Array, devices: Array });
+const props = defineProps({
+    vlans: Array, devices: Array,
+    routers: { type: Array, default: () => [] }, targets: { type: Array, default: () => [] }, zones: { type: Array, default: () => [] },
+});
 const page = usePage();
 const canOperate = computed(() => ['operator', 'admin'].includes(page.props.auth?.user?.role));
-const vlanSort = useSort(() => props.vlans, 'vlans');
+const vlanSort = useSort(() => props.vlans, 'vlans', { network: (v) => v.l3?.address, router: (v) => routerName(v.l3_device_id) });
 const COLORS = ['#3b82f6', '#22c55e', '#f59e0b', '#ef4444', '#a855f7', '#14b8a6', '#ec4899', '#64748b'];
+const routerName = (id) => props.routers.find((r) => r.id === id)?.name || props.targets.find((d) => d.id === id)?.name;
 
-const editing = ref(null);
+// ------------------------------------------------------------ fiche VLAN
+const editingId = ref(null);
+const editing = computed(() => props.vlans.find((v) => v.id === editingId.value) || null);
 const showForm = ref(false);
+const tab = ref('general');
 const form = useForm({ vid: null, name: '', description: '', color: COLORS[0], propagate: true });
+const tabs = computed(() => [
+    { key: 'general', label: 'Général' },
+    ...(editing.value ? [{ key: 'network', label: 'Réseau & DHCP' }, { key: 'deploy', label: 'Déploiement' }] : []),
+]);
 
-function openForm(v = null) {
-    editing.value = v;
+function openForm(v = null, startTab = 'general') {
+    editingId.value = v?.id ?? null;
     form.clearErrors();
     Object.assign(form, v ? { vid: v.vid, name: v.name, description: v.description || '', color: v.color || COLORS[0], propagate: v.propagate }
         : { vid: null, name: '', description: '', color: COLORS[props.vlans.length % COLORS.length], propagate: true });
+    form.defaults();
+    if (v) resetNetwork(v);
+    if (v) resetDeploy(v);
+    tab.value = v ? startTab : 'general';
     showForm.value = true;
+    if (tab.value === 'deploy') loadPlan();
 }
 function submit() {
-    const opts = { preserveScroll: true, onSuccess: () => (showForm.value = false) };
-    editing.value ? form.put(`/vlans/${editing.value.id}`, opts) : form.post('/vlans', opts);
+    const creating = !editing.value;
+    const vid = form.vid;
+    const opts = {
+        preserveScroll: true,
+        onSuccess: () => {
+            form.defaults();
+            if (!creating) return;
+            // VLAN créé : on enchaîne sur le réseau et le déploiement
+            const v = props.vlans.find((x) => x.vid === vid);
+            if (v) openForm(v, 'network');
+        },
+    };
+    creating ? form.post('/vlans', opts) : form.put(`/vlans/${editing.value.id}`, opts);
 }
 function destroy(v) {
-    if (confirm(`Supprimer le VLAN ${v.vid} de netManager ?`)) router.delete(`/vlans/${v.id}`, { preserveScroll: true });
+    if (confirm(`Supprimer le VLAN ${v.vid} de netManager ? (la configuration des équipements est inchangée)`)) router.delete(`/vlans/${v.id}`, { preserveScroll: true });
 }
 
-// Propagation sur les trunks
+// ------------------------------------------------------------ réseau (routeur maître)
+const net = reactive({ router_id: null, address: '', dhcp_enabled: false, ranges: '', dns: '', domain: '', lease_time: '1d', ntp: '' });
+function resetNetwork(v) {
+    const l3 = v.l3 || {};
+    const d = l3.dhcp || {};
+    Object.assign(net, {
+        router_id: v.l3_device_id || props.routers[0]?.id || null,
+        address: l3.address || '', dhcp_enabled: !!(d.enabled ?? false), ranges: d.ranges || '', dns: d.dns || '',
+        domain: d.domain || '', lease_time: d.lease_time || '1d', ntp: d.ntp || '',
+    });
+}
+const ipToInt = (ip) => ip.split('.').reduce((a, o) => a * 256 + Number(o), 0);
+const intToIp = (n) => [24, 16, 8, 0].map((s) => Math.floor(n / 2 ** s) % 256).join('.');
+const parsed = computed(() => {
+    const m = /^(\d{1,3}(?:\.\d{1,3}){3})\/(\d{1,2})$/.exec(net.address.trim());
+    if (!m || Number(m[2]) > 30 || m[1].split('.').some((o) => Number(o) > 255)) return null;
+    const size = 2 ** (32 - Number(m[2]));
+    const base = Math.floor(ipToInt(m[1]) / size) * size;
+    return { ip: m[1], prefix: Number(m[2]), base, size, network: `${intToIp(base)}/${m[2]}` };
+});
+// propositions quand l'adresse est saisie : 2e moitié du réseau en DHCP, le routeur comme DNS
+function suggest() {
+    const p = parsed.value;
+    if (!p) return;
+    if (!net.ranges) {
+        const start = p.base + Math.max(2, Math.floor(p.size / 2) - (p.size >= 256 ? 28 : 0));
+        const end = p.base + p.size - 2 - (p.size >= 256 ? 54 : 0);
+        if (end > start) net.ranges = `${intToIp(start)}-${intToIp(end)}`;
+    }
+    if (!net.dns) net.dns = p.ip;
+}
+const routerHasFirewall = computed(() => props.routers.find((r) => r.id === net.router_id)?.firewall);
+const routerZones = computed(() => props.zones.filter((z) => z.device_id === net.router_id));
+const currentZone = computed(() => routerZones.value.find((z) => (z.interfaces || []).includes(editing.value?.l3?.interface)));
+
+// ------------------------------------------------------------ déploiement sélectif
+const dep = reactive({ devices: [], redundant: true, zone: '', plan: null, planLoading: false, state: 'idle', items: [], error: null });
+function resetDeploy(v) {
+    Object.assign(dep, {
+        devices: (v.device_ids || []).filter((id) => props.targets.some((t) => t.id === id)),
+        redundant: true, zone: '', plan: null, state: 'idle', items: [], error: null,
+    });
+}
+const grouped = computed(() => ['router', 'switch', 'ap'].map((role) => ({
+    role, label: { router: 'Routeurs', switch: 'Switches', ap: 'Bornes wifi' }[role],
+    items: props.targets.filter((t) => t.role === role && t.id !== net.router_id),
+})).filter((g) => g.items.length));
+let planTimer = null;
+async function loadPlan() {
+    if (!editing.value || !net.router_id) return;
+    dep.planLoading = true;
+    try {
+        dep.plan = (await http.post(`/vlans/${editing.value.id}/plan`, { router_id: net.router_id, devices: dep.devices, redundant: dep.redundant })).data;
+    } catch (e) {
+        dep.plan = null;
+        dep.error = errorMessage(e);
+    } finally {
+        dep.planLoading = false;
+    }
+}
+watch(() => [tab.value, net.router_id, dep.redundant, [...dep.devices].join()], () => {
+    if (tab.value !== 'deploy') return;
+    if (dep.state !== 'idle') Object.assign(dep, { state: 'idle', items: [] });
+    clearTimeout(planTimer);
+    planTimer = setTimeout(loadPlan, 250);
+});
+const withL3 = computed(() => !!parsed.value);
+async function previewDeploy() {
+    dep.state = 'previewing';
+    dep.error = null;
+    try {
+        const { data } = await http.post(`/vlans/${editing.value.id}/deploy`, {
+            router_id: net.router_id, devices: dep.devices, redundant: dep.redundant,
+            l3: withL3.value ? { ...net } : null,
+        });
+        dep.items = data.jobs.map((j) => ({ device: j.device, job: j.job, status: 'previewing', changes: [], error: null }));
+        await Promise.all(dep.items.map(async (it) => {
+            const job = await pollJob(it.job.id);
+            it.job = job;
+            it.status = job.status === 'failed' ? 'error' : 'preview';
+            it.error = job.status === 'failed' ? job.error : null;
+            it.changes = job.result?.changes || [];
+        }));
+        dep.state = dep.items.some((i) => i.status === 'error') ? 'error' : 'preview';
+        if (dep.state === 'error') dep.error = 'La prévisualisation a échoué sur au moins un équipement : rien ne sera appliqué.';
+    } catch (e) {
+        dep.state = 'error';
+        dep.error = errorMessage(e);
+    }
+}
+const pending = computed(() => dep.items.filter((i) => i.changes.length));
+const zoneWanted = computed(() => dep.zone && routerHasFirewall.value && withL3.value);
+async function applyDeploy() {
+    dep.state = 'applying';
+    // routeur maître d'abord (interface VLAN, DHCP), puis les switches
+    const order = [...pending.value].sort((a, b) => Number(b.device.root) - Number(a.device.root));
+    for (const it of order) {
+        it.status = 'applying';
+        try {
+            const { data } = await http.post(`/jobs/${it.job.id}/confirm`);
+            const job = await pollJob(data.job.id, { timeout: 300000 });
+            if (job.status === 'failed') throw new Error(job.error || 'Application en échec');
+            it.status = 'done';
+        } catch (e) {
+            it.status = 'error';
+            it.error = errorMessage(e);
+            dep.state = 'error';
+            dep.error = `Échec sur ${it.device.name} (modifications de cet équipement annulées) : les équipements suivants n'ont pas été modifiés.`;
+            toastError(dep.error);
+            router.reload();
+            return;
+        }
+    }
+    if (zoneWanted.value) {
+        try {
+            const { data } = await http.post(`/vlans/${editing.value.id}/zone`, { zone: dep.zone });
+            toastSuccess(`Interface rangée dans la zone « ${data.zone.name} » : à appliquer depuis la page Pare-feu.`);
+        } catch (e) {
+            toastError(errorMessage(e));
+        }
+    }
+    dep.state = 'done';
+    toastSuccess(`VLAN ${editing.value.vid} déployé.`);
+    router.reload();
+}
+
+// ------------------------------------------------------------ propagation globale (tous les trunks, inchangée)
 const showPropagate = ref(false);
 const target = ref(null);
 const selectedVids = ref([]);
 const flow = useJobFlow({ successMessage: 'VLAN propagés sur les trunks.' });
-function openPropagate(v = null) {
+function openPropagate() {
     target.value = props.devices[0]?.id ?? null;
-    selectedVids.value = v ? [v.vid] : props.vlans.filter((x) => x.propagate).map((x) => x.vid);
+    selectedVids.value = props.vlans.filter((x) => x.propagate).map((x) => x.vid);
     flow.reset();
     showPropagate.value = true;
 }
 function preview() {
     flow.preview(() => http.post('/vlans/propagate', { device_id: target.value, vids: selectedVids.value, dry_run: true }));
 }
+const STATUS = { previewing: ['gray', 'Prévisualisation…'], preview: ['blue', 'Prêt'], applying: ['amber', 'Application…'], done: ['green', 'Appliqué'], error: ['red', 'Échec'] };
 </script>
 
 <template>
     <Head title="VLAN" />
-    <Card title="VLAN" subtitle="Définition centralisée, propagée sur les ports trunk des équipements" flush>
+    <Card title="VLAN" subtitle="Définition centralisée : le routeur MikroTik est maître, propagation sélective le long de la topologie" flush>
         <template v-if="canOperate" #actions>
-            <Button :icon="Send" :disabled="!devices.length" @click="openPropagate()">Propager</Button>
+            <Button :icon="Send" :disabled="!devices.length" title="Ajoute les VLAN sur tous les trunks d'un équipement" @click="openPropagate()">Propager sur les trunks</Button>
             <Button variant="primary" :icon="Plus" @click="openForm()">Nouveau VLAN</Button>
         </template>
         <div class="overflow-x-auto">
             <table v-if="vlans.length" class="nm-table">
                 <thead><tr><SortTh :sort="vlanSort" k="vid">VID</SortTh><SortTh :sort="vlanSort" k="name">Nom</SortTh>
-                    <SortTh :sort="vlanSort" k="description">Description</SortTh><SortTh :sort="vlanSort" k="access_ports">Ports d'accès</SortTh>
-                    <SortTh :sort="vlanSort" k="trunk_ports">Trunks</SortTh><SortTh :sort="vlanSort" k="devices">Équipements</SortTh>
-                    <SortTh :sort="vlanSort" k="propagate">Propagation</SortTh><th /></tr></thead>
+                    <SortTh :sort="vlanSort" k="network">Réseau</SortTh><SortTh :sort="vlanSort" k="router">Routeur</SortTh>
+                    <SortTh :sort="vlanSort" k="access_ports">Ports d'accès</SortTh>
+                    <SortTh :sort="vlanSort" k="trunk_ports">Trunks</SortTh><SortTh :sort="vlanSort" k="devices">Équipements</SortTh><th /></tr></thead>
                 <tbody>
                     <tr v-for="v in vlanSort.rows.value" :key="v.id" :class="canOperate && 'clickable'" @click="canOperate && openForm(v)">
                         <td><span class="inline-flex items-center gap-2 font-semibold tabular-nums"><i class="size-2.5 rounded-full" :style="{ background: v.color || '#64748b' }" />{{ v.vid }}</span></td>
-                        <td class="font-medium">{{ v.name }}</td>
-                        <td class="text-muted">{{ v.description || '—' }}</td>
+                        <td><div class="font-medium">{{ v.name }}</div><div v-if="v.description" class="text-xs text-muted">{{ v.description }}</div></td>
+                        <td>
+                            <template v-if="v.l3?.address">
+                                <span class="nm-mono">{{ v.l3.address }}</span>
+                                <Badge v-if="v.l3.dhcp?.enabled" tone="green" class="ml-1.5">DHCP</Badge>
+                                <div class="text-xs text-muted">{{ v.l3.interface }}</div>
+                            </template>
+                            <span v-else class="text-xs text-muted">—</span>
+                        </td>
+                        <td class="text-sm">{{ routerName(v.l3_device_id) || '—' }}</td>
                         <td class="tabular-nums">{{ v.access_ports }}</td>
                         <td class="tabular-nums">{{ v.trunk_ports }}</td>
                         <td class="tabular-nums">{{ v.devices }}</td>
-                        <td><Badge :tone="v.propagate ? 'blue' : 'gray'">{{ v.propagate ? 'Auto' : 'Manuelle' }}</Badge></td>
                         <td class="text-right" @click.stop>
                             <div v-if="canOperate" class="flex justify-end gap-1">
-                                <Button size="sm" variant="ghost" :icon="Send" title="Propager" @click="openPropagate(v)" />
+                                <Button size="sm" variant="ghost" :icon="Rocket" title="Déployer" @click="openForm(v, 'deploy')" />
                                 <Button size="sm" variant="ghost" :icon="Trash2" title="Supprimer" @click="destroy(v)" />
                             </div>
                         </td>
@@ -91,10 +254,17 @@ function preview() {
         </div>
     </Card>
 
-    <Modal :open="showForm" :title="editing ? `VLAN ${editing.vid}` : 'Nouveau VLAN'" @close="showForm = false">
-        <form id="vlan-form" class="grid gap-4 sm:grid-cols-2" @submit.prevent="submit">
-            <Field label="VID (1-4094)" :error="form.errors.vid"><input v-model.number="form.vid" type="number" min="1" max="4094" class="nm-input" required /></Field>
-            <Field label="Nom" :error="form.errors.name"><input v-model="form.name" class="nm-input" required /></Field>
+    <Modal :open="showForm" :title="editing ? `VLAN ${editing.vid} · ${editing.name}` : 'Nouveau VLAN'" width="max-w-4xl" @close="showForm = false">
+        <Tabs v-model="tab" :tabs="tabs" class="-mt-2 mb-4" />
+
+        <!-- Général -->
+        <form v-show="tab === 'general'" id="vlan-form" class="grid gap-4 sm:grid-cols-2" @submit.prevent="submit">
+            <Field label="VID (1-4094)" :error="form.errors.vid" :hint="editing ? 'Non modifiable : créer un autre VLAN' : ''">
+                <input v-model.number="form.vid" type="number" min="1" max="4094" class="nm-input" :disabled="!!editing" required />
+            </Field>
+            <Field label="Nom" :error="form.errors.name" hint="Appliqué partout lors du déploiement (switches, commentaire sur le routeur)">
+                <input v-model="form.name" class="nm-input" maxlength="31" required />
+            </Field>
             <Field label="Description" class="sm:col-span-2"><input v-model="form.description" class="nm-input" /></Field>
             <div class="sm:col-span-2">
                 <span class="nm-label">Couleur</span>
@@ -102,11 +272,133 @@ function preview() {
                     <button v-for="c in COLORS" :key="c" type="button" :class="['size-7 rounded-full ring-offset-2 ring-offset-surface', form.color === c && 'ring-2 ring-primary']" :style="{ background: c }" @click="form.color = c" />
                 </div>
             </div>
-            <div class="sm:col-span-2"><Toggle v-model="form.propagate" label="Propagation automatique" description="Inclus par défaut lors de la propagation sur les trunks" /></div>
+            <div class="sm:col-span-2"><Toggle v-model="form.propagate" label="Propagation automatique" description="Inclus par défaut dans « Propager sur les trunks »" /></div>
         </form>
+
+        <!-- Réseau & DHCP -->
+        <div v-if="editing" v-show="tab === 'network'" class="space-y-4">
+            <p class="flex items-start gap-2 rounded-lg bg-surface-2 p-3 text-xs text-muted">
+                <Server class="mt-0.5 size-4 shrink-0" />
+                <span v-if="editing.l3">Valeurs lues sur {{ routerName(editing.l3_device_id) }} (interface <b class="nm-mono">{{ editing.l3.interface }}</b>).
+                    Les modifier puis déployer : seules les différences sont appliquées, rien n'est supprimé.</span>
+                <span v-else>Pas encore d'interface routée pour ce VLAN. Renseigner la passerelle pour créer l'interface VLAN, l'adresse et,
+                    au besoin, le serveur DHCP sur le routeur. Laisser vide pour un VLAN de niveau 2 seulement.</span>
+            </p>
+            <div class="grid gap-4 sm:grid-cols-2">
+                <Field label="Routeur maître">
+                    <select v-model="net.router_id" class="nm-input">
+                        <option v-for="r in routers" :key="r.id" :value="r.id">{{ r.name }}{{ r.is_seed ? ' (principal)' : '' }}</option>
+                    </select>
+                </Field>
+                <Field label="Passerelle (adresse/préfixe)" :error="net.address && !parsed ? 'Format attendu : 192.168.8.1/24' : ''"
+                    :hint="parsed ? `Réseau ${parsed.network}` : 'Ex. 192.168.8.1/24'">
+                    <input v-model.trim="net.address" class="nm-input nm-mono" placeholder="192.168.8.1/24" @blur="net.dhcp_enabled && suggest()" />
+                </Field>
+            </div>
+            <fieldset :disabled="!parsed" :class="['space-y-4 rounded-lg border border-line p-4', !parsed && 'opacity-50']">
+                <Toggle v-model="net.dhcp_enabled" label="Serveur DHCP" description="Pool d'adresses, serveur et réseau DHCP sur l'interface du VLAN"
+                    @update:model-value="(v) => v && suggest()" />
+                <div v-if="net.dhcp_enabled" class="grid gap-4 sm:grid-cols-2">
+                    <Field label="Plage(s) d'adresses" hint="Ex. 192.168.8.100-192.168.8.200 (plusieurs : séparées par des virgules)" class="sm:col-span-2">
+                        <input v-model="net.ranges" class="nm-input nm-mono" />
+                    </Field>
+                    <Field label="Serveurs DNS" hint="Séparés par des virgules. Le routeur lui-même : sa passerelle (DNS du routeur à autoriser)">
+                        <input v-model="net.dns" class="nm-input nm-mono" placeholder="192.168.8.1, 1.1.1.1" />
+                    </Field>
+                    <Field label="Domaine" hint="Optionnel (ex. maison.lan)"><input v-model="net.domain" class="nm-input" /></Field>
+                    <Field label="Durée du bail" hint="Ex. 1d, 12h, 30m"><input v-model="net.lease_time" class="nm-input nm-mono" /></Field>
+                    <Field label="Serveurs NTP" hint="Optionnel"><input v-model="net.ntp" class="nm-input nm-mono" /></Field>
+                </div>
+                <p v-else-if="editing.l3?.dhcp" class="text-xs text-warn">Le serveur DHCP existant sera désactivé (pas supprimé).</p>
+            </fieldset>
+            <p class="text-xs text-muted">
+                Routage : les VLAN d'un même routeur se joignent par leurs routes connectées, aucune route statique n'est nécessaire.
+                Le filtrage entre VLAN se fait avec les zones du pare-feu (onglet Déploiement).
+            </p>
+            <div class="flex justify-end"><Button variant="primary" :icon="Rocket" @click="tab = 'deploy'">Continuer vers le déploiement</Button></div>
+        </div>
+
+        <!-- Déploiement -->
+        <div v-if="editing" v-show="tab === 'deploy'" class="space-y-4">
+            <p v-if="form.isDirty" class="flex gap-2 rounded-lg bg-warn/10 p-3 text-sm text-warn">
+                <AlertTriangle class="size-4 shrink-0" />Nom modifié non enregistré : enregistrer d'abord (onglet Général).
+            </p>
+            <div class="grid gap-4 lg:grid-cols-[1fr_1.3fr]">
+                <div class="space-y-3">
+                    <div class="nm-label">Disponible sur</div>
+                    <div class="rounded-lg border border-line p-3 text-sm">
+                        <div class="mb-2 flex items-center gap-2 font-medium"><Network class="size-4 text-primary" />{{ routerName(net.router_id) }} <span class="text-xs font-normal text-muted">routeur maître</span></div>
+                        <div v-for="g in grouped" :key="g.role" class="mt-2">
+                            <div class="text-xs text-muted">{{ g.label }}</div>
+                            <label v-for="d in g.items" :key="d.id" class="flex cursor-pointer items-center gap-2 py-0.5">
+                                <input v-model="dep.devices" type="checkbox" :value="d.id" class="accent-[var(--nm-primary)]" />
+                                <span>{{ d.name }}</span><span v-if="!d.plugin && d.role !== 'ap'" class="text-xs text-muted">(manuel)</span>
+                            </label>
+                        </div>
+                    </div>
+                    <Toggle v-model="dep.redundant" label="Liaisons redondantes" description="Tagger aussi les liaisons en boucle entre équipements concernés (spanning-tree)" />
+                    <Field v-if="routerHasFirewall && withL3" label="Zone du pare-feu" hint="Interface du VLAN rangée dans une zone (à appliquer depuis la page Pare-feu)">
+                        <select v-model="dep.zone" class="nm-input">
+                            <option value="">{{ currentZone ? `Inchangée (${currentZone.name})` : 'Aucune / inchangée' }}</option>
+                            <option v-for="z in routerZones" :key="z.id" :value="String(z.id)">{{ z.name }}</option>
+                            <option value="new">Nouvelle zone « {{ editing.name }} »</option>
+                        </select>
+                    </Field>
+                </div>
+
+                <div class="space-y-2">
+                    <div class="nm-label flex items-center gap-2">Plan de propagation <Loader2 v-if="dep.planLoading" class="size-3.5 animate-spin" /></div>
+                    <ul v-if="dep.plan" class="divide-y divide-line rounded-lg border border-line text-sm">
+                        <li v-for="d in dep.plan.devices" :key="d.id" class="px-3 py-2">
+                            <div class="flex items-center gap-2">
+                                <span class="font-medium">{{ d.name }}</span>
+                                <Badge v-if="d.root" tone="blue">maître{{ withL3 ? ' · L3' + (net.dhcp_enabled ? ' + DHCP' : '') : '' }}</Badge>
+                                <Badge v-else-if="!d.target" tone="gray">transit</Badge>
+                            </div>
+                            <div class="mt-1 flex flex-wrap gap-1">
+                                <span v-for="l in d.links" :key="l.port + l.to" :title="l.guessed ? 'Port déduit (table MAC ou seul port montant) : pas de LLDP en retour' : ''"
+                                    :class="['rounded border px-1.5 py-0.5 text-xs', l.port ? 'border-line' : 'border-bad/50 text-bad', l.redundant && 'border-dashed']">
+                                    <span class="nm-mono">{{ l.port || '?' }}</span> → {{ l.to }}<span v-if="l.guessed">*</span>
+                                </span>
+                                <span v-if="!d.links.length && !d.root" class="text-xs text-muted">aucune liaison</span>
+                            </div>
+                            <p v-if="d.note" class="mt-1 text-xs text-muted">{{ d.note }}</p>
+                        </li>
+                    </ul>
+                    <ul v-if="dep.plan?.warnings.length" class="space-y-1 text-xs text-warn">
+                        <li v-for="w in dep.plan.warnings" :key="w" class="flex gap-1.5"><AlertTriangle class="mt-0.5 size-3.5 shrink-0" />{{ w }}</li>
+                    </ul>
+                    <p class="text-xs text-muted">VLAN déclaré sous le nom « {{ editing.name }} » et taggé sur ces ports uniquement ; les autres ports ne changent pas.
+                        Les ports d'accès s'attribuent ensuite port par port (détail de l'équipement).</p>
+                </div>
+            </div>
+
+            <div v-if="dep.items.length" class="space-y-3 border-t border-line pt-4">
+                <div v-for="it in dep.items" :key="it.job.id" class="space-y-2">
+                    <div class="flex items-center gap-2 text-sm font-medium">
+                        {{ it.device.name }} <Badge :tone="STATUS[it.status][0]">{{ STATUS[it.status][1] }}</Badge>
+                        <span v-if="it.status !== 'error' && it.status !== 'previewing' && !it.changes.length" class="text-xs font-normal text-ok">déjà conforme</span>
+                    </div>
+                    <p v-if="it.error" class="rounded-lg bg-bad/10 p-2 text-xs text-bad">{{ it.error }}</p>
+                    <ChangeList v-if="it.changes.length" :changes="it.changes" />
+                </div>
+            </div>
+            <p v-if="dep.error" class="flex gap-2 rounded-lg bg-bad/10 p-3 text-sm text-bad"><AlertTriangle class="size-4 shrink-0" />{{ dep.error }}</p>
+            <p v-if="dep.state === 'done'" class="flex items-center gap-2 text-sm text-ok"><CheckCircle2 class="size-4" />Déploiement terminé.</p>
+        </div>
+
         <template #footer>
-            <Button @click="showForm = false">Annuler</Button>
-            <Button type="submit" form="vlan-form" variant="primary" :loading="form.processing">Enregistrer</Button>
+            <Button @click="showForm = false">Fermer</Button>
+            <Button v-if="tab === 'general'" type="submit" form="vlan-form" variant="primary" :loading="form.processing">
+                {{ editing ? 'Enregistrer' : 'Créer' }}
+            </Button>
+            <template v-if="tab === 'deploy'">
+                <Button v-if="dep.state !== 'preview' && dep.state !== 'applying'" variant="primary" :icon="Eye" :disabled="form.isDirty || !net.router_id"
+                    :loading="dep.state === 'previewing'" @click="previewDeploy">Prévisualiser</Button>
+                <Button v-else variant="primary" :icon="Rocket" :disabled="!pending.length && !zoneWanted" :loading="dep.state === 'applying'" @click="applyDeploy">
+                    Appliquer {{ pending.length }} équipement(s)
+                </Button>
+            </template>
         </template>
     </Modal>
 
@@ -125,7 +417,8 @@ function preview() {
                     </label>
                 </div>
             </div>
-            <p class="text-xs text-muted">Les VLAN sont créés s'ils n'existent pas et ajoutés en taggé sur tous les ports trunk actuels de l'équipement.</p>
+            <p class="text-xs text-muted">Les VLAN sont créés s'ils n'existent pas et ajoutés en taggé sur tous les ports trunk actuels de l'équipement.
+                Pour une propagation ciblée le long de la topologie, utiliser « Déployer » sur un VLAN.</p>
             <div v-if="flow.state.value === 'error'" class="flex gap-2 rounded-lg bg-bad/10 p-3 text-sm text-bad"><AlertTriangle class="size-4 shrink-0" />{{ flow.error.value }}</div>
             <ChangeList v-if="flow.state.value === 'preview' && flow.changes.value.length" :changes="flow.changes.value" />
             <p v-if="flow.state.value === 'preview' && !flow.changes.value.length" class="flex items-center gap-2 text-sm text-ok"><CheckCircle2 class="size-4" /> Déjà à jour sur cet équipement.</p>

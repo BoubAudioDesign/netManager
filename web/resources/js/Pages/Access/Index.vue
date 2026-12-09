@@ -1,7 +1,7 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { Head, router, useForm, usePage } from '@inertiajs/vue3';
-import { CheckCircle2, Eye, EyeOff, KeyRound, Laptop, Plus, Search, ShieldCheck, Trash2, UserPlus, Users, XCircle } from 'lucide-vue-next';
+import { CheckCircle2, Eye, EyeOff, KeyRound, Laptop, Plus, RotateCw, Search, ShieldCheck, Trash2, UserPlus, Users, XCircle } from 'lucide-vue-next';
 import Card from '../../Components/ui/Card.vue';
 import Button from '../../Components/ui/Button.vue';
 import Badge from '../../Components/ui/Badge.vue';
@@ -13,14 +13,38 @@ import EmptyState from '../../Components/ui/EmptyState.vue';
 import SortTh from '../../Components/ui/SortTh.vue';
 import { useSort } from '../../lib/useSort';
 import { ago, dateTime, isoToLocal, localToIso } from '../../lib/format';
+import { http } from '../../lib/api';
+import { runJob } from '../../lib/useJobFlow';
+import VlanSelect from '../../Components/VlanSelect.vue';
 
 const props = defineProps({
     tab: String, endpoints: Array, users: Array, log: Array, vlans: Array, known: Array, radius: Object, prefill: Object,
+    groups: { type: Array, default: () => [] },
 });
 const page = usePage();
 const role = computed(() => page.props.auth?.user?.role);
 const canOperate = computed(() => ['operator', 'admin'].includes(role.value));
 const tab = ref(props.tab || 'devices');
+
+// ---- Changement de VLAN d'un device déjà connecté : proposer de redémarrer son port
+const BOUNCE_SECONDS = 5;
+const bounce = ref([]);
+const bouncing = ref(false);
+watch(() => page.props.flash?.bounce, (list) => {
+    if (list?.length && canOperate.value) bounce.value = list.map((b) => ({ ...b, selected: true, state: null, message: '' }));
+}, { immediate: true });
+async function runBounce() {
+    bouncing.value = true;
+    for (const b of bounce.value.filter((x) => x.selected && !x.state)) {
+        b.state = 'run';
+        const job = await runJob(() => http.post(`/devices/${b.device_id}/interfaces/${b.interface_id}/bounce`), {
+            success: (j) => j.result?.message || `Port ${b.interface} redémarré.`, reload: false,
+        });
+        b.state = job ? 'ok' : 'err';
+        b.message = job ? 'Port redémarré : le device rejoint son nouveau VLAN.' : 'Échec du redémarrage (voir la notification).';
+    }
+    bouncing.value = false;
+}
 const q = ref('');
 
 const fmtMac = (norm) => (norm || '').toUpperCase().match(/.{1,2}/g)?.join(':') || '';
@@ -30,22 +54,36 @@ const unknownCount = computed(() => new Set(props.log.filter((l) => !byNorm.valu
 
 const STATUS = { active: ['green', 'Autorisé'], disabled: ['gray', 'Désactivé'], expired: ['amber', 'Expiré'] };
 
+const epGroup = ref('');
 const filteredEndpoints = computed(() => {
     const s = q.value.trim().toLowerCase();
-    return props.endpoints.filter((e) => !s || [e.name, e.mac, e.user_name, e.description].some((v) => v && v.toLowerCase().includes(s)));
+    return props.endpoints.filter((e) => (epGroup.value === '' || (epGroup.value === 'none' ? !e.group_id : e.group_id === Number(epGroup.value)))
+        && (!s || [e.name, e.mac, e.user_name, e.description].some((v) => v && v.toLowerCase().includes(s))));
 });
 
 // ------------------------------------------------------------ devices
 const epModal = ref(false);
 const epEditing = ref(null);
-const ep = useForm({ name: '', mac: '', network_user_id: null, vlan_vid: null, enabled: true, expires_at: '', description: '' });
+const ep = useForm({ name: '', mac: '', network_user_id: null, group_id: null, vlan_vid: null, enabled: true, expires_at: '', description: '' });
 function openEndpoint(e = null, preset = {}) {
     epEditing.value = e;
     ep.clearErrors();
     Object.assign(ep, e
-        ? { name: e.name, mac: e.mac, network_user_id: e.network_user_id, vlan_vid: e.vlan_vid, enabled: e.enabled, expires_at: isoToLocal(e.expires_at), description: e.description || '' }
-        : { name: '', mac: '', network_user_id: null, vlan_vid: null, enabled: true, expires_at: '', description: '', ...preset });
+        ? { name: e.name, mac: e.mac, network_user_id: e.network_user_id, group_id: e.group_id, vlan_vid: e.vlan_vid, enabled: e.enabled, expires_at: isoToLocal(e.expires_at), description: e.description || '' }
+        : { name: '', mac: '', network_user_id: null, group_id: epGroup.value && epGroup.value !== 'none' ? Number(epGroup.value) : null,
+            vlan_vid: null, enabled: true, expires_at: '', description: '', ...preset });
+    if (!e) prefillEndpoint(ep.group_id);
     epModal.value = true;
+}
+// nouveau device : VLAN et validité pré-remplis d'après le groupe choisi (un device existant n'est jamais modifié)
+function prefillEndpoint(groupId) {
+    const g = groupOf(groupId);
+    if (!g || epEditing.value) return;
+    if (g.default_vlan_vid) ep.vlan_vid = g.default_vlan_vid;
+    if (g.default_expiry_days) {
+        const d = new Date(Date.now() + g.default_expiry_days * 86400000);
+        ep.expires_at = isoToLocal(d.toISOString());
+    }
 }
 function pickKnown() {
     const k = props.known.find((c) => c.mac.toUpperCase() === ep.mac.toUpperCase());
@@ -60,9 +98,30 @@ function deleteEndpoint(e) {
     if (confirm(`Retirer l'autorisation de « ${e.name} » (${e.mac}) ?`)) router.delete(`/access/endpoints/${e.id}`, { preserveScroll: true });
 }
 const endpointSort = useSort(filteredEndpoints, 'access-endpoints', {
-    user: 'user_name', vlan: 'effective_vlan', auth: 'last_auth_at',
+    user: 'user_name', vlan: 'effective_vlan', auth: 'last_auth_at', group: (e) => groupOf(e.group_id)?.name || '',
 });
-const userSort = useSort(() => props.users, 'access-users', { contact: (u) => u.email || u.phone });
+// « Tous les groupes » : une section par groupe (ordre alphabétique, « Sans groupe » en dernier), devices par nom
+// dans chaque section — sauf si une autre colonne de tri est choisie, qui s'applique alors dans chaque section
+const nameCollator = new Intl.Collator('fr', { numeric: true, sensitivity: 'base' });
+const endpointsGrouped = computed(() => epGroup.value === '' && props.groups.length > 0);
+const endpointSections = computed(() => {
+    const k = endpointSort.key.value;
+    const rows = !k || k === 'group'
+        ? [...filteredEndpoints.value].sort((a, b) => nameCollator.compare(a.name || '', b.name || ''))
+        : endpointSort.rows.value;
+    if (!endpointsGrouped.value) return [{ key: 'all', group: null, rows: endpointSort.rows.value }];
+    const sections = [...props.groups].sort((a, b) => nameCollator.compare(a.name, b.name))
+        .map((g) => ({ key: g.id, group: g, rows: rows.filter((e) => e.group_id === g.id) }));
+    sections.push({ key: 'none', group: null, label: 'Sans groupe', rows: rows.filter((e) => !groupOf(e.group_id)) });
+    return sections.filter((x) => x.rows.length);
+});
+// groupes : filtre et colonne triable (le VLAN par défaut du groupe pré-remplit les nouveaux membres)
+const groupOf = (id) => props.groups.find((g) => g.id === id);
+const userGroup = ref('');
+const filteredUsers = computed(() => props.users.filter((u) => userGroup.value === '' || (userGroup.value === 'none' ? !u.group_id : u.group_id === Number(userGroup.value))));
+const userSort = useSort(() => filteredUsers.value, 'access-users', {
+    contact: (u) => u.email || u.phone, group: (u) => groupOf(u.group_id)?.name || '',
+});
 const logSort = useSort(() => props.log, 'access-log', {
     device: (l) => byNorm.value[l.mac_norm]?.name, nas: (l) => l.nas_identifier || l.nas_ip,
     vlan: (l) => (l.vlan && l.vlan !== '0' ? Number(l.vlan) : null),
@@ -72,13 +131,19 @@ const userVlan = computed(() => props.users.find((u) => u.id === ep.network_user
 // ------------------------------------------------------------ utilisateurs
 const userModal = ref(false);
 const userEditing = ref(null);
-const nu = useForm({ name: '', email: '', phone: '', default_vlan_vid: null, notes: '' });
+const nu = useForm({ name: '', email: '', phone: '', default_vlan_vid: null, group_id: null, notes: '' });
 function openUser(u = null) {
     userEditing.value = u;
     nu.clearErrors();
-    Object.assign(nu, u ? { name: u.name, email: u.email || '', phone: u.phone || '', default_vlan_vid: u.default_vlan_vid, notes: u.notes || '' }
-        : { name: '', email: '', phone: '', default_vlan_vid: null, notes: '' });
+    Object.assign(nu, u ? { name: u.name, email: u.email || '', phone: u.phone || '', default_vlan_vid: u.default_vlan_vid, group_id: u.group_id, notes: u.notes || '' }
+        : { name: '', email: '', phone: '', default_vlan_vid: null, group_id: userGroup.value && userGroup.value !== 'none' ? Number(userGroup.value) : null, notes: '' });
+    if (!u) prefillUser(nu.group_id);
     userModal.value = true;
+}
+// nouvel utilisateur : VLAN pré-rempli d'après le groupe choisi
+function prefillUser(groupId) {
+    const g = groupOf(groupId);
+    if (g?.default_vlan_vid && !userEditing.value) nu.default_vlan_vid = g.default_vlan_vid;
 }
 function saveUser() {
     const opts = { preserveScroll: true, onSuccess: () => (userModal.value = false) };
@@ -122,19 +187,38 @@ onMounted(() => {
                         <Search class="pointer-events-none absolute left-2.5 top-2.5 size-4 text-muted" />
                         <input v-model="q" class="nm-input w-72 pl-8" placeholder="Nom, MAC, utilisateur…" />
                     </div>
+                    <select v-if="groups.length" v-model="epGroup" class="nm-input w-auto">
+                        <option value="">Tous les groupes</option>
+                        <option v-for="g in groups" :key="g.id" :value="String(g.id)">{{ g.name }}</option>
+                        <option value="none">Sans groupe</option>
+                    </select>
                     <div class="flex-1" />
                     <Button v-if="canOperate" variant="primary" :icon="Plus" @click="openEndpoint()">Autoriser un device</Button>
                 </div>
                 <div class="overflow-x-auto">
                     <table v-if="filteredEndpoints.length" class="nm-table">
                         <thead><tr><SortTh :sort="endpointSort" k="name">Device</SortTh><SortTh :sort="endpointSort" k="mac">Adresse MAC</SortTh>
-                            <SortTh :sort="endpointSort" k="user">Utilisateur</SortTh><SortTh :sort="endpointSort" k="vlan">VLAN</SortTh>
+                            <SortTh :sort="endpointSort" k="user">Utilisateur</SortTh><SortTh :sort="endpointSort" k="group">Groupe</SortTh><SortTh :sort="endpointSort" k="vlan">VLAN</SortTh>
                             <SortTh :sort="endpointSort" k="status">État</SortTh><SortTh :sort="endpointSort" k="auth">Dernière authentification</SortTh><th /></tr></thead>
-                        <tbody>
-                            <tr v-for="e in endpointSort.rows.value" :key="e.id" :class="canOperate && 'clickable'" @click="canOperate && openEndpoint(e)">
+                        <tbody v-for="sec in endpointSections" :key="sec.key">
+                            <tr v-if="endpointsGrouped">
+                                <td colspan="8" class="bg-surface-2 py-1.5 text-xs font-semibold">
+                                    <span class="inline-flex items-center gap-1.5">
+                                        <span class="size-2.5 rounded-full" :style="{ background: sec.group?.color || '#94a3b8' }" />{{ sec.group?.name || sec.label }}
+                                        <span class="font-normal text-muted">({{ sec.rows.length }})</span>
+                                    </span>
+                                </td>
+                            </tr>
+                            <tr v-for="e in sec.rows" :key="e.id" :class="canOperate && 'clickable'" @click="canOperate && openEndpoint(e)">
                                 <td><div class="font-medium">{{ e.name }}</div><div v-if="e.description" class="text-xs text-muted">{{ e.description }}</div></td>
                                 <td class="nm-mono">{{ e.mac }}</td>
                                 <td>{{ e.user_name || '—' }}</td>
+                                <td>
+                                    <span v-if="groupOf(e.group_id)" class="inline-flex items-center gap-1.5">
+                                        <span class="size-2.5 rounded-full" :style="{ background: groupOf(e.group_id).color }" />{{ groupOf(e.group_id).name }}
+                                    </span>
+                                    <span v-else class="text-xs text-muted">—</span>
+                                </td>
                                 <td>{{ vlanLabel(e.effective_vlan) }}<span v-if="!e.vlan_vid && e.effective_vlan" class="text-xs text-muted"> (utilisateur)</span></td>
                                 <td>
                                     <Badge :tone="STATUS[e.status][0]">{{ STATUS[e.status][1] }}</Badge>
@@ -160,15 +244,29 @@ onMounted(() => {
 
             <!-- Utilisateurs -->
             <template v-else-if="tab === 'users'">
-                <div class="flex justify-end p-3"><Button v-if="canOperate" variant="primary" :icon="UserPlus" @click="openUser()">Nouvel utilisateur</Button></div>
+                <div class="flex flex-wrap items-center gap-2 p-3">
+                    <select v-if="groups.length" v-model="userGroup" class="nm-input w-auto">
+                        <option value="">Tous les groupes</option>
+                        <option v-for="g in groups" :key="g.id" :value="String(g.id)">{{ g.name }}</option>
+                        <option value="none">Sans groupe</option>
+                    </select>
+                    <div class="flex-1" />
+                    <Button v-if="canOperate" variant="primary" :icon="UserPlus" @click="openUser()">Nouvel utilisateur</Button>
+                </div>
                 <div class="overflow-x-auto">
-                    <table v-if="users.length" class="nm-table">
-                        <thead><tr><SortTh :sort="userSort" k="name">Nom</SortTh><SortTh :sort="userSort" k="contact">Contact</SortTh>
+                    <table v-if="filteredUsers.length" class="nm-table">
+                        <thead><tr><SortTh :sort="userSort" k="name">Nom</SortTh><SortTh :sort="userSort" k="contact">Contact</SortTh><SortTh :sort="userSort" k="group">Groupe</SortTh>
                             <SortTh :sort="userSort" k="default_vlan_vid">VLAN par défaut</SortTh><SortTh :sort="userSort" k="endpoints_count">Devices</SortTh><th /></tr></thead>
                         <tbody>
                             <tr v-for="u in userSort.rows.value" :key="u.id" :class="canOperate && 'clickable'" @click="canOperate && openUser(u)">
                                 <td class="font-medium">{{ u.name }}</td>
                                 <td class="text-muted">{{ [u.email, u.phone].filter(Boolean).join(' · ') || '—' }}</td>
+                                <td>
+                                    <span v-if="groupOf(u.group_id)" class="inline-flex items-center gap-1.5">
+                                        <span class="size-2.5 rounded-full" :style="{ background: groupOf(u.group_id).color }" />{{ groupOf(u.group_id).name }}
+                                    </span>
+                                    <span v-else class="text-xs text-muted">—</span>
+                                </td>
                                 <td>{{ vlanLabel(u.default_vlan_vid) }}</td>
                                 <td class="tabular-nums">{{ u.endpoints_count }}</td>
                                 <td class="text-right" @click.stop><Button v-if="canOperate" size="sm" variant="ghost" :icon="Trash2" @click="deleteUser(u)" /></td>
@@ -244,11 +342,15 @@ onMounted(() => {
                     <option v-for="u in users" :key="u.id" :value="u.id">{{ u.name }}</option>
                 </select>
             </Field>
-            <Field label="VLAN attribué" :hint="!ep.vlan_vid && userVlan ? `Vide : VLAN ${userVlan} de l'utilisateur` : 'Vide : VLAN du port'">
-                <select v-model="ep.vlan_vid" class="nm-input">
-                    <option :value="null">{{ userVlan ? `Celui de l'utilisateur (${userVlan})` : 'Aucun (VLAN du port)' }}</option>
-                    <option v-for="v in vlans" :key="v.vid" :value="v.vid">{{ v.vid }} — {{ v.name }}</option>
+            <Field v-if="groups.length" label="Groupe" :hint="!epEditing && groupOf(ep.group_id) ? 'VLAN et validité pré-remplis d\'après le groupe' : ''">
+                <select v-model="ep.group_id" class="nm-input" @change="prefillEndpoint(ep.group_id)">
+                    <option :value="null">— Aucun —</option>
+                    <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}</option>
                 </select>
+            </Field>
+            <Field label="VLAN attribué" :hint="!ep.vlan_vid && userVlan ? `Vide : VLAN ${userVlan} de l'utilisateur` : 'Vide : VLAN du port'">
+                <VlanSelect v-model="ep.vlan_vid" :vlans="vlans" :editable="canOperate"
+                    :placeholder="userVlan ? `Celui de l'utilisateur (${userVlan})` : 'Aucun (VLAN du port)'" />
             </Field>
             <Field label="Expiration" hint="Vide : permanent"><input v-model="ep.expires_at" type="datetime-local" class="nm-input" /></Field>
             <Field label="Description"><input v-model="ep.description" class="nm-input" /></Field>
@@ -265,17 +367,50 @@ onMounted(() => {
             <Field label="Nom" :error="nu.errors.name" class="sm:col-span-2"><input v-model="nu.name" class="nm-input" required /></Field>
             <Field label="E-mail" :error="nu.errors.email"><input v-model="nu.email" type="email" class="nm-input" /></Field>
             <Field label="Téléphone"><input v-model="nu.phone" class="nm-input" /></Field>
-            <Field label="VLAN par défaut" hint="Appliqué à ses devices sans VLAN propre">
-                <select v-model="nu.default_vlan_vid" class="nm-input">
+            <Field label="Groupe">
+                <select v-model="nu.group_id" class="nm-input" @change="prefillUser(nu.group_id)">
                     <option :value="null">— Aucun —</option>
-                    <option v-for="v in vlans" :key="v.vid" :value="v.vid">{{ v.vid }} — {{ v.name }}</option>
+                    <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}</option>
                 </select>
+            </Field>
+            <Field label="VLAN par défaut" hint="Appliqué à ses devices sans VLAN propre">
+                <VlanSelect v-model="nu.default_vlan_vid" :vlans="vlans" :editable="canOperate" />
             </Field>
             <Field label="Notes" class="sm:col-span-2"><textarea v-model="nu.notes" rows="3" class="nm-input" /></Field>
         </form>
         <template #footer>
             <Button @click="userModal = false">Annuler</Button>
             <Button type="submit" form="nu-form" variant="primary" :loading="nu.processing">Enregistrer</Button>
+        </template>
+    </Modal>
+    <Modal :open="bounce.length > 0" title="Appliquer le nouveau VLAN maintenant ?" @close="bounce = []">
+        <p class="text-sm">
+            Le changement de VLAN s'appliquera à la prochaine connexion du device. Pour l'appliquer tout de suite, netManager
+            peut redémarrer le port où il est branché (désactivation, {{ BOUNCE_SECONDS }} s de pause, réactivation) : le device
+            se reconnecte et rejoint son nouveau VLAN.
+        </p>
+        <ul class="mt-4 space-y-2">
+            <li v-for="b in bounce" :key="b.interface_id" class="rounded-lg border border-line p-3 text-sm">
+                <label class="flex items-start gap-2.5">
+                    <input v-model="b.selected" type="checkbox" class="mt-0.5 accent-[var(--nm-primary)]" />
+                    <span class="flex-1">
+                        <span class="font-medium">{{ b.endpoints.join(', ') }}</span>
+                        <span class="text-muted"> — {{ b.device }} · </span><span class="nm-mono">{{ b.interface }}</span>
+                        <span v-if="b.others > 0" class="mt-1 block text-xs text-warn">
+                            {{ b.others }} autre(s) appareil(s) en ligne sur ce port seront aussi coupés quelques secondes
+                        </span>
+                        <span v-if="b.state" :class="['mt-1 block text-xs', b.state === 'ok' ? 'text-ok' : b.state === 'run' ? 'text-muted' : 'text-bad']">
+                            {{ b.state === 'run' ? 'Redémarrage en cours…' : b.message }}
+                        </span>
+                    </span>
+                </label>
+            </li>
+        </ul>
+        <template #footer>
+            <Button @click="bounce = []">{{ bounce.some((b) => b.state === 'ok') ? 'Fermer' : 'Plus tard' }}</Button>
+            <Button variant="primary" :icon="RotateCw" :loading="bouncing" :disabled="!bounce.some((b) => b.selected && !b.state)" @click="runBounce">
+                Redémarrer {{ bounce.filter((b) => b.selected && !b.state).length > 1 ? 'les ports' : 'le port' }}
+            </Button>
         </template>
     </Modal>
 </template>

@@ -1,6 +1,7 @@
 """Transport API RouterOS (ports 8728 / 8729), compatible v6 et v7."""
 from __future__ import annotations
 
+import codecs
 import ssl
 from typing import Any, Protocol
 
@@ -23,6 +24,27 @@ def _filter(rows: list[dict[str, Any]], where: dict[str, Any]) -> list[dict[str,
     return [r for r in rows if all(str(r.get(k)) == str(v) for k, v in where.items())]
 
 
+def _ros_decode(data: Any, errors: str = "strict") -> tuple[str, int]:
+    """Mot reçu du routeur : UTF-8 (noms saisis via WebFig / Winbox 4), sinon Latin-1 (anciens textes 8 bits)."""
+    raw = bytes(data)
+    try:
+        return raw.decode("utf-8"), len(raw)
+    except UnicodeDecodeError:
+        return raw.decode("latin-1"), len(raw)
+
+
+def _ros_encode(text: str, errors: str = "strict") -> tuple[bytes, int]:
+    return text.encode("utf-8", errors), len(text)
+
+
+def _ros_codec_search(name: str) -> codecs.CodecInfo | None:
+    return codecs.CodecInfo(_ros_encode, _ros_decode, name=ROS_ENCODING) if name == ROS_ENCODING.replace("-", "_") or name == ROS_ENCODING else None
+
+
+ROS_ENCODING = "nm-routeros"
+codecs.register(_ros_codec_search)
+
+
 class LibrouterosClient:
     def __init__(self, conn: ConnectionInfo):
         self.conn = conn
@@ -41,6 +63,10 @@ class LibrouterosClient:
             "password": self.conn.password,
             "port": port,
             "timeout": self.conn.timeout,
+            # librouteros encode en ASCII par défaut (« protégé » échouait). RouterOS stocke des octets : les noms
+            # saisis via WebFig / Winbox 4 sont en UTF-8 (« ether8-RégieVidéo »), d'anciens textes en Latin-1.
+            # Codec maison : écriture UTF-8, lecture UTF-8 avec repli Latin-1 (jamais en échec).
+            "encoding": ROS_ENCODING,
         }
         if self.conn.use_tls:
             ctx = ssl.create_default_context()

@@ -33,9 +33,10 @@ class FakeCli:
         return ""
 
 
-def make(registry, name, outputs, invalid=INVALID):
-    fake = FakeCli(outputs, invalid)
-    return registry.get(name).cls(ConnectionInfo(host="sw"), session=fake), fake
+def make(registry, name, outputs, invalid=INVALID, verify=False, fake=None):
+    # vérification après application désactivée par défaut : la fausse CLI ne modifie pas la configuration affichée
+    fake = fake or FakeCli(outputs, invalid)
+    return registry.get(name).cls(ConnectionInfo(host="sw"), options={"verify": verify}, session=fake), fake
 
 
 # =============================================================== ProCurve 2510G
@@ -436,3 +437,152 @@ interface Ethernet1/0/24
 """)
     assert cfg.sysname == "SW-4500" and cfg.iface("Ethernet1/0/2").access_vlan == 30
     assert len(cfg.iface("Ethernet1/0/24").trunk_permit) == 4094
+
+
+# =============================================================== application groupée (CLI)
+def test_comware_batches_port_changes_in_one_session(registry):
+    p, fake = make(registry, "comware", CW, CW_INVALID)
+    ops = [{"op": "poe.set", "interface": "GigabitEthernet1/0/1", "mode": "off"},
+           {"op": "poe.set", "interface": "GigabitEthernet1/0/4", "mode": "auto-on"},
+           {"op": "port.set_admin", "interface": "GigabitEthernet1/0/4", "enabled": False}]  # même port, indépendant
+    res = p.apply(ops)
+    assert res.applied, res.error
+    # PoE et admin sont indépendants : tout part dans une seule session
+    assert fake.configs == [["interface GigabitEthernet1/0/1", "undo poe enable", "quit",
+                             "interface GigabitEthernet1/0/4", "poe enable", "quit",
+                             "interface GigabitEthernet1/0/4", "shutdown", "quit"]]
+    assert fake.saved == 1  # une seule sauvegarde
+
+
+def test_comware_global_change_flushes_batch(registry):
+    from test_mac_auth import op as mac_op
+    p, fake = make(registry, "comware", CW, CW_INVALID)
+    ops = [{"op": "poe.set", "interface": "GigabitEthernet1/0/4", "mode": "auto-on"},
+           mac_op("GigabitEthernet1/0/1")]  # crée le schéma RADIUS : configuration globale
+    res = p.apply(ops)
+    assert res.applied, res.error
+    assert fake.configs[0] == ["interface GigabitEthernet1/0/4", "poe enable", "quit"]  # lot envoyé d'abord
+    assert fake.configs[1][0] == "radius scheme netmanager"
+
+
+def test_batch_failure_rolls_back_everything(registry):
+    p, fake = make(registry, "comware", CW, CW_INVALID)
+    fake.fail_on = "GigabitEthernet1/0/4"
+    ops = [{"op": "poe.set", "interface": "GigabitEthernet1/0/1", "mode": "off"},
+           {"op": "poe.set", "interface": "GigabitEthernet1/0/4", "mode": "auto-on"}]
+    res = p.apply(ops)
+    assert not res.applied and fake.saved == 0
+    # le port 1, envoyé dans le même lot, est remis dans son état d'origine
+    assert ["interface GigabitEthernet1/0/1", "poe enable", "quit"] in fake.configs
+
+
+def test_config_save_on_demand(registry):
+    for name, outputs, invalid, cmd in (("comware", CW, CW_INVALID, "save force"), ("procurve", PC, None, "write memory")):
+        p, fake = make(registry, name, outputs, invalid) if invalid else make(registry, name, outputs)
+        assert p.facts().extra["config_save"]
+        [ch] = p.plan([{"op": "config.save"}])
+        assert ch.action == "save" and ch.command_text() == cmd
+        res = p.apply([{"op": "config.save"}])
+        assert res.applied and fake.saved == 1 and fake.configs == []  # un seul enregistrement, aucune config
+
+
+def test_port_bounce_never_saves(registry):
+    """Redémarrage de port : désactivation puis réactivation, sans enregistrer l'état intermédiaire."""
+    p, fake = make(registry, "comware", CW, CW_INVALID)
+    p.options["save"] = False
+    down = p.apply([{"op": "port.set_admin", "interface": "GigabitEthernet1/0/1", "enabled": False, "force": True}])
+    assert down.applied and down.changes
+    p.invalidate()
+    assert fake.configs[-1] == ["interface GigabitEthernet1/0/1", "shutdown", "quit"] and fake.saved == 0
+
+
+def test_procurve_selective_propagate_and_rename(registry):
+    p, _ = make(registry, "procurve", PC)
+    # seulement le port 24 (liaison vers le routeur) ; VLAN 10 renommé, VLAN 40 créé
+    ch10, ch40 = p.plan([{"op": "vlan.propagate", "ports": ["24"], "rename": True,
+                          "vlans": [{"vid": 10, "name": "Bureaux"}, {"vid": 40, "name": "IoT"}]}])
+    assert ch10.params["commands"] == ['vlan 10 name "Bureaux"']  # 24 déjà taggé
+    assert ch10.before["commands"] == ['vlan 10 name "Bureau"']
+    assert ch40.params["commands"] == ['vlan 40 name "IoT"', "vlan 40 tagged 24"]
+    with pytest.raises(PluginError):
+        p.plan([{"op": "vlan.propagate", "ports": ["99"], "vlans": [{"vid": 40}]}])
+
+
+def test_comware_selective_propagate(registry):
+    p, _ = make(registry, "comware", CW, CW_INVALID)
+    chs = p.plan([{"op": "vlan.propagate", "ports": ["Ten-GigabitEthernet1/0/49"], "rename": True,
+                   "vlans": [{"vid": 30, "name": "Invités"}, {"vid": 10, "name": "Bureaux"}]}])
+    cmds = [c.params["commands"] for c in chs]
+    assert ["vlan 30", "name Invités", "quit"] in cmds
+    assert ["vlan 10", "name Bureaux", "quit"] in cmds
+    assert sum(1 for c in cmds if c[0].startswith("interface ")) == 1  # 1/0/3 (trunk) non concerné
+    with pytest.raises(PluginError):  # port d'accès : refus explicite
+        p.plan([{"op": "vlan.propagate", "ports": ["GigabitEthernet1/0/1"], "vlans": [{"vid": 30}]}])
+
+
+class ApplyingCli(FakeCli):
+    """Fausse CLI qui reflète les commandes dans la configuration affichée (remplacements fournis)."""
+
+    def __init__(self, outputs, invalid, key, replacements):
+        super().__init__(dict(outputs), invalid)
+        self.key, self.replacements = key, replacements
+
+    def send_config(self, commands):
+        out = super().send_config(commands)
+        for old, new in self.replacements:
+            self.outputs[self.key] = self.outputs[self.key].replace(old, new)
+        return out
+
+
+def test_cli_apply_detects_silently_ignored_command(registry):
+    # le switch « accepte » les commandes mais la configuration ne change pas (refus au message non reconnu)
+    p, fake = make(registry, "comware", CW, CW_INVALID, verify=True)
+    res = p.apply([{"op": "port.set_access", "interface": "GigabitEthernet1/0/1", "vlan": 20}])
+    assert not res.applied and res.rolled_back and "pas appliqué" in res.error
+    assert fake.saved == 0
+
+
+def test_cli_apply_verified_when_config_changes(registry):
+    fake = ApplyingCli(CW, CW_INVALID, "display current-configuration",
+                       [("interface GigabitEthernet1/0/1\n port access vlan 10", "interface GigabitEthernet1/0/1\n port access vlan 20")])
+    p, _ = make(registry, "comware", CW, CW_INVALID, verify=True, fake=fake)
+    res = p.apply([{"op": "port.set_access", "interface": "GigabitEthernet1/0/1", "vlan": 20}])
+    assert res.applied, res.error
+    assert fake.saved == 1
+
+
+def test_comware_trunk_on_mac_auth_port_disables_it(registry):
+    cw = dict(CW)
+    cw["display current-configuration"] = cw["display current-configuration"].replace(
+        "interface GigabitEthernet1/0/1\n port access vlan 10\n", "interface GigabitEthernet1/0/1\n port access vlan 10\n mac-authentication\n")
+    p, _ = make(registry, "comware", cw, CW_INVALID)
+    [ch] = p.plan([{"op": "port.set_trunk", "interface": "GigabitEthernet1/0/1", "vlans": [10, 20], "native": 1}])
+    assert ch.params["commands"][:3] == ["interface GigabitEthernet1/0/1", "undo mac-authentication", "port link-type trunk"]
+    assert "mac-authentication" in ch.before["commands"] and "authentification MAC désactivée" in ch.description
+
+
+def test_port_description_procurve_and_comware(registry):
+    p, _ = make(registry, "procurve", PC)
+    [ch] = p.plan([{"op": "port.set_description", "interface": "5", "description": "Imprimante RDC"}])
+    assert ch.params["commands"] == ['interface 5 name "Imprimante RDC"'] and ch.before["commands"] == ['interface 5 name "Imprimante"']
+    assert p.plan([{"op": "port.set_description", "interface": "5", "description": "Imprimante"}]) == []
+    p, _ = make(registry, "comware", CW, CW_INVALID)
+    [ch] = p.plan([{"op": "port.set_description", "interface": "GigabitEthernet1/0/3", "description": "Borne salon"}])
+    assert ch.params["commands"] == ["interface GigabitEthernet1/0/3", "description Borne salon", "quit"]
+    assert ch.before["commands"] == ["interface GigabitEthernet1/0/3", "description Borne-salon", "quit"]
+    [ch] = p.plan([{"op": "port.set_description", "interface": "GigabitEthernet1/0/1", "description": "Bureau 1"}])
+    assert ch.before["commands"] == ["interface GigabitEthernet1/0/1", "undo description", "quit"]
+
+
+def test_comware_trunk_to_access_then_mac_auth(registry):
+    # l'auth MAC exige un port en access : le lot est envoyé, la config relue, puis l'auth MAC planifiée
+    fake = ApplyingCli(CW, CW_INVALID, "display current-configuration",
+                       [(" port link-type trunk\n port trunk permit vlan 1 10 20\n poe enable", " port access vlan 10\n poe enable")])
+    p, _ = make(registry, "comware", CW, CW_INVALID, fake=fake)
+    res = p.apply([{"op": "port.set_access", "interface": "GigabitEthernet1/0/3", "vlan": 10, "force": True},
+                   {"op": "port.set_mac_auth", "interface": "GigabitEthernet1/0/3", "enabled": True, "multi_vlan": False, "force": True,
+                    "radius": {"server": "192.168.130.105", "secret": "x"}}])
+    assert res.applied, res.error
+    assert len(fake.configs) >= 2 and "port link-type access" in fake.configs[0]
+    assert any("mac-authentication" in c for c in fake.configs[-1])
+    assert fake.saved == 1

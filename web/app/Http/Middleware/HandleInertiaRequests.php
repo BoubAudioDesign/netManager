@@ -26,6 +26,8 @@ class HandleInertiaRequests extends Middleware
             'flash' => [
                 'success' => fn () => $request->session()->get('success'),
                 'error' => fn () => $request->session()->get('error'),
+                // ports à redémarrer pour appliquer un changement de VLAN (Accès réseau)
+                'bounce' => fn () => $request->session()->get('bounce'),
             ],
             'badges' => fn () => $user ? [
                 'pending' => Device::where('adoption_state', 'pending')->count(),
