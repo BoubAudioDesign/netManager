@@ -11,6 +11,9 @@ class Client extends Model
 
     protected $guarded = ['id'];
 
+    // résultat d'analyse (volumineux) : renvoyé seulement par la fiche détail
+    protected $hidden = ['scan'];
+
     protected function casts(): array
     {
         return [
@@ -18,6 +21,9 @@ class Client extends Model
             'via_uplink' => 'boolean',
             'first_seen_at' => 'datetime',
             'last_seen_at' => 'datetime',
+            'scan' => 'array',
+            'scanned_at' => 'datetime',
+            'dhcp' => 'array',
         ];
     }
 

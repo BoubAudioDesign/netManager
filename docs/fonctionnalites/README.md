@@ -10,7 +10,11 @@ Une page par domaine. Chaque page décrit ce que fait la fonction, où la trouve
 | VLAN (création, propagation, L3, DHCP) | [vlans.md](vlans.md) |
 | Clients | [clients.md](clients.md) |
 | Wifi et CAPsMAN | [wifi-capsman.md](wifi-capsman.md) |
-| Accès réseau (VLAN par MAC, RADIUS) | [acces-radius.md](acces-radius.md) |
+| Authentification réseau (VLAN par MAC, RADIUS) | [acces-radius.md](acces-radius.md) |
 | Pare-feu | [pare-feu.md](pare-feu.md) |
 | Groupes et droits | [groupes-droits.md](groupes-droits.md) |
 | Supervision et journal | [supervision-journal.md](supervision-journal.md) |
+
+## Commun à toutes les listes
+- **Tri** : un clic sur un en-tête de colonne trie la liste (croissant, décroissant, puis ordre d'origine). Le tri est mémorisé dans le navigateur.
+- **Ordre manuel** : tant qu'aucune colonne n'est triée, les lignes des listes d'objets se réordonnent par glisser-déplacer. Cela concerne les équipements, les clients, les appareils et utilisateurs de l'authentification réseau, les VLAN, les réseaux et bornes Wi-Fi, ainsi que les équipements sondés en SNMP, les identifiants et les comptes dans les paramètres. L'ordre est enregistré pour chaque utilisateur, sur le serveur : il suit l'utilisateur d'un poste à l'autre. Il est repris à l'affichage, y compris dans les onglets et les sections par groupe. Les lignes masquées par un filtre gardent leur place, et un nouvel élément s'ajoute en fin de liste. **Ordre personnalisé · rétablir l'ordre d'origine**, au-dessus du tableau, oublie l'ordre choisi. Les journaux, tâches, voisins et ports gardent leur ordre naturel.

@@ -3,6 +3,7 @@
 use App\Http\Controllers\AccessController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\EndpointController;
+use App\Http\Controllers\ListOrderController;
 use App\Http\Controllers\FirewallController;
 use App\Http\Controllers\NetworkUserController;
 use App\Http\Controllers\ClientController;
@@ -29,6 +30,7 @@ Route::middleware('guest')->group(function () {
 Route::middleware('auth')->group(function () {
     Route::post('/logout', [AuthController::class, 'logout']);
     Route::put('/me/theme', [AuthController::class, 'theme']);
+    Route::put('/me/list-orders/{key}', [ListOrderController::class, 'update']);
 
     // ---- Lecture (tous les rôles)
     Route::get('/', [DashboardController::class, 'index']);
@@ -37,6 +39,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/devices/{device}', [DeviceController::class, 'show']);
     Route::get('/devices/{device}/panel', [DeviceController::class, 'panel']);
     Route::get('/clients', [ClientController::class, 'index']);
+    Route::get('/clients/{key}/details', [ClientController::class, 'details']);
     Route::get('/wifi', [WifiController::class, 'index']);
     Route::get('/vlans', [VlanController::class, 'index']);
     Route::get('/router', [RouterController::class, 'index']);
@@ -47,14 +50,18 @@ Route::middleware('auth')->group(function () {
 
     // ---- Exploitation
     Route::middleware(['role:operator', 'scope'])->group(function () {
+        Route::get('/devices/{device}/log', [DeviceController::class, 'logWindow']);
+        Route::get('/devices/{device}/log/feed', [DeviceController::class, 'logFeed']);
         Route::post('/devices/{device}/sync', [DeviceController::class, 'sync']);
         Route::post('/devices/{device}/test', [DeviceController::class, 'test']);
         Route::post('/devices/{device}/snmp', [DeviceController::class, 'snmp']);
+        Route::post('/devices/{device}/mac-auth', [DeviceController::class, 'macAuth']);
         Route::post('/devices/{device}/save-config', [DeviceController::class, 'saveConfig']);
         Route::post('/devices/{device}/export', [ConfigExportController::class, 'store']);
         Route::get('/exports/{export}/download', [ConfigExportController::class, 'download']);
         Route::post('/devices/{device}/adopt',[DeviceController::class, 'adopt']);
         Route::post('/devices/{device}/ignore', [DeviceController::class, 'ignore']);
+        Route::post('/devices/{device}/neighbors/add', [DeviceController::class, 'addNeighbor']);
         Route::post('/devices/{device}/restore', [DeviceController::class, 'restore']);
         Route::put('/devices/{device}/position', [DeviceController::class, 'position']);
         Route::put('/topology/positions', [TopologyController::class, 'positions']);
@@ -84,6 +91,7 @@ Route::middleware('auth')->group(function () {
         Route::post('/firewall/{device}/block-client', [FirewallController::class, 'blockClient']);
         Route::delete('/firewall/{device}/block-client/{client}', [FirewallController::class, 'unblockClient']);
         Route::delete('/clients/{client}', [ClientController::class, 'destroy']);
+        Route::post('/clients/{client}/scan', [ClientController::class, 'scan']);
         Route::put('/firewall/rules/{rule}', [FirewallController::class, 'update']);
         Route::delete('/firewall/rules/{rule}', [FirewallController::class, 'destroy']);
         Route::post('/firewall/rules/{rule}/toggle', [FirewallController::class, 'toggle']);
@@ -104,6 +112,7 @@ Route::middleware('auth')->group(function () {
         Route::post('/firewall/{device}/read', [FirewallController::class, 'read']);
         Route::post('/firewall/{device}/apply', [FirewallController::class, 'apply']);
 
+        Route::get('/access/options', [AccessController::class, 'options']);
         Route::post('/access/endpoints', [EndpointController::class, 'store']);
         Route::put('/access/endpoints/{endpoint}', [EndpointController::class, 'update']);
         Route::delete('/access/endpoints/{endpoint}', [EndpointController::class, 'destroy']);

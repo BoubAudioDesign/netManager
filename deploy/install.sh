@@ -73,6 +73,10 @@ php artisan optimize
 chown -R www-data:www-data storage bootstrap/cache
 chown root:www-data .env && chmod 640 .env
 
+step "Analyse des clients : base des fabricants (ieee-data) et nmap"
+[ -f /usr/share/ieee-data/oui.txt ] || DEBIAN_FRONTEND=noninteractive apt-get install -y -q ieee-data >/dev/null || true
+command -v nmap >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y -q nmap >/dev/null || true
+
 step "Serveur RADIUS (FreeRADIUS, authentification MAC)"
 if ! command -v freeradius >/dev/null 2>&1; then
     DEBIAN_FRONTEND=noninteractive apt-get install -y -q freeradius freeradius-mysql freeradius-utils >/dev/null
@@ -149,4 +153,4 @@ step "Terminé"
 echo "  URL            : http://${IP}:${PORT}"
 echo "  Administrateur : ${ADMIN_EMAIL}"
 echo "  Mot de passe   : voir ADMIN_PASSWORD dans ${ETC}/secrets (sudo)"
-echo "  RADIUS         : ${IP} UDP 1812/1813 (secret dans netManager → Accès réseau)"
+echo "  RADIUS         : ${IP} UDP 1812/1813 (secret dans netManager → Authentification réseau)"

@@ -9,11 +9,12 @@ Pour les administrateurs. Mis à jour : 2026-12-09.
 
 ## Groupes
 - Un groupe a une **couleur** et une liste d'**équipements autorisés** (périmètre).
-- Un utilisateur rattaché à un groupe ne peut modifier que les équipements de son périmètre. Une action globale (sans équipement précis) lui est refusée, sauf les actions neutres : accès réseau (endpoints, utilisateurs), exports, suivi d'une tâche, détail d'un client.
+- Un utilisateur rattaché à un groupe ne peut modifier que les équipements de son périmètre. Une action globale (sans équipement précis) lui est refusée, sauf les actions neutres : authentification réseau (endpoints, utilisateurs), exports, suivi d'une tâche, détail d'un client.
 - Les équipements connus et les clients reprennent la couleur du groupe auquel ils sont rattachés (carte et liste des clients).
+- Les listes regroupées par groupe (devices d’Authentification réseau, clients, comptes des Paramètres) ont des sections repliables d’un clic sur leur en-tête.
 
 ## Limites
 - Un administrateur n'est jamais restreint par un groupe.
 - Le périmètre s'applique aux écritures ; la consultation n'est pas restreinte par le groupe.
 
-Voir aussi : [Accès réseau](acces-radius.md).
+Voir aussi : [Authentification réseau](acces-radius.md).

@@ -1,6 +1,6 @@
-# Accès réseau (VLAN par MAC, RADIUS)
+# Authentification réseau (VLAN par MAC, RADIUS)
 
-Pour les administrateurs réseau. Mis à jour : 2026-12-09.
+Pour les administrateurs réseau. Mis à jour : 2026-12-10 (réglages globaux Comware).
 
 ## Principe
 Chaque appareil autorisé (adresse MAC) reçoit un VLAN attribué par **FreeRADIUS**, à partir d'une base SQL partagée avec netManager. Règle utilisateur : `MAC (ou préfixe OUI) → VLAN`, avec un VLAN par défaut.
@@ -10,8 +10,16 @@ Chaque appareil autorisé (adresse MAC) reçoit un VLAN attribué par **FreeRADI
 - CRS118 : règles MAC → VLAN dans la puce du switch.
 - Multi-VLAN : un port hybride peut accueillir plusieurs appareils, chacun dans son VLAN.
 
+## Réglages globaux du switch (Comware)
+L'authentification MAC d'un port ne fonctionne que si le switch a aussi ses réglages globaux : activation globale (`mac-authentication`), schéma RADIUS `netmanager`, domaine `netmanager` (authentification et autorisation `lan-access`) et domaine par défaut de l'authentification MAC (`mac-authentication domain netmanager`). Sans eux, le switch n'envoie aucune requête RADIUS : les appareils restent dans le VLAN du port, sans erreur visible côté RADIUS.
+
+- netManager ajoute ces réglages à la première activation sur un port, puis enregistre la configuration.
+- À chaque collecte, le plug-in vérifie qu'ils sont présents dès qu'un port est en authentification MAC. S'il en manque, la fiche de l'équipement affiche un encadré d'alerte avec le bouton **Réparer…** (prévisualisation puis application, aucun port modifié), et le panneau des ports concernés le signale.
+- Cas rencontré le 10/12 sur SW-MAIN-2 : redémarrage du switch alors que l'activation globale, faite hors de netManager, n'avait pas été enregistrée. Tous les ports restaient configurés, mais aucun ne s'authentifiait.
+- Après réparation, rebrancher les appareils (ou redémarrer leur port) pour qu'ils s'authentifient et rejoignent leur VLAN.
+
 ## Ce que fait la fonction
-- **Endpoints** : appareils déclarés, avec groupe et couleur.
+- **Endpoints** : appareils déclarés, avec groupe et couleur ; sans filtre de groupe, la liste est découpée en sections par groupe, repliables d’un clic sur leur en-tête (Alt + clic : toutes). Le même formulaire s'ouvre depuis la fiche détail d'un client, pré-rempli avec ce que netManager sait du client (voir [Clients](clients.md#enregistrer-ou-vérifier-un-client-dans-authentification-réseau)).
 - **Utilisateurs réseau** : comptes d'authentification.
 - **Port** : le VLAN actif (attribué) et le VLAN par défaut sont affichés séparément.
 

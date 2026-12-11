@@ -28,13 +28,17 @@ export function useJobFlow({ successMessage = 'Modification appliquée.', reload
         try {
             const { data } = await request();
             const job = await pollJob(data.job.id);
-            if (job.status === 'failed') throw new Error(job.error || 'Prévisualisation en échec');
+            if (job.status === 'failed') {
+                // garde-fou du moteur (port montant détecté par l'équipement) : confirmation renforcée proposée
+                if (job.result?.guardrail) needsForce.value = true;
+                throw new Error(job.error || 'Prévisualisation en échec');
+            }
             previewJob.value = job;
             changes.value = job.result?.changes || [];
             state.value = 'preview';
         } catch (e) {
             const errs = e?.response?.data?.errors;
-            if (errs?.force) needsForce.value = true;
+            if (errs?.force) needsForce.value = true;  // garde-fou côté site (port montant connu de netManager)
             error.value = errorMessage(e);
             state.value = 'error';
         }

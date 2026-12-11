@@ -30,11 +30,33 @@ Chemin : `web/`.
 - Pages : `resources/js/Pages/<Domaine>/Index.vue` (`Devices/Show.vue` pour un équipement).
 - Composants partagés : `resources/js/Components/` ; primitives d'interface dans `Components/ui/`.
 - Données qui se rafraîchissent : `useAutoRefresh([...props], { ms, paused })` (`lib/useAutoRefresh.js`). Le rafraîchissement est suspendu pendant une édition.
+- Messages de confirmation : `redirect()->with('success' | 'error', …)` côté contrôleur ; la mise en page les affiche une seule fois
+  (`flash.id` partagé par `HandleInertiaRequests`, `toastFlash` de `lib/toasts.js`), même quand la page se rafraîchit ensuite.
 - Opérations sur équipement : `useJobFlow` (aperçu puis application) ou `runJob` (tâche directe) de `lib/useJobFlow.js`.
-- Tri des colonnes : `useSort` + `SortTh`. Toutes les listes sont triables.
+- **Actions longues** : toute tâche du moteur est attendue avec `pollJob` (directement ou via `useJobFlow` / `runJob`), qui ouvre
+  d'office la fenêtre de suivi (`Components/JobProgress.vue`, `lib/jobProgress.js`) si elle dure plus de 1,5 s. Ne pas écrire de boucle
+  d'attente maison. `progress: false` uniquement pour un suivi en arrière-plan qui a déjà son propre affichage détaillé.
+  Côté moteur, la tâche annonce ses étapes (voir [code-python](code-python.md#avancement-des-tâches)).
+- Fonction propre à une capacité de plug-in (ex. journal en direct, capacité `log`) : bouton affiché seulement si `device.capabilities`
+  la contient (`App\Support\Plugins`).
+- Listes : voir [Listes et tableaux](#listes-et-tableaux).
 - Style : Tailwind v4, classes de thème (`bg-surface`, `text-muted`, `text-bad`, `text-warn`, `text-ok`, `bg-primary-soft`) ; mode sombre par la classe `dark`.
 - Icônes : Lucide (`lucide-vue-next`) ; vérifier que l'icône existe avant de l'importer.
 - Textes en français, dates via `lib/format.js`.
+
+## Noms de ports
+- Port physique d'un nom d'interface : toujours `App\Support\PortName::physical` (port d'un bridge MikroTik « bridge-MAIN/ether6 » → « ether6 » ; un nom numéroté « GigabitEthernet1/0/48 » ou « 1/1 » reste entier). Ne jamais couper au dernier « / ».
+
+## Listes et tableaux
+Règles à appliquer à toute nouvelle liste, et aux listes existantes quand on les modifie. Modèles : pages Clients et Authentification réseau.
+- **Tri** : toutes les colonnes utiles sont triables (`useSort` + `SortTh`, `lib/useSort.js`). Le tri est mémorisé dans le navigateur par liste (identifiant unique, ex. `clients`, `access-endpoints`) ; vides toujours en dernier, ordre naturel (adresses IP, noms de ports).
+- **Ordre manuel** : une liste d'objets (pas un journal) active le glisser-déplacer avec `useSort(items, id, columns, { reorder: true })`, `v-bind="sort.dragRow(row)"` sur la ligne et `<OrderReset :sort="sort" />` dans la balise `<table>`. Sans tri actif, l'ordre manuel de l'utilisateur remplace l'ordre d'origine. Une liste regroupée en sections suit l'ordre manuel quand il existe (`sort.manual`), au lieu du tri par nom.
+- **Barre d'outils** sous les onglets : recherche (icône loupe, texte d'aide listant les champs cherchés), filtres (listes déroulantes, interrupteurs comme « En ligne uniquement »), puis à droite le bouton d'ajout.
+- **Onglets** (`Tabs`) avec le nombre d'éléments, quand la liste se découpe naturellement (ex. Tous / Wifi / Filaires).
+- **Regroupement** : quand les éléments appartiennent à des groupes, un filtre « Tous les groupes / <groupe> / Sans groupe » ; sans filtre, la liste est découpée en sections (un `<tbody>` par section) : groupes par ordre alphabétique, puis les sections « Sans groupe » / « Non déclarés » en dernier, sections vides masquées. Dans chaque section, tri par nom par défaut, ou selon la colonne de tri choisie.
+- **En-tête de section** : composant `Components/ui/SectionRow.vue` (pastille de couleur du groupe, nom, nombre d'éléments). Chaque section est **repliable** : clic sur l'en-tête pour replier / déplier, Alt + clic pour toutes les sections. État géré par `useCollapse(id, { expandWhen })` (`lib/useCollapse.js`), mémorisé dans le navigateur par liste ; `expandWhen` (ex. recherche en cours) déplie tout pour ne masquer aucun résultat.
+- **Ligne** : clic sur la ligne pour ouvrir le détail ou l'édition ; actions secondaires dans la dernière colonne, avec `@click.stop`. Élément hors ligne ou inactif atténué (`opacity-55`).
+- **Liste vide** : `EmptyState` avec une phrase qui explique d'où viennent les données.
 
 ## Compilation
 - `npm run build` dans `web/` avant tout déploiement (les fichiers `public/build/` sont générés).

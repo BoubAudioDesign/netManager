@@ -34,7 +34,7 @@ class VlanController extends Controller
         $devices = Device::where('adoption_state', 'managed')->whereIn('role', ['router', 'switch'])
             ->whereNotNull('plugin')->orderBy('name')->get(['id', 'name', 'role', 'model', 'plugin']);
         // routeurs MikroTik pouvant porter la couche 3 (routeur principal en premier)
-        $routers = Device::where('adoption_state', 'managed')->where('role', 'router')->where('plugin', 'mikrotik')
+        $routers = Device::where('adoption_state', 'managed')->where('isolated', false)->where('role', 'router')->where('plugin', 'mikrotik')
             ->orderByDesc('is_seed')->orderBy('name')->get(['id', 'name', 'is_seed', 'facts'])
             ->map(fn ($d) => ['id' => $d->id, 'name' => $d->name, 'is_seed' => (bool) $d->is_seed, 'firewall' => (bool) ($d->facts['firewall'] ?? false)]);
         // cibles de propagation : routeurs, switches et bornes adoptés

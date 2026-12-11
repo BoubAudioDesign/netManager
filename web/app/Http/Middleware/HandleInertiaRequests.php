@@ -4,6 +4,7 @@ namespace App\Http\Middleware;
 
 use App\Models\Device;
 use Illuminate\Http\Request;
+use Illuminate\Support\Str;
 use Inertia\Middleware;
 
 class HandleInertiaRequests extends Middleware
@@ -24,11 +25,17 @@ class HandleInertiaRequests extends Middleware
                 'user' => $user ? $user->only('id', 'name', 'email', 'role', 'theme') : null,
             ],
             'flash' => [
+                // identifiant propre à chaque message : affiché une seule fois, même si la page est rechargée
+                // partiellement (rafraîchissement automatique) ou restaurée par l'historique
+                'id' => fn () => $request->session()->has('success') || $request->session()->has('error')
+                    ? (string) Str::uuid() : null,
                 'success' => fn () => $request->session()->get('success'),
                 'error' => fn () => $request->session()->get('error'),
-                // ports à redémarrer pour appliquer un changement de VLAN (Accès réseau)
+                // ports à redémarrer pour appliquer un changement de VLAN (Authentification réseau)
                 'bounce' => fn () => $request->session()->get('bounce'),
             ],
+            // ordre manuel des listes (glisser-déplacer), propre à l'utilisateur
+            'listOrders' => fn () => $user ? \App\Http\Controllers\ListOrderController::forUser($user->id) : [],
             'badges' => fn () => $user ? [
                 'pending' => Device::where('adoption_state', 'pending')->count(),
             ] : [],

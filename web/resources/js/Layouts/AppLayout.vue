@@ -6,8 +6,9 @@ import {
 } from 'lucide-vue-next';
 import ThemeToggle from '../Components/ThemeToggle.vue';
 import Toasts from '../Components/Toasts.vue';
+import JobProgress from '../Components/JobProgress.vue';
 import { initTheme } from '../lib/theme';
-import { toastError, toastSuccess } from '../lib/toasts';
+import { toastFlash } from '../lib/toasts';
 
 const page = usePage();
 const user = computed(() => page.props.auth?.user);
@@ -23,7 +24,7 @@ const nav = computed(() => [
     { href: '/clients', label: 'Clients', icon: Laptop },
     { href: '/wifi', label: 'Wifi', icon: Wifi },
     { href: '/vlans', label: 'VLAN', icon: Layers },
-    { href: '/access', label: 'Accès réseau', icon: ShieldCheck },
+    { href: '/access', label: 'Authentification réseau', icon: ShieldCheck },
     { href: '/firewall', label: 'Pare-feu', icon: BrickWall },
     { href: '/router', label: 'Routeur', icon: Router },
     { href: '/journal', label: 'Journal', icon: ScrollText },
@@ -37,14 +38,7 @@ function isActive(href) {
 
 const current = computed(() => nav.value.find((n) => isActive(n.href)));
 
-watch(
-    () => page.props.flash,
-    (flash) => {
-        if (flash?.success) toastSuccess(flash.success);
-        if (flash?.error) toastError(flash.error);
-    },
-    { immediate: true, deep: true },
-);
+watch(() => page.props.flash?.id, () => toastFlash(page.props.flash), { immediate: true });
 
 router.on('navigate', () => (mobileOpen.value = false));
 
@@ -115,6 +109,7 @@ const initials = computed(() =>
                 <span class="tabular-nums" title="Version de netManager">netManager v{{ page.props.app?.version }}</span>
             </footer>
         </div>
+        <JobProgress />
         <Toasts />
     </div>
 </template>

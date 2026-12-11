@@ -9,6 +9,7 @@
 ## Écritures sur le réseau réel
 - Une écriture sur un équipement réel (switch, routeur, borne) n'est lancée qu'avec une autorisation explicite de l'utilisateur pour cette opération précise.
 - La lecture (commandes d'affichage, sondage SNMP, collecte) est libre.
+- L'analyse d'un client (nmap, scripts « safe » en lecture seule) reste une action à la demande, client par client : pas de balayage automatique du réseau (voir [décision 0004](../decisions/0004-analyse-clients-nmap.md)).
 - Toute modification passe par une prévisualisation (`dry_run`) ; la configuration est sauvegardée avant application ; un échec déclenche le rollback.
 - Une opération interrompue doit être relancée par l'utilisateur, pas par l'assistant.
 

@@ -10,6 +10,7 @@ import Toggle from '../../Components/ui/Toggle.vue';
 import Badge from '../../Components/ui/Badge.vue';
 import Tabs from '../../Components/ui/Tabs.vue';
 import EmptyState from '../../Components/ui/EmptyState.vue';
+import OrderReset from '../../Components/ui/OrderReset.vue';
 import SortTh from '../../Components/ui/SortTh.vue';
 import { useSort } from '../../lib/useSort';
 import ChangeList from '../../Components/ChangeList.vue';
@@ -23,7 +24,7 @@ const props = defineProps({
 });
 const page = usePage();
 const canOperate = computed(() => ['operator', 'admin'].includes(page.props.auth?.user?.role));
-const vlanSort = useSort(() => props.vlans, 'vlans', { network: (v) => v.l3?.address, router: (v) => routerName(v.l3_device_id) });
+const vlanSort = useSort(() => props.vlans, 'vlans', { network: (v) => v.l3?.address, router: (v) => routerName(v.l3_device_id) }, { reorder: true });
 const COLORS = ['#3b82f6', '#22c55e', '#f59e0b', '#ef4444', '#a855f7', '#14b8a6', '#ec4899', '#64748b'];
 const routerName = (id) => props.routers.find((r) => r.id === id)?.name || props.targets.find((d) => d.id === id)?.name;
 
@@ -221,12 +222,13 @@ const STATUS = { previewing: ['gray', 'Prévisualisation…'], preview: ['blue',
         </template>
         <div class="overflow-x-auto">
             <table v-if="vlans.length" class="nm-table">
+                <OrderReset :sort="vlanSort" />
                 <thead><tr><SortTh :sort="vlanSort" k="vid">VID</SortTh><SortTh :sort="vlanSort" k="name">Nom</SortTh>
                     <SortTh :sort="vlanSort" k="network">Réseau</SortTh><SortTh :sort="vlanSort" k="router">Routeur</SortTh>
                     <SortTh :sort="vlanSort" k="access_ports">Ports d'accès</SortTh>
                     <SortTh :sort="vlanSort" k="trunk_ports">Trunks</SortTh><SortTh :sort="vlanSort" k="devices">Équipements</SortTh><th /></tr></thead>
                 <tbody>
-                    <tr v-for="v in vlanSort.rows.value" :key="v.id" :class="canOperate && 'clickable'" @click="canOperate && openForm(v)">
+                    <tr v-for="v in vlanSort.rows.value" :key="v.id" v-bind="vlanSort.dragRow(v)" :class="canOperate && 'clickable'" @click="canOperate && openForm(v)">
                         <td><span class="inline-flex items-center gap-2 font-semibold tabular-nums"><i class="size-2.5 rounded-full" :style="{ background: v.color || '#64748b' }" />{{ v.vid }}</span></td>
                         <td><div class="font-medium">{{ v.name }}</div><div v-if="v.description" class="text-xs text-muted">{{ v.description }}</div></td>
                         <td>

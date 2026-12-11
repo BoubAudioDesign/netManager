@@ -12,7 +12,10 @@ import Badge from '../../Components/ui/Badge.vue';
 import EmptyState from '../../Components/ui/EmptyState.vue';
 import { ago } from '../../lib/format';
 import { useAutoRefresh } from '../../lib/useAutoRefresh';
+import OrderReset from '../../Components/ui/OrderReset.vue';
 import SortTh from '../../Components/ui/SortTh.vue';
+import SectionRow from '../../Components/ui/SectionRow.vue';
+import { useCollapse } from '../../lib/useCollapse';
 import VlanSelect from '../../Components/VlanSelect.vue';
 import { useSort } from '../../lib/useSort';
 
@@ -43,14 +46,15 @@ function generateCommunity() {
     snmp.snmp_community = 'nm' + [...a].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 const SNMP_STATES = { ok: ['green', 'Temps réel actif'], configured: ['blue', 'Configuré'], error: ['amber', 'En erreur'] };
-const snmpSort = useSort(() => props.snmpDevices, 'settings-snmp');
-const credSort = useSort(() => props.credentials, 'settings-credentials');
+const snmpSort = useSort(() => props.snmpDevices, 'settings-snmp', {}, { reorder: true });
+const credSort = useSort(() => props.credentials, 'settings-credentials', {}, { reorder: true });
 // comptes : filtre et regroupement par groupe
 const groupOf = (id) => props.groups.find((g) => g.id === id);
 const userGroup = ref(''); // '' : tous, 'none' : sans groupe, sinon id
 const groupedUsers = ref(localStorage.getItem('nm-users-grouped') === '1');
+const userFold = useCollapse('settings-users');
 const filteredUsers = computed(() => props.users.filter((u) => userGroup.value === '' || (userGroup.value === 'none' ? !u.group_id : u.group_id === Number(userGroup.value))));
-const userSort = useSort(() => filteredUsers.value, 'settings-users', { group: (u) => groupOf(u.group_id)?.name || '' });
+const userSort = useSort(() => filteredUsers.value, 'settings-users', { group: (u) => groupOf(u.group_id)?.name || '' }, { reorder: true });
 const userSections = computed(() => {
     if (!groupedUsers.value) return [{ key: 'all', group: null, rows: userSort.rows.value }];
     const sections = props.groups.map((g) => ({ key: g.id, group: g, rows: userSort.rows.value.filter((u) => u.group_id === g.id) }));
@@ -242,6 +246,10 @@ function deleteUser(u) {
                 <Field label="Collecte complète des équipements suivis en SNMP (secondes)" hint="Configuration, VLAN, voisins… ; 900 s par défaut" :error="snmp.errors.poll_interval_snmp">
                     <input v-model.number="snmp.poll_interval_snmp" type="number" min="300" class="nm-input" />
                 </Field>
+                <Field label="Contrôle de liaison (secondes)" :error="snmp.errors.link_check_seconds"
+                    hint="Durée sans aucun octet reçu (ou émis) avant de signaler un câble suspect ; 10 à 3600, 30 s par défaut. Jamais plus court que le rafraîchissement des compteurs (sondage SNMP ou collecte)">
+                    <input v-model.number="snmp.link_check_seconds" type="number" min="10" max="3600" class="nm-input" />
+                </Field>
                 <div class="sm:col-span-2"><Button type="submit" variant="primary" :loading="snmp.processing">Enregistrer</Button></div>
             </form>
 
@@ -254,11 +262,12 @@ function deleteUser(u) {
                     <Button size="sm" variant="ghost" :loading="snmpBusy" @click="configureAll(true)">Tout reconfigurer</Button>
                 </div>
                 <table class="nm-table rounded-lg border border-line">
+                    <OrderReset :sort="snmpSort" />
                     <thead><tr><SortTh :sort="snmpSort" k="name">Équipement</SortTh><SortTh :sort="snmpSort" k="plugin">Plug-in</SortTh>
                         <SortTh :sort="snmpSort" k="snmp_state">Temps réel</SortTh><SortTh :sort="snmpSort" k="snmp_polled_at">Dernier sondage</SortTh>
                         <SortTh :sort="snmpSort" k="snmp_error">Détail</SortTh></tr></thead>
                     <tbody>
-                        <tr v-for="d in snmpSort.rows.value" :key="d.id" class="clickable" @click="router.visit(`/devices/${d.id}`)">
+                        <tr v-for="d in snmpSort.rows.value" :key="d.id" v-bind="snmpSort.dragRow(d)" class="clickable" @click="router.visit(`/devices/${d.id}`)">
                             <td class="font-medium">{{ d.name }} <span class="nm-mono text-xs text-muted">{{ d.host }}</span></td>
                             <td>{{ d.plugin }}</td>
                             <td>
@@ -278,10 +287,11 @@ function deleteUser(u) {
         <template v-else-if="tab === 'credentials'">
             <div class="flex justify-end p-3"><Button variant="primary" :icon="Plus" @click="openCred()">Nouvel identifiant</Button></div>
             <table v-if="credentials.length" class="nm-table">
+                <OrderReset :sort="credSort" />
                 <thead><tr><SortTh :sort="credSort" k="name">Nom</SortTh><SortTh :sort="credSort" k="username">Utilisateur</SortTh>
                     <SortTh :sort="credSort" k="port">Port</SortTh><SortTh :sort="credSort" k="use_tls">Chiffrement</SortTh><th /></tr></thead>
                 <tbody>
-                    <tr v-for="c in credSort.rows.value" :key="c.id" class="clickable" @click="openCred(c)">
+                    <tr v-for="c in credSort.rows.value" :key="c.id" v-bind="credSort.dragRow(c)" class="clickable" @click="openCred(c)">
                         <td class="font-medium">{{ c.name }}</td>
                         <td>{{ c.username }}</td>
                         <td>{{ c.port || 'défaut' }}</td>
@@ -305,18 +315,14 @@ function deleteUser(u) {
                 <Button variant="primary" :icon="Plus" @click="openUser()">Nouvel utilisateur</Button>
             </div>
             <table v-if="filteredUsers.length" class="nm-table">
+                <OrderReset :sort="userSort" />
                 <thead><tr><SortTh :sort="userSort" k="name">Nom</SortTh><SortTh :sort="userSort" k="email">E-mail</SortTh>
                     <SortTh :sort="userSort" k="role">Rôle</SortTh><SortTh :sort="userSort" k="group">Groupe</SortTh><th /></tr></thead>
                 <tbody v-for="sec in userSections" :key="sec.key">
-                    <tr v-if="groupedUsers">
-                        <td colspan="5" class="bg-surface-2 py-1.5 text-xs font-semibold">
-                            <span class="inline-flex items-center gap-1.5">
-                                <span class="size-2.5 rounded-full" :style="{ background: sec.group?.color || '#94a3b8' }" />{{ sec.group?.name || sec.label }}
-                                <span class="font-normal text-muted">({{ sec.rows.length }})</span>
-                            </span>
-                        </td>
-                    </tr>
-                    <tr v-for="u in sec.rows" :key="u.id" class="clickable" @click="openUser(u)">
+                    <SectionRow v-if="groupedUsers" :colspan="5" :label="sec.group?.name || sec.label" :count="sec.rows.length"
+                        :color="sec.group?.color || '#94a3b8'" :collapsed="userFold.isCollapsed(sec.key)"
+                        @toggle="userFold.toggle(sec.key)" @toggle-all="userFold.toggleAll(userSections.map((x) => x.key))" />
+                    <tr v-for="u in (groupedUsers && userFold.isCollapsed(sec.key) ? [] : sec.rows)" :key="u.id" v-bind="userSort.dragRow(u)" class="clickable" @click="openUser(u)">
                         <td class="font-medium">{{ u.name }}</td>
                         <td>{{ u.email }}</td>
                         <td><Badge :tone="u.role === 'admin' ? 'blue' : 'gray'">{{ ROLES[u.role] }}</Badge></td>

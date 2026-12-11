@@ -149,18 +149,21 @@ const UNCHANGED = '— Ne pas modifier —';
                 </select>
             </Field>
             <template v-if="form.mode">
-                <Field :label="form.mode === 'trunk' ? 'VLAN natif (non taggé)' : 'VLAN'">
+                <Field :label="form.mode === 'trunk' ? 'VLAN natif (PVID)' : 'VLAN'">
                     <select v-model.number="form.pvid" class="nm-input">
                         <option v-for="v in vlans" :key="v.vid" :value="v.vid">{{ v.vid }} — {{ v.name }}</option>
                     </select>
                 </Field>
                 <div v-if="form.mode === 'trunk'">
-                    <div class="nm-label">VLAN taggés</div>
+                    <div class="nm-label">{{ device.facts?.trunk_permit_list ? 'VLAN autorisés (port trunk permit vlan)' : 'VLAN taggés' }}</div>
                     <div class="flex flex-wrap gap-1.5">
                         <button v-for="v in vlans" :key="v.vid" type="button"
                             :class="['rounded-full border px-2.5 py-1 text-xs transition', form.tagged_vlans.includes(v.vid) ? 'border-primary bg-primary-soft text-primary' : 'border-line text-muted hover:text-fg']"
                             @click="toggleVlan(v.vid)">{{ v.vid }} · {{ v.name }}</button>
                     </div>
+                    <p v-if="device.facts?.trunk_permit_list && form.pvid && !form.tagged_vlans.includes(Number(form.pvid))" class="mt-2 text-xs text-warn">
+                        Le VLAN {{ form.pvid }} (PVID) n'est pas coché : il ne sera pas autorisé et les trames non taggées seront rejetées.
+                    </p>
                 </div>
             </template>
         </div>
@@ -201,7 +204,7 @@ const UNCHANGED = '— Ne pas modifier —';
                 <div class="flex gap-2"><AlertTriangle class="mt-0.5 size-4 shrink-0" />{{ flow.error.value }}</div>
                 <label v-if="flow.needsForce.value" class="flex items-center gap-2 text-fg">
                     <input v-model="form.force" type="checkbox" class="accent-[var(--nm-primary)]" />
-                    Je confirme la modification des ports montants
+                    Je confirme la modification des ports montants, puis « Prévisualiser » à nouveau
                 </label>
             </div>
             <p v-if="skipped.length" class="text-xs text-warn">

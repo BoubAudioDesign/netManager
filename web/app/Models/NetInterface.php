@@ -26,6 +26,7 @@ class NetInterface extends Model
             'poe_max_w' => 'float',
             'tagged_vlans' => 'array',
             'active_vlans' => 'array',
+            'link_issue_since' => 'datetime',
         ];
     }
 

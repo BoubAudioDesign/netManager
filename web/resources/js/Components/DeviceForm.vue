@@ -14,7 +14,7 @@ const props = defineProps({
 });
 const emit = defineEmits(['close']);
 
-const blank = { name: '', host: '', plugin: 'mikrotik', driver: '', role: 'router', credential_id: null, is_seed: false };
+const blank = { name: '', host: '', plugin: 'mikrotik', driver: '', role: 'router', credential_id: null, is_seed: false, isolated: false };
 const form = useForm({ ...blank });
 
 watch(() => props.open, (open) => {
@@ -22,7 +22,8 @@ watch(() => props.open, (open) => {
     form.clearErrors();
     Object.assign(form, props.device
         ? { name: props.device.name, host: props.device.host, plugin: props.device.plugin, driver: props.device.driver || '',
-            role: props.device.role, credential_id: props.device.credential_id, is_seed: props.device.is_seed }
+            role: props.device.role, credential_id: props.device.credential_id, is_seed: props.device.is_seed,
+            isolated: !!props.device.isolated }
         : blank);
 });
 
@@ -64,6 +65,13 @@ function submit() {
             </Field>
             <div class="sm:col-span-2">
                 <Toggle v-model="form.is_seed" label="Routeur principal" description="Point de départ de la découverte et source du trafic Internet" />
+            </div>
+            <div v-if="form.role === 'router' && !form.is_seed" class="sm:col-span-2">
+                <Toggle v-model="form.isolated" label="Isoler ce routeur (NAT)"
+                        description="Le routeur reste géré, mais ce qui est derrière lui (clients, VLAN, couche 3, wifi, voisins côté réseau local) n'est pas intégré au reste du réseau. À l'activation, ce qui en avait été enregistré est retiré." />
+                <p v-if="device?.nat_hint" class="mt-1 text-xs" :class="form.isolated ? 'text-muted' : 'text-warn'">
+                    {{ device.nat_hint }}{{ form.isolated ? '' : ' : isolation conseillée si son réseau local est distinct.' }}
+                </p>
             </div>
         </form>
         <template #footer>

@@ -5,7 +5,7 @@ import codecs
 import ssl
 from typing import Any, Protocol
 
-from netmanager_engine.sdk import ConnectionInfo, DeviceUnreachable, PluginError
+from netmanager_engine.sdk import ConnectionInfo, DeviceUnreachable, PluginError, progress
 
 
 class RosClient(Protocol):
@@ -95,6 +95,7 @@ class LibrouterosClient:
         return self.api.path(*[p for p in path.split("/") if p])
 
     def print(self, path: str, **where: Any) -> list[dict[str, Any]]:
+        progress.detail(f"Lecture {path}")
         return _filter([dict(r) for r in self._path(path)], where)
 
     def add(self, path: str, **params: Any) -> str:
@@ -109,6 +110,7 @@ class LibrouterosClient:
         self._path(path).remove(item_id)
 
     def call(self, path: str, command: str, **params: Any) -> list[dict[str, Any]]:
+        progress.detail(f"Commande {path.rstrip('/')}/{command}")
         if not path.strip("/"):  # commande de premier niveau, ex. /execute
             if self.api is None:
                 raise PluginError("Client RouterOS non connecté")

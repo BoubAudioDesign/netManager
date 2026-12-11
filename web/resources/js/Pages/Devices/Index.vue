@@ -15,6 +15,7 @@ import { ADOPTION_LABELS, ROLE_LABELS, uptime } from '../../lib/format';
 import { http } from '../../lib/api';
 import { runJob } from '../../lib/useJobFlow';
 import { useAutoRefresh } from '../../lib/useAutoRefresh';
+import OrderReset from '../../Components/ui/OrderReset.vue';
 import SortTh from '../../Components/ui/SortTh.vue';
 import { useSort } from '../../lib/useSort';
 import { router } from '@inertiajs/vue3';
@@ -56,7 +57,7 @@ const filtered = computed(() => {
 const sort = useSort(filtered, 'devices', {
     state: (d) => (d.adoption_state === 'managed' ? d.status : d.adoption_state),
     ports: (d) => d.ports_total ? d.ports_up : null,
-});
+}, { reorder: true });
 
 function discover() {
     discovering.value = true;
@@ -103,6 +104,7 @@ function restore(d) {
 
         <div class="overflow-x-auto">
             <table v-if="filtered.length" class="nm-table">
+                <OrderReset :sort="sort" />
                 <thead>
                     <tr>
                         <SortTh :sort="sort" k="name">Nom</SortTh><SortTh :sort="sort" k="state">État</SortTh>
@@ -112,12 +114,12 @@ function restore(d) {
                     </tr>
                 </thead>
                 <tbody>
-                    <tr v-for="d in sort.rows.value" :key="d.id" class="clickable" @click="drawer = d.id">
+                    <tr v-for="d in sort.rows.value" :key="d.id" v-bind="sort.dragRow(d)" class="clickable" @click="drawer = d.id">
                         <td>
                             <div class="flex items-center gap-3">
                                 <DeviceIcon :role="d.role" size="sm" />
                                 <div>
-                                    <div class="font-medium">{{ d.name }} <Badge v-if="d.is_seed" tone="blue">principal</Badge></div>
+                                    <div class="font-medium">{{ d.name }} <Badge v-if="d.is_seed" tone="blue">principal</Badge> <Badge v-if="d.isolated" tone="amber" title="Routeur isolé (NAT) : ce qui est derrière lui n'est pas intégré">isolé</Badge></div>
                                     <div class="text-xs text-muted">{{ ROLE_LABELS[d.role] }}<span v-if="d.plugin"> · {{ d.plugin }}</span></div>
                                 </div>
                             </div>

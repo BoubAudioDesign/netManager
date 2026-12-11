@@ -6,19 +6,27 @@ Chemin : `engine/netmanager_engine/` (moteur) et `engine/plugins/<nom>/` (plug-i
 - Un dossier par constructeur : `plugins/<nom>/` avec `manifest.yaml` et `plugin.py`.
 - `manifest.yaml` : `name`, `version`, `api_version` (actuellement `1`), `entrypoint: plugin:NomClasse`,
   `vendors`, `match` (`snmp_sysobjectid`, `neighbor_platform`), `transports`, `capabilities`, `options` (JSON Schema).
-- Capacités : `ports`, `vlans`, `trunk`, `poe`, `mac_vlan`, `wifi`, `ip`, `dhcp`, `dns`, `firewall`, `qos`, `backup`, `discovery`.
+- Capacités : `ports`, `vlans`, `trunk`, `poe`, `mac_vlan`, `wifi`, `ip`, `dhcp`, `dns`, `firewall`, `qos`, `backup`, `discovery`, `log` (journal de l'équipement lisible en temps réel : méthode `read_log`).
+- **Tout nouveau plug-in** : déclarer `log` et implémenter `read_log` dès que l'équipement permet de lire son journal ; sinon le noter dans sa documentation.
+- **Tout plug-in à ports clients** : renseigner `oper_up`, `rx_bytes` et `tx_bytes` de chaque port, nécessaires au contrôle de liaison (`linkcheck.py`) et au filtrage des voisins périmés.
 - Un plug-in peut avoir plusieurs pilotes (ex. `mikrotik` : bridge ROS 7, CRS1xx, CAPsMAN).
 - Le code spécifique à un constructeur reste dans son plug-in : aucune condition « si HP » dans le moteur ou le web.
 
 ## Opérations (`ops`)
 - Forme : dictionnaire `{"op": "domaine.action", ...paramètres}`, nom en minuscules avec point.
-- Opérations existantes : `port.set_access`, `port.set_trunk`, `port.set_admin`, `port.set_description`, `port.set_mac_auth` ;
+- Opérations existantes : `port.set_access`, `port.set_trunk`, `port.set_admin`, `port.set_description`, `port.set_mac_auth`, `mac_auth.ensure` (réglages globaux seuls) ;
   `poe.set`, `poe.cycle`, `poe.global` ; `vlan.ensure`, `vlan.propagate`, `vlan.l3` ;
   `macvlan.set`, `macvlan.remove`, `macvlan.sync` ; `firewall.sync`, `firewall.order` ;
   `wifi.ssid.upsert`, `wifi.ssid.delete`, `wifi.ssid.expiry`, `capsman.enable`, `cap.enable` ;
   `security.encryption`, `security.passphrase` ; `config.save`, `snmp.configure`.
 - Une opération nouvelle est ajoutée à `VERIFIED_OPS` (`sdk/cli.py`) si son résultat doit être relu après application.
 - Les opérations qui ne concernent qu'un port indépendant (PoE, nom, admin) peuvent être regroupées dans une même session ; voir `batchable()`.
+
+## Avancement des tâches
+- Toute étape qui prend du temps signale son avancement avec `progress` (`sdk/progress.py`) : `step` pour les étapes (vue synthétique),
+  `info` pour un résultat, `detail` pour les lectures et commandes, `warn` / `error`. Messages en français, courts, sans secret.
+- Une nouvelle tâche (`jobs.py`) annonce au moins ses grandes étapes ; le début (connexion) et la fin (« Terminé » / erreur) sont ajoutés automatiquement.
+- Les événements ne sont enregistrés que pour les tâches lancées depuis l'interface (`user_id` renseigné) ; les appels hors tâche ne font rien.
 
 ## Erreurs
 - `PluginError` = message destiné à l'utilisateur, en français. Il déclenche le rollback.
@@ -32,7 +40,7 @@ Chemin : `engine/netmanager_engine/` (moteur) et `engine/plugins/<nom>/` (plug-i
 ## Tests
 - Fichiers `engine/tests/test_<sujet>.py`, exécutés par `pytest`. Un fichier par plug-in ou fonctionnalité.
 - `conftest.py` fournit les faux équipements (`FakeRos`, fausses CLI). Un test de plug-in n'ouvre jamais de connexion réelle.
-- Tests de référence : `test_hp.py` (Comware et ProCurve), `test_mikrotik.py`, `test_mac_auth.py`, `test_firewall.py`, `test_snmp.py`.
+- Tests de référence : `test_progress.py` (avancement, journal en temps réel), `test_hp.py` (Comware et ProCurve), `test_mikrotik.py`, `test_mac_auth.py`, `test_firewall.py`, `test_snmp.py`.
 - Nouvelle opération = au moins un test de `plan` (diff) et un test d'`apply` (sessions envoyées).
 
 ## Style

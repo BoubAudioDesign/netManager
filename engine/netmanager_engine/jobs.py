@@ -11,8 +11,8 @@ from .plugins import Registry
 import hashlib
 import time
 
-from .sdk import ConnectionInfo, DevicePlugin, DeviceUnreachable, PluginError, UnsupportedOperation
-from .sync import merge_duplicates, store_state
+from .sdk import ConnectionInfo, DevicePlugin, DeviceUnreachable, GuardrailError, PluginError, UnsupportedOperation, progress
+from .sync import discover_infra_clients, merge_duplicates, store_state
 
 log = logging.getLogger(__name__)
 
@@ -72,6 +72,7 @@ def open_plugin(ctx: Context, device: dict[str, Any], credential: dict[str, Any]
         options=credential_options(cred),
     )
     options = {"driver": device["driver"]} if device.get("driver") else {}
+    progress.step(f"Connexion à {device.get('name') or device['host']} ({device['host']}, plug-in {name})")
     return info.cls(conn, options=options)
 
 
@@ -99,14 +100,24 @@ def _reload(ctx: Context, device_id: int) -> dict[str, Any]:
 def handle_test(ctx: Context, job: dict, payload: dict, device: dict | None) -> dict:
     device = _require(device)
     with open_plugin(ctx, device) as plugin:
+        progress.step("Lecture des informations de l'équipement")
         return {"facts": asdict(plugin.facts())}
 
 
 def handle_collect(ctx: Context, job: dict, payload: dict, device: dict | None) -> dict:
     device = _require(device)
     with open_plugin(ctx, device) as plugin:
+        progress.step("Lecture de l'état de l'équipement")
         state = plugin.collect()
-    return store_state(ctx.db, device, state)
+    progress.info(f"{len(state.interfaces)} interface(s), {len(state.vlans)} VLAN, {len(state.macs)} entrée(s) MAC, "
+                  f"{len(state.neighbors)} voisin(s)" + (f", {len(state.wifi_clients)} client(s) wifi" if state.wifi_clients else ""))
+    progress.step("Enregistrement dans netManager")
+    summary = store_state(ctx.db, device, state)
+    if payload.get("discover"):
+        # demandée par le sondeur après la connexion d'un port : nouvel équipement sans LLDP (switch muet…)
+        progress.step("Recherche d'équipements réseau parmi les clients (adresse MAC)")
+        summary["created_devices"] = summary.get("created_devices", []) + discover_infra_clients(ctx.db)
+    return summary
 
 
 def handle_discover(ctx: Context, job: dict, payload: dict, device: dict | None) -> dict:
@@ -114,22 +125,27 @@ def handle_discover(ctx: Context, job: dict, payload: dict, device: dict | None)
     if device is None:
         raise JobError("Aucun routeur principal défini (Paramètres → Découverte)")
     summary = handle_collect(ctx, job, payload, device)
-    created = summary.get("created_devices", [])
+    progress.step("Recherche d'équipements réseau parmi les clients (adresse MAC)")
+    summary["created_devices"] = summary.get("created_devices", []) + discover_infra_clients(ctx.db)
+    created = summary["created_devices"]
+    progress.info(f"{len(created)} nouvel(s) équipement(s) découvert(s)")
     # les voisins (LLDP / MNDP / CDP) de chaque switch / routeur adopté révèlent les équipements situés
     # derrière eux : on relance leur collecte pour que la découverte couvre tout le réseau
     others = ctx.db.all(
         "SELECT id FROM devices WHERE adoption_state='managed' AND plugin IS NOT NULL AND host IS NOT NULL "
         "AND role IN ('router','switch') AND id<>%s", (device["id"],))
+    progress.step(f"Collecte demandée sur {len(others)} autre(s) switch(es) / routeur(s)")
     for d in others:
         if not ctx.db.has_pending_job("collect", d["id"]):
             ctx.db.enqueue("collect", d["id"])
+    progress.step("Fusion des doublons")
     summary["merged_duplicates"] = merge_duplicates(ctx.db)
     summary["message"] = (f"{len(created)} nouvel(s) équipement(s) découvert(s) depuis le routeur principal ; "
                           f"collecte en cours sur {len(others)} autre(s) switch(es) / routeur(s)")
     return summary
 
 
-RADIUS_OPS = {"port.set_mac_auth"}
+RADIUS_OPS = {"port.set_mac_auth", "mac_auth.ensure"}
 
 
 def radius_settings(ctx: Context) -> dict[str, str]:
@@ -183,7 +199,9 @@ def handle_apply(ctx: Context, job: dict, payload: dict, device: dict | None) ->
         try:
             result = plugin.apply(ops, dry_run=dry_run)
         except PluginError as exc:
-            raise JobError(str(exc)) from exc
+            # garde-fou du plug-in (port montant vu par l'équipement, pas encore par netManager) : signalé à
+            # l'interface, qui propose la case de confirmation renforcée
+            raise JobError(str(exc), {"guardrail": True} if isinstance(exc, GuardrailError) else None) from exc
         out = result.to_dict()
         out["dry_run"] = dry_run
         if result.error:
@@ -194,6 +212,7 @@ def handle_apply(ctx: Context, job: dict, payload: dict, device: dict | None) ->
                        "WHERE id=%s", (utcnow(), device["id"]))
         if not dry_run and result.changes:
             # synchronisation en fin de tâche : les pages ouvertes reflètent aussitôt l'état réel de l'équipement
+            progress.step("Synchronisation : relecture de l'état de l'équipement")
             t = time.monotonic()
             store_state(ctx.db, _reload(ctx, device["id"]), plugin.collect())
             out.setdefault("timings", {})["synchronisation"] = round(time.monotonic() - t, 1)
@@ -228,6 +247,7 @@ def handle_wifi_apply(ctx: Context, job: dict, payload: dict, device: dict | Non
             result = plugin.apply(ops)
             if result.error:
                 raise JobError(result.error, result.to_dict())
+            progress.step("Synchronisation du contrôleur")
             store_state(db, _reload(ctx, controller["id"]), plugin.collect())
     except (JobError, PluginError) as exc:
         db.run("UPDATE wifi_networks SET state='error', last_error=%s, updated_at=%s WHERE id=%s",
@@ -254,6 +274,7 @@ def handle_adopt(ctx: Context, job: dict, payload: dict, device: dict | None) ->
     if not controller:
         raise JobError("Contrôleur CAPsMAN introuvable")
     results: dict[str, Any] = {}
+    progress.step(f"Contrôleur {controller.get('name')} : activation de CAPsMAN")
     with open_plugin(ctx, controller) as plugin:
         res = plugin.apply([{"op": "capsman.enable"}])
         if res.error:
@@ -264,6 +285,7 @@ def handle_adopt(ctx: Context, job: dict, payload: dict, device: dict | None) ->
     credential = _credential(ctx, ap, cred_id) if cred_id else {"username": "admin", "secret": None,
                                                                    "port": None, "use_tls": 0, "options": None}
     try:
+        progress.step(f"Borne {ap.get('name')} : passage en mode CAP")
         with open_plugin(ctx, {**ap, "plugin": ap.get("plugin") or "mikrotik"}, credential) as plugin:
             res = plugin.apply([{"op": "cap.enable", "controller": controller["host"]}])
             if res.error:
@@ -280,8 +302,10 @@ def handle_adopt(ctx: Context, job: dict, payload: dict, device: dict | None) ->
 def handle_macvlan_sync(ctx: Context, job: dict, payload: dict, device: dict | None) -> dict:
     """Resynchronise la table MAC → VLAN d'un CRS1xx avec les devices autorisés."""
     device = _require(device)
+    entries = endpoint_entries(ctx)
+    progress.step(f"Table MAC → VLAN : {len(entries)} device(s) autorisé(s)")
     with open_plugin(ctx, device) as plugin:
-        result = plugin.apply([{"op": "macvlan.sync", "entries": endpoint_entries(ctx)}])
+        result = plugin.apply([{"op": "macvlan.sync", "entries": entries}])
         if result.error:
             raise JobError(result.error, result.to_dict())
     return result.to_dict()
@@ -295,14 +319,18 @@ def handle_port_bounce(ctx: Context, job: dict, payload: dict, device: dict | No
     iface, seconds = payload["interface"], max(2, min(int(payload.get("seconds", 5)), 30))
     with open_plugin(ctx, device) as plugin:
         plugin.options["save"] = False
+        progress.step(f"Désactivation du port {iface}")
         down = plugin.apply([{"op": "port.set_admin", "interface": iface, "enabled": False, "force": True}])
         if down.error:
             raise JobError(f"Désactivation du port impossible : {down.error}", down.to_dict())
         if not down.changes:
             raise JobError(f"Le port {iface} est déjà désactivé : rien à redémarrer")
+        progress.step(f"Pause de {seconds} s")
         time.sleep(seconds)
+        progress.step(f"Réactivation du port {iface}")
         up = plugin.apply([{"op": "port.set_admin", "interface": iface, "enabled": True, "force": True}])
         if up.error:  # nouvel essai : un port laissé coupé priverait le device de réseau
+            progress.warn(f"Réactivation en échec ({up.error}) : nouvel essai")
             time.sleep(2)
             up = plugin.apply([{"op": "port.set_admin", "interface": iface, "enabled": True, "force": True}])
             if up.error:
@@ -387,6 +415,7 @@ def _store_firewall_state(ctx: Context, device: dict, state: dict) -> None:
 def handle_firewall_read(ctx: Context, job: dict, payload: dict, device: dict | None) -> dict:
     device = _require(device)
     with open_plugin(ctx, device) as plugin:
+        progress.step("Lecture des règles du pare-feu")
         try:
             state = plugin.firewall_state()
         except UnsupportedOperation as exc:
@@ -415,6 +444,7 @@ def handle_firewall_apply(ctx: Context, job: dict, payload: dict, device: dict |
                 out["in_sync"] = True
             return out
         # 1. sauvegarde
+        progress.step("Sauvegarde des règles en place")
         try:
             exp = plugin.export_config(section="/ip/firewall")
         except TypeError:
@@ -432,6 +462,7 @@ def handle_firewall_apply(ctx: Context, job: dict, payload: dict, device: dict |
         out["backup_id"] = backup_id
         if result.error:
             raise JobError(result.error + (" (modifications annulées)" if result.rolled_back else ""), out)
+        progress.step("Relecture des règles du pare-feu")
         state = plugin.firewall_state()
     _store_firewall_state(ctx, device, state)
     ctx.db.run("UPDATE devices SET firewall_synced_at=%s WHERE id=%s", (utcnow(), device["id"]))
@@ -446,11 +477,13 @@ def handle_export(ctx: Context, job: dict, payload: dict, device: dict | None) -
     """Exporte la configuration de l'équipement et la conserve dans netManager (historique daté)."""
     device = _require(device)
     with open_plugin(ctx, device) as plugin:
+        progress.step("Export de la configuration")
         try:
             exp = plugin.export_config()
         except UnsupportedOperation as exc:
             raise JobError(str(exc)) from exc
     content = exp["content"]
+    progress.step("Comparaison avec le dernier export")
     digest = hashlib.sha256(content.encode()).hexdigest()
     size = len(content.encode())
     last = ctx.db.one("SELECT id, sha256 FROM config_exports WHERE device_id=%s AND kind='full' ORDER BY id DESC LIMIT 1",
@@ -473,7 +506,26 @@ def handle_export(ctx: Context, job: dict, payload: dict, device: dict | None) -
             "message": f"Configuration exportée ({size // 1024 or 1} Ko)"}
 
 
+def handle_client_scan(ctx: Context, job: dict, payload: dict, device: dict | None) -> dict:
+    """Analyse d'un device client (lecture seule) ; résultat conservé sur la fiche du client."""
+    from .clientscan import scan
+    client = ctx.db.one("SELECT id, ip, mac, dhcp FROM clients WHERE id=%s", (payload.get("client_id"),))
+    if not client:
+        raise JobError("Client introuvable")
+    if not client["ip"]:
+        raise JobError("Adresse IP du client inconnue : analyse impossible")
+    progress.step(f"Analyse de {client['ip']} : ping, ports, services, noms annoncés, nmap (jusqu'à quelques minutes)")
+    result = scan(client["ip"], payload.get("vendor"), jload(client.get("dhcp"), None))
+    progress.step("Enregistrement du résultat")
+    ctx.db.run("UPDATE clients SET scan=%s, scanned_at=%s WHERE id=%s", (jdump(result), utcnow(), client["id"]))
+    n = len(result["ports"])
+    msg = (f"Analyse terminée : {n} port(s) ouvert(s), système probable {result['os']['name']}"
+           if result["reachable"] else "Client injoignable (éteint, isolé ou filtré par un pare-feu)")
+    return {"message": msg, "reachable": result["reachable"], "ports": n, "os": result["os"]["name"]}
+
+
 HANDLERS: dict[str, Handler] = {
+    "client_scan": handle_client_scan,
     "export": handle_export,
     "port_bounce": handle_port_bounce,
     "firewall_read": handle_firewall_read,
@@ -496,6 +548,17 @@ def run_job(ctx: Context, job: dict[str, Any]) -> tuple[str, dict[str, Any] | No
     handler = HANDLERS.get(job["type"])
     if handler is None:
         return "failed", None, f"Type de tâche inconnu : {job['type']}"
+    status, result, error = _run_handler(ctx, job, handler, payload, device)
+    if status == "done":
+        message = (result or {}).get("message") if isinstance(result, dict) else None
+        progress.step("Terminé" + (f" : {message}" if message else ""))
+    else:
+        progress.error(error or "Échec")
+    return status, result, error
+
+
+def _run_handler(ctx: Context, job: dict, handler: Handler, payload: dict,
+                 device: dict | None) -> tuple[str, dict[str, Any] | None, str | None]:
     try:
         return "done", handler(ctx, job, payload, device), None
     except DeviceUnreachable as exc:

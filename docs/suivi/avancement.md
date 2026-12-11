@@ -1,11 +1,12 @@
 # Avancement
 
-Point d'avancement. Mis à jour : 2026-12-09. Version : **0.2.12091** (`VERSION`), publiée le 09/12.
+Point d'avancement. Mis à jour : 2026-12-11. Version : **0.2.12111** (`VERSION`), publiée le 11/12.
 
 ## Réalisé
 
 ### Inventaire et découverte
 - Découverte depuis le routeur (ARP, DHCP, MNDP / LLDP, CAPsMAN), identification SNMP, fusion des doublons, équipements ignorés restaurables.
+- **10/12** : voisins périmés écartés (port déconnecté, appareil changé de prise) ; ajout à l'inventaire d'un équipement voisin depuis la fiche et le panneau latéral. Découverte derrière les Netgear S350 (voisins LLDP lus en ligne de commande, la LLDP-MIB étant absente). Plug-in Netgear revu : configuration lue en CLI, écriture vérifiée, trunk à PVID taggé. Panneau de port : activation immédiate et redémarrage du port. Découverte des switches parmi les clients d'après le préfixe MAC, rattachés sur la carte d'après la table MAC ; clients vus derrière un switch non adopté rattachés à celui-ci ; annonces LLDP / MNDP vues par une interface VLAN ignorées pour le câblage. Confirmation renforcée proposée quand le garde-fou vient du plug-in. Port déconnecté vidé aussitôt, découverte automatique à la connexion d'un port. Listes réorganisables par glisser-déplacer (ordre conservé par utilisateur). Comware : VLAN d'un trunk affichés et appliqués exactement comme `port trunk permit vlan`. Un équipement décommissionné n'est plus reproposé à partir d'une entrée ARP périmée. Clients derrière un petit switch non géré (voisin LLDP inconnu) situés sur le bon port ; le port tourné vers le routeur ne les déplace plus. Messages de confirmation affichés une seule fois. Adresse IP d'un client choisie selon le VLAN où il est vu, incohérence signalée. Routeur isolé (NAT) : ce qui est derrière lui n'est plus intégré ; zones de routage prévues. Clients d'un switch sans VLAN rattachés au VLAN du port amont. Carte : liaisons orientées, charge des liaisons et liens WAN.
 
 ### Topologie
 - Carte routeur → switches → bornes, positions mémorisées, disposition automatique, liens borne ↔ borne masqués, piles de switches.
@@ -14,6 +15,7 @@ Point d'avancement. Mis à jour : 2026-12-09. Version : **0.2.12091** (`VERSION`
 ### Ports et PoE
 - Face avant, ports combo SFP, VLAN par défaut et VLAN actif (authentification MAC), PoE, voisins, configuration de plusieurs ports, rebond de port.
 - **09/12** : renommage du port (équipement et netManager), compteur dans les lots, indicateur « mise à jour en cours », rafraîchissement automatique à la fin d'une tâche, regroupement des commandes indépendantes sur un même port, ordre VLAN / authentification MAC corrigé, vérification après application (un refus silencieux est détecté).
+- **10/12** : contrôle de liaison (port qui ne reçoit ou n'émet rien, câble suspect) pour tous les plug-ins ; MAC distante des ports connectés ; section *Connexion* du panneau de port avec autorisation RADIUS. Authentification MAC Comware : détection et réparation des réglages globaux manquants (activation, domaine, schéma RADIUS).
 
 ### Plug-ins
 - `mikrotik` (bridge ROS 7, CRS1xx, CAPsMAN), `comware` (HP 5130), `procurve` (HP 2510G), `netgear` (S350 : SNMP en lecture, SSH en écriture), `snmp` générique.
@@ -24,6 +26,7 @@ Point d'avancement. Mis à jour : 2026-12-09. Version : **0.2.12091** (`VERSION`
 ### Clients
 - Filaires et Wi-Fi, classification, hors ligne après 10 minutes puis purge.
 - **09/12** : actions sur un client (autoriser, couper ou rétablir le port, bloquer sur le pare-feu, retirer de la liste) ; état du blocage (appliqué ou à appliquer) ; suppression du blocage.
+- **10/12** : fiche détail d'un client accessible depuis toutes les pages (carte, panneau de switch, équipement, Clients, Authentification réseau, pare-feu) : fabricant, connexion, port, authentification réseau, blocages ; analyse réseau à la demande (ports ouverts, services, noms NetBIOS / mDNS / UPnP, SNMP, système probable). Puis nmap sur le serveur : 1000 ports TCP, UDP, empreinte du système, uptime estimé, scripts de découverte (SMB, RDP…) ; bail DHCP du routeur sur la fiche, dont la classe annoncée par le client. Enregistrement dans Authentification réseau depuis la fiche (formulaire pré-rempli), vérification des écarts (VLAN, état, authentification MAC du port, nom) et modification. Carte : les clients suivent leur switch ou routeur quand on le déplace (sauf ceux placés à la main). Version 0.2.12101 : liste des clients par groupe (comme Authentification réseau), page « Accès réseau » renommée « Authentification réseau ». Sections repliables dans les listes regroupées. Fenêtre de suivi des tâches (avancement en direct) et journal en direct des équipements MikroTik (capacité `log`).
 
 ### VLAN
 - VLAN par MAC via FreeRADIUS, multi-VLAN.
@@ -32,7 +35,7 @@ Point d'avancement. Mis à jour : 2026-12-09. Version : **0.2.12091** (`VERSION`
 ### Wifi
 - SSID dédoublonnés, SSID temporaires, adoption des bornes, QR code de connexion.
 
-### Accès réseau
+### Authentification réseau
 - Endpoints, utilisateurs réseau, groupes d'accès avec couleur et périmètre.
 
 ### Pare-feu

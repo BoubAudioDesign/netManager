@@ -5,6 +5,7 @@ namespace App\Support;
 use App\Models\Device;
 use App\Models\Endpoint;
 use App\Models\NetInterface;
+use App\Models\Vlan;
 
 /** Mise en forme des modèles pour les pages Inertia. */
 class Presenter
@@ -28,6 +29,8 @@ class Presenter
             'credential_id' => $d->credential_id,
             'managed_by_device_id' => $d->managed_by_device_id,
             'is_seed' => $d->is_seed,
+            'isolated' => (bool) $d->isolated,
+            'nat_hint' => \App\Support\RouterIsolation::natHint($d),
             'uptime_seconds' => $d->uptime_seconds,
             'cpu_load' => $d->cpu_load,
             'facts' => $d->facts ?? [],
@@ -42,8 +45,8 @@ class Presenter
     }
 
     /**
-     * Clients découverts, complétés du device déclaré dans « Accès réseau » (même adresse MAC) et de son groupe :
-     * `known` = { name, group, color } ou null si la MAC n'est pas connue.
+     * Clients découverts, complétés du device déclaré dans « Authentification réseau » (même adresse MAC) et de son groupe :
+     * `known` = { id, name, group_id, group, color } ou null si la MAC n'est pas connue.
      *
      * @param  iterable<\App\Models\Client>  $clients
      */
@@ -55,13 +58,50 @@ class Presenter
             ? Endpoint::with('group:id,name,color')->whereIn('mac_norm', $norms)->get(['id', 'name', 'mac_norm', 'group_id'])->keyBy('mac_norm')
             : collect();
 
-        return $clients->map(function ($c) use ($known) {
+        $subnets = self::vlanSubnets();
+
+        return $clients->map(function ($c) use ($known, $subnets) {
             $e = $known[Endpoint::normalizeMac($c->mac)] ?? null;
+            // adresse IP hors du sous-réseau du VLAN où le client est vu : sans doute une ancienne adresse
+            $net = $c->vlan !== null ? ($subnets[(int) $c->vlan] ?? null) : null;
+            $mismatch = $net && $c->ip && ! self::inSubnet($c->ip, $net) ? ['vlan' => (int) $c->vlan, 'subnet' => $net] : null;
 
             return $c->toArray() + ['known' => $e ? [
-                'id' => $e->id, 'name' => $e->name, 'group' => $e->group?->name, 'color' => $e->group?->color,
-            ] : null];
+                'id' => $e->id, 'name' => $e->name, 'group_id' => $e->group_id, 'group' => $e->group?->name, 'color' => $e->group?->color,
+            ] : null, 'ip_mismatch' => $mismatch];
         })->values()->all();
+    }
+
+    /** Sous-réseau (« 192.168.2.0/24 ») de chaque VLAN routé, d'après l'adresse de son interface L3. VLAN 1 exclu
+     *  (par défaut, non taggé : pas le même réseau d'un site à l'autre). */
+    public static function vlanSubnets(): array
+    {
+        static $cache = null;
+        if ($cache !== null) {
+            return $cache;
+        }
+        $cache = [];
+        foreach (Vlan::whereNotNull('l3')->where('vid', '<>', 1)->get(['vid', 'l3']) as $v) {
+            $addr = $v->l3['address'] ?? null;
+            if ($addr && preg_match('#^(\d+\.\d+\.\d+\.\d+)/(\d+)$#', $addr, $m) && (int) $m[2] <= 32) {
+                $mask = (int) $m[2] === 0 ? 0 : (-1 << (32 - (int) $m[2])) & 0xFFFFFFFF;
+                $cache[(int) $v->vid] = long2ip(ip2long($m[1]) & $mask).'/'.$m[2];
+            }
+        }
+
+        return $cache;
+    }
+
+    public static function inSubnet(string $ip, string $cidr): bool
+    {
+        [$net, $bits] = explode('/', $cidr);
+        $ipl = ip2long($ip);
+        if ($ipl === false) {
+            return true; // IPv6 ou adresse non lisible : pas de contrôle
+        }
+        $mask = (int) $bits === 0 ? 0 : (-1 << (32 - (int) $bits)) & 0xFFFFFFFF;
+
+        return ($ipl & $mask) === (ip2long($net) & $mask);
     }
 
     public static function iface(NetInterface $i): array
@@ -92,6 +132,9 @@ class Presenter
             'rx_bps' => $i->rx_bps,
             'tx_bps' => $i->tx_bps,
             'neighbor_name' => $i->neighbor_name,
+            // contrôle de liaison (linkcheck.py) : no_rx = rien reçu de l'appareil, no_tx = rien émis vers lui
+            'link_issue' => in_array($i->link_issue, ['no_rx', 'no_tx'], true) ? $i->link_issue : null, // « ?no_rx » : à confirmer
+            'link_issue_since' => in_array($i->link_issue, ['no_rx', 'no_tx'], true) ? $i->link_issue_since?->toIso8601String() : null,
         ];
     }
 }

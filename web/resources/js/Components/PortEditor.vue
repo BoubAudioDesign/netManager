@@ -1,14 +1,17 @@
 <script setup>
-import { computed, reactive, watch } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
 import { usePage } from '@inertiajs/vue3';
-import { AlertTriangle, ArrowUp, CheckCircle2, Eye, Loader2, RotateCw, Zap } from 'lucide-vue-next';
+import { AlertTriangle, ArrowUp, CheckCircle2, Eye, Loader2, RotateCw, ShieldCheck, ShieldPlus, Zap } from 'lucide-vue-next';
 import Button from './ui/Button.vue';
 import Field from './ui/Field.vue';
 import Toggle from './ui/Toggle.vue';
 import Badge from './ui/Badge.vue';
 import ChangeList from './ChangeList.vue';
+import EndpointForm from './EndpointForm.vue';
 import { bps, speed } from '../lib/format';
-import { http } from '../lib/api';
+import { errorMessage, http } from '../lib/api';
+import { toastError } from '../lib/toasts';
+import { isAsleep, linkIssueText } from '../lib/linkIssue';
 import { runJob, useJobFlow } from '../lib/useJobFlow';
 
 const props = defineProps({
@@ -28,7 +31,6 @@ let snapshot = '';
 function load() {
     Object.assign(form, {
         description: props.port.comment || '',
-        admin_up: props.port.admin_up,
         mac_auth: !!props.port.mac_auth,
         mac_auth_multi_vlan: !!props.port.mac_auth_multi_vlan,
         mode: vlanCapable.value ? props.port.mode : null,
@@ -59,7 +61,6 @@ const poeMaxRange = computed(() => props.device.facts?.poe?.max_power_range_w ||
 
 const dirty = computed(() =>
     form.description.trim() !== (props.port.comment || '').trim() ||
-    form.admin_up !== props.port.admin_up ||
     (macAuthCapable.value && form.mac_auth !== !!props.port.mac_auth) ||
     (multiVlanCapable.value && form.mac_auth_multi_vlan !== !!props.port.mac_auth_multi_vlan) ||
     (props.port.poe_supported && (form.poe_mode !== props.port.poe_mode || form.poe_priority !== props.port.poe_priority ||
@@ -68,6 +69,14 @@ const dirty = computed(() =>
         (form.mode === 'trunk' && [...form.tagged_vlans].sort().join() !== [...props.port.tagged_vlans].sort().join()))),
 );
 
+// Comware : les VLAN d'un trunk sont la liste « port trunk permit vlan », PVID compris s'il y est autorisé
+const permitList = computed(() => !!props.device.facts?.trunk_permit_list);
+function setMode(mode) {
+    // passage d'un port d'accès en trunk : son VLAN (futur PVID) reste autorisé par défaut
+    if (mode === 'trunk' && form.mode !== 'trunk' && permitList.value && !form.tagged_vlans.length) form.tagged_vlans = [Number(form.pvid)];
+    form.mode = mode;
+}
+
 function toggleVlan(vid) {
     const i = form.tagged_vlans.indexOf(vid);
     i >= 0 ? form.tagged_vlans.splice(i, 1) : form.tagged_vlans.push(vid);
@@ -75,6 +84,70 @@ function toggleVlan(vid) {
 
 function preview() {
     flow.preview(() => http.put(`/devices/${props.device.id}/interfaces/${props.port.id}`, { ...form, dry_run: true }));
+}
+
+// ------------------------------------------------------------ appareils branchés et autorisation RADIUS
+const connected = computed(() => props.port.connected || { items: [], total: 0 });
+const EP_STATUS = { active: ['green', 'Autorisé'], disabled: ['gray', 'Désactivé'], expired: ['amber', 'Expiré'] };
+const epOptions = ref(null);
+const epTarget = ref(null); // appareil en cours d'enregistrement
+async function authorize(c) {
+    try {
+        if (!epOptions.value) epOptions.value = (await http.get('/access/options')).data;
+        epTarget.value = c;
+    } catch (e) {
+        toastError(errorMessage(e));
+    }
+}
+const epPreset = computed(() => {
+    const c = epTarget.value;
+    if (!c) return {};
+    return {
+        mac: c.mac, name: c.name || c.ip || '', vlan_vid: c.vlan || (props.port.mac_auth ? null : props.port.pvid) || null,
+        description: `vu sur ${props.device.name} ${props.port.name}`.slice(0, 255),
+    };
+});
+const epSources = computed(() => {
+    const c = epTarget.value;
+    if (!c) return {};
+    return {
+        mac: `adresse vue sur le port${c.source === 'lldp' ? ' (LLDP)' : ''}`, ...(c.name ? { name: c.source === 'lldp' ? 'nom LLDP' : 'nom du client' } : {}),
+        ...(epPreset.value.vlan_vid ? { vlan_vid: c.vlan ? `VLAN actuel (${c.vlan})` : 'VLAN du port' } : {}),
+        description: 'emplacement',
+    };
+});
+
+// activation / désactivation et redémarrage du port : appliqués tout de suite, sans prévisualisation
+const portAction = ref(null); // 'admin' | 'bounce' pendant la tâche
+const adminTarget = ref(null); // état demandé, affiché pendant la tâche
+const portUrl = computed(() => `/devices/${props.device.id}/interfaces/${props.port.id}`);
+const bounceBlocked = computed(() => props.port.is_uplink && !props.port.mac_auth);
+
+async function setAdmin(on) {
+    if (portAction.value) return;
+    if (!on) {
+        const msg = props.port.is_uplink
+            ? `« ${props.port.name} » est un port montant : le désactiver coupe les équipements situés derrière, et l'accès à ce switch s'il passe par ce port. Désactiver quand même ?`
+            : `Désactiver le port ${props.port.name} ? Les appareils branchés perdent le réseau.`;
+        if (!confirm(msg)) return;
+    }
+    portAction.value = 'admin';
+    adminTarget.value = on;
+    const job = await runJob(() => http.put(portUrl.value, { admin_up: on, force: !on && !!props.port.is_uplink, dry_run: false }), {
+        success: `Port ${props.port.name} ${on ? 'activé' : 'désactivé'}.`,
+        pending: () => { portAction.value = null; adminTarget.value = null; },
+    });
+    if (job) emit('applied');
+}
+
+async function bouncePort() {
+    if (portAction.value || !confirm(`Redémarrer le port ${props.port.name} ? Il est coupé 5 secondes puis rallumé ; les appareils branchés se reconnectent.`)) return;
+    portAction.value = 'bounce';
+    const job = await runJob(() => http.post(`${portUrl.value}/bounce`), {
+        success: (j) => j.result?.message || `Port ${props.port.name} redémarré.`,
+        pending: () => (portAction.value = null),
+    });
+    if (job) emit('applied');
 }
 
 const cycling = reactive({ on: false });
@@ -112,10 +185,47 @@ function poeCycle() {
             <template v-if="port.active_vlans?.length">VLAN actif <b class="text-fg">{{ port.active_vlans.join(', ') }}</b> (VLAN par défaut du port : {{ port.pvid }})</template>
             <template v-else>aucun device authentifié, VLAN par défaut {{ port.pvid }}</template>
         </div>
+        <p v-if="port.mac_auth && device.facts?.mac_auth_issue" class="flex gap-2 rounded-lg bg-warn/10 px-3 py-2 text-xs text-warn">
+            <AlertTriangle class="size-4 shrink-0" />
+            <span>{{ device.facts.mac_auth_issue }} Réparation depuis la fiche de l'équipement (encadré en haut de page).</span>
+        </p>
         <div v-if="port.neighbor_name || port.comment" class="text-sm text-muted">
             <span v-if="port.neighbor_name">Raccordé à <b class="text-fg">{{ port.neighbor_name }}</b></span>
             <span v-if="port.comment"> · {{ port.comment }}</span>
         </div>
+        <!-- Connexion : contrôle de liaison et appareils branchés -->
+        <div v-if="port.link_issue" :class="['flex items-start gap-2 rounded-lg border p-3 text-sm', isAsleep(port) ? 'border-warn/40 bg-warn/10 text-warn' : 'border-bad/40 bg-bad/10 text-bad']">
+            <AlertTriangle class="mt-0.5 size-4 shrink-0" />
+            <span>{{ linkIssueText(port) }}{{ isAsleep(port) ? '' : " Vérifiez le câble et l'appareil." }}</span>
+        </div>
+        <section v-if="port.oper_up">
+            <div class="nm-label mb-1.5">Connexion{{ connected.total ? ` (${connected.total})` : '' }}</div>
+            <p v-if="!connected.total" class="text-sm text-muted">
+                Aucune adresse MAC apprise sur ce port{{ port.link_issue === 'no_rx' ? " : l'appareil branché n'envoie rien" : '' }}.
+            </p>
+            <ul v-else class="divide-y divide-line rounded-lg border border-line text-sm">
+                <li v-for="c in connected.items" :key="c.mac" class="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
+                    <span class="nm-mono shrink-0">{{ c.mac }}</span>
+                    <span class="min-w-0 flex-1 truncate">{{ c.endpoint?.name || c.name || '—' }}
+                        <span v-if="c.ip" class="nm-mono text-xs text-muted"> · {{ c.ip }}</span>
+                        <span v-if="c.vlan" class="text-xs text-muted"> · VLAN {{ c.vlan }}</span>
+                        <span v-if="c.source === 'lldp'" class="text-xs text-muted"> · LLDP</span>
+                        <span v-if="c.via_uplink" class="text-xs text-muted"> · derrière</span>
+                    </span>
+                    <Badge v-if="c.endpoint" :tone="EP_STATUS[c.endpoint.status]?.[0] || 'gray'" :title="`Authentification réseau : ${c.endpoint.name}${c.endpoint.vlan ? `, VLAN ${c.endpoint.vlan}` : ''}`">
+                        <ShieldCheck class="mr-0.5 inline size-3" />{{ EP_STATUS[c.endpoint.status]?.[1] || c.endpoint.status }}
+                    </Badge>
+                    <Button v-else-if="canEdit" size="sm" :icon="ShieldPlus" title="Enregistrer cette adresse dans Authentification réseau (RADIUS)"
+                        @click="authorize(c)">Autoriser (RADIUS)</Button>
+                </li>
+            </ul>
+            <p v-if="connected.total > connected.items.length" class="mt-1 text-xs text-muted">
+                {{ connected.items.length }} premières adresses sur {{ connected.total }}.
+            </p>
+            <EndpointForm v-if="epOptions" :open="!!epTarget" :preset="epPreset" :sources="epSources"
+                :users="epOptions.users" :groups="epOptions.groups" :vlans="epOptions.vlans"
+                @close="epTarget = null" @saved="emit('applied')" />
+        </section>
         <div v-if="port.is_uplink" class="flex items-start gap-2 rounded-lg bg-primary-soft p-3 text-xs text-primary">
             <ArrowUp class="mt-0.5 size-4 shrink-0" />
             Port montant / trunk : la désactivation ou la modification des VLAN demandent une confirmation renforcée.
@@ -125,9 +235,20 @@ function poeCycle() {
             <Field label="Nom du port" hint="Enregistré sur l'équipement (description du port) et repris dans netManager ; vide : supprimé">
                 <input v-model="form.description" class="nm-input" maxlength="64" :placeholder="port.name" />
             </Field>
-            <Toggle v-model="form.admin_up" label="Port activé" description="Ouvrir ou fermer le port" />
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <Toggle :model-value="adminTarget ?? port.admin_up" :disabled="!!portAction || !canEdit" label="Port activé"
+                    :description="portAction === 'admin' ? 'Application en cours…' : 'Ouvrir ou fermer le port (appliqué immédiatement)'"
+                    @update:model-value="setAdmin" />
+                <Button v-if="port.physical && port.admin_up" size="sm" :icon="RotateCw" :loading="portAction === 'bounce'"
+                    :disabled="!!portAction || bounceBlocked || !canEdit"
+                    :title="bounceBlocked ? 'Port montant : le couper empêcherait netManager de le rallumer' : 'Couper le port 5 secondes puis le rallumer'"
+                    @click="bouncePort">Redémarrer le port</Button>
+                <p v-if="port.physical && port.admin_up && bounceBlocked" class="w-full text-xs text-muted">
+                    Redémarrage indisponible sur un port montant : une fois coupé, netManager pourrait ne plus joindre le switch pour le rallumer.
+                </p>
+            </div>
             <Toggle v-if="macAuthCapable" v-model="form.mac_auth" label="Authentification MAC (RADIUS)"
-                description="Seuls les devices autorisés (Accès réseau) passent, dans le VLAN qui leur est attribué" />
+                description="Seuls les devices autorisés (Authentification réseau) passent, dans le VLAN qui leur est attribué" />
             <div v-if="multiVlanCapable && form.mac_auth" class="ml-6 border-l border-line pl-4">
                 <Toggle v-model="form.mac_auth_multi_vlan" label="Multi-VLAN"
                     description="Plusieurs devices sur ce port (derrière un petit switch), chacun dans son propre VLAN. Sinon, tous doivent avoir le même VLAN." />
@@ -138,20 +259,38 @@ function poeCycle() {
                 <div class="inline-flex rounded-lg border border-line p-0.5">
                     <button v-for="m in [['access', 'Accès'], ['trunk', 'Trunk']]" :key="m[0]" type="button"
                         :class="['rounded-md px-3 py-1 text-sm', form.mode === m[0] ? 'bg-primary text-white' : 'text-muted hover:text-fg']"
-                        @click="form.mode = m[0]">{{ m[1] }}</button>
+                        @click="setMode(m[0])">{{ m[1] }}</button>
                 </div>
-                <Field :label="form.mode === 'trunk' ? 'VLAN natif (non taggé)' : 'VLAN'">
+                <Field :label="form.mode === 'trunk' ? 'VLAN natif (PVID)' : 'VLAN'">
                     <select v-model.number="form.pvid" class="nm-input">
                         <option v-for="v in vlans" :key="v.vid" :value="v.vid">{{ v.vid }} — {{ v.name }}</option>
                     </select>
                 </Field>
                 <div v-if="form.mode === 'trunk'">
-                    <div class="nm-label">VLAN taggés</div>
+                    <div class="nm-label">{{ permitList ? 'VLAN autorisés (port trunk permit vlan)' : 'VLAN taggés' }}</div>
                     <div class="flex flex-wrap gap-1.5">
                         <button v-for="v in vlans" :key="v.vid" type="button"
                             :class="['rounded-full border px-2.5 py-1 text-xs transition', form.tagged_vlans.includes(v.vid) ? 'border-primary bg-primary-soft text-primary' : 'border-line text-muted hover:text-fg']"
                             @click="toggleVlan(v.vid)">{{ v.vid }} · {{ v.name }}</button>
                     </div>
+                    <p v-if="permitList" :class="['mt-2 text-xs', form.tagged_vlans.includes(Number(form.pvid)) ? 'text-muted' : 'text-warn']">
+                        <template v-if="form.tagged_vlans.includes(Number(form.pvid))">
+                            Le VLAN {{ form.pvid }} (PVID) est autorisé : il passe non taggé, les autres VLAN cochés passent taggés.
+                        </template>
+                        <template v-else>
+                            Le VLAN {{ form.pvid }} (PVID) n'est pas autorisé sur ce trunk : les trames non taggées reçues seront rejetées.
+                            Cochez-le pour les accepter.
+                        </template>
+                    </p>
+                    <p v-else-if="form.tagged_vlans.includes(Number(form.pvid))" class="mt-2 text-xs text-muted">
+                        <template v-if="device.facts?.trunk_tagged_pvid">
+                            VLAN {{ form.pvid }} natif et taggé : les trames non taggées reçues sur ce port vont dans le VLAN {{ form.pvid }},
+                            qui sort taggé ; aucun VLAN ne sort non taggé. Pour un natif non taggé, décochez-le des VLAN taggés.
+                        </template>
+                        <template v-else>
+                            Sur cet équipement, le VLAN natif est toujours non taggé : le VLAN {{ form.pvid }} sera retiré des VLAN taggés.
+                        </template>
+                    </p>
                 </div>
             </div>
             <p v-else class="text-xs text-muted">Port routé (hors bridge) : configuration VLAN non applicable ici.</p>
@@ -191,7 +330,7 @@ function poeCycle() {
                 <div class="flex gap-2"><AlertTriangle class="mt-0.5 size-4 shrink-0" />{{ flow.error.value }}</div>
                 <label v-if="flow.needsForce.value" class="flex items-center gap-2 text-fg">
                     <input v-model="form.force" type="checkbox" class="accent-[var(--nm-primary)]" />
-                    Je confirme la modification de ce port montant
+                    Je confirme la modification de ce port montant, puis « Prévisualiser » à nouveau
                 </label>
             </div>
             <ChangeList v-if="flow.state.value === 'preview' && flow.changes.value.length" :changes="flow.changes.value" />

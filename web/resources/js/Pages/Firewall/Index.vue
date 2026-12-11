@@ -13,6 +13,9 @@ import Toggle from '../../Components/ui/Toggle.vue';
 import Tabs from '../../Components/ui/Tabs.vue';
 import EmptyState from '../../Components/ui/EmptyState.vue';
 import ChangeList from '../../Components/ChangeList.vue';
+import ClientDrawer from '../../Components/ClientDrawer.vue';
+
+const clientMac = ref(null); // fiche détail du client bloqué
 import { ago, dateTime } from '../../lib/format';
 import { http } from '../../lib/api';
 import { runJob, useJobFlow } from '../../lib/useJobFlow';
@@ -460,7 +463,10 @@ const tabs = computed(() => [
                                 <td class="nm-mono text-xs">{{ side(r, 'src') }}</td>
                                 <td class="nm-mono text-xs">{{ side(r, 'dst') }}</td>
                                 <td class="text-xs">{{ proto(r) }}</td>
-                                <td class="max-w-56 truncate text-xs text-muted" :title="r.comment"><Ban v-if="r.client_mac" class="mr-1 inline size-3.5 text-bad" />{{ r.comment }}</td>
+                                <td class="max-w-56 truncate text-xs text-muted" :title="r.comment">
+                                    <button v-if="r.client_mac" class="hover:text-primary hover:underline" title="Fiche détail du client bloqué" @click.stop="clientMac = r.client_mac"><Ban class="mr-1 inline size-3.5 text-bad" />{{ r.comment }}</button>
+                                    <template v-else>{{ r.comment }}</template>
+                                </td>
                                 <td class="whitespace-nowrap text-right">
                                     <span v-if="r.locked" class="mr-1 inline-flex items-center gap-1 text-xs text-warn" :title="`Verrouillée${r.locked_by ? ' par ' + r.locked_by.name : ''}`"><Lock class="size-3.5" /></span>
                                     <template v-if="canOperate && !r.locked">
@@ -821,4 +827,5 @@ const tabs = computed(() => [
             <Button type="submit" form="pg-form" variant="primary" :loading="pg.processing">Enregistrer</Button>
         </template>
     </Modal>
+    <ClientDrawer :client-key="clientMac" @close="clientMac = null" />
 </template>

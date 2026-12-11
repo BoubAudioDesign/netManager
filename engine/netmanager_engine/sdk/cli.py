@@ -5,8 +5,9 @@ import re
 import time
 from typing import Any, Callable, Protocol
 
+from . import progress
 from .models import Neighbor
-from .plugin import ApplyResult, Change, ConnectionInfo, DevicePlugin, DeviceUnreachable, PluginError, UnsupportedOperation
+from .plugin import report_change, ApplyResult, Change, ConnectionInfo, DevicePlugin, DeviceUnreachable, PluginError, UnsupportedOperation
 
 # Messages d'erreur des CLI ProCurve / Comware / 3Com
 ERROR_RE = re.compile(
@@ -73,9 +74,11 @@ class NetmikoSession:
                 self.handle = None
 
     def send_command(self, command: str) -> str:
+        progress.detail(f"> {command}")
         return self.handle.send_command(command, read_timeout=90)
 
     def send_config(self, commands: list[str]) -> str:
+        progress.detail(f"Envoi de {len(commands)} ligne(s) de configuration")
         output = self.handle.send_config_set(commands, read_timeout=90, cmd_verify=False)
         error = find_error(output)
         if error:
@@ -83,6 +86,7 @@ class NetmikoSession:
         return output
 
     def save(self) -> str:
+        progress.detail("Enregistrement de la configuration (save)")
         return self.handle.save_config()
 
 
@@ -310,6 +314,7 @@ class CliPlugin(DevicePlugin):
         changement touchant la configuration globale vide d'abord le lot, puis est replanifié sur l'état réel."""
         if dry_run:
             return super().apply(ops, dry_run=True)
+        progress.step(f"Application de {len(ops)} opération(s)")
         done: list[Change] = []
         planned: list[Change] = []
         batch: list[Change] = []
@@ -333,6 +338,9 @@ class CliPlugin(DevicePlugin):
             touched.clear()
             done.extend(pending)  # pour l'annulation, même si l'envoi échoue en cours de route
             flushes += 1
+            progress.step(f"Envoi de {len(pending)} changement(s) groupé(s)")
+            for ch in pending:
+                report_change(ch)
             timed("envoi", lambda: self.cli.send_config([cmd for ch in pending for cmd in ch.params["commands"]]))
             self.invalidate()
 
@@ -360,14 +368,18 @@ class CliPlugin(DevicePlugin):
                     changes = timed("planification", lambda: self.plan_op(op))  # replanifié sur la configuration à jour
                 for change in changes:
                     planned.append(change)
+                    report_change(change)
                     timed("envoi", lambda: self.execute(change))
                     done.append(change)
             flush()
             if done and self.options.get("verify", True):
+                progress.step("Vérification : relecture de la configuration")
                 timed("verification", lambda: self._verify(ops))
             if done:
+                progress.step("Enregistrement de la configuration")
                 timed("enregistrement", lambda: self.commit(done))
         except Exception as exc:  # noqa: BLE001 - on veut tout attraper pour annuler
+            progress.error(f"Erreur : {exc}")
             rolled_back = self._rollback(done) if done else False
             return ApplyResult(changes=planned, applied=False, rolled_back=rolled_back, error=str(exc),
                                timings={**timings, "sessions": flushes})

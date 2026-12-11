@@ -41,6 +41,7 @@ class SettingsController extends Controller
                 'snmp_trap_host' => (string) (Setting::read('snmp_trap_host') ?: Setting::read('radius_server_ip', '')),
                 'snmp_poll_interval' => (int) Setting::read('snmp_poll_interval', 10),
                 'poll_interval_snmp' => (int) Setting::read('poll_interval_snmp', 900),
+                'link_check_seconds' => (int) Setting::read('link_check_seconds', 30),
             ],
             'snmpDevices' => Device::where('adoption_state', 'managed')->whereNotNull('plugin')->where('role', '!=', 'ap')
                 ->orderBy('name')->get()->map(fn (Device $d) => [
@@ -94,6 +95,7 @@ class SettingsController extends Controller
             'snmp_trap_host' => ['required', 'ip'],
             'snmp_poll_interval' => ['required', 'integer', 'min:5', 'max:300'],
             'poll_interval_snmp' => ['required', 'integer', 'min:300', 'max:86400'],
+            'link_check_seconds' => ['required', 'integer', 'min:10', 'max:3600'],
         ], ['snmp_community.regex' => 'Lettres, chiffres, « . », « - » et « _ » uniquement.']);
 
         $changed = $data['snmp_community'] !== Setting::read('snmp_community')

@@ -107,8 +107,10 @@ def purge_clients(db: Database) -> int:
     days = int(db.setting("client_retention_days", 7) or 0)
     if days <= 0:
         return 0
-    return db.run("DELETE FROM clients WHERE online=0 AND alias IS NULL AND (last_seen_at IS NULL OR last_seen_at < %s)",
-                  (utcnow() - timedelta(days=days),))
+    cutoff = utcnow() - timedelta(days=days)
+    # jamais vu actif (adresse connue par une entrée ARP périmée ou un bail) : compté depuis sa première apparition
+    return db.run("DELETE FROM clients WHERE online=0 AND alias IS NULL AND (last_seen_at < %s OR "
+                  "(last_seen_at IS NULL AND (first_seen_at IS NULL OR first_seen_at < %s)))", (cutoff, cutoff))
 
 
 def housekeeping(db: Database, state: dict) -> None:
@@ -124,6 +126,10 @@ def housekeeping(db: Database, state: dict) -> None:
     if removed:
         log.info("%s adresse(s) d'équipement retirée(s) des clients", removed)
     db.run("DELETE FROM net_jobs WHERE finished_at < %s", (now - timedelta(days=30),))
+    try:  # avancement des tâches : utile pendant et juste après la tâche seulement
+        db.run("DELETE FROM net_job_events WHERE created_at < %s", (now - timedelta(days=2),))
+    except Exception:  # noqa: BLE001 - table absente avant la migration
+        pass
     state["last_housekeeping"] = time.time()
 
 

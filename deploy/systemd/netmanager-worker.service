@@ -11,6 +11,9 @@ WorkingDirectory=@APP@/engine
 ExecStart=@APP@/engine/.venv/bin/python -m netmanager_engine.worker
 Restart=always
 RestartSec=5
+# sockets bruts pour nmap (analyse d'un client : scan SYN, UDP, empreinte du système) ; rien d'autre
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
 NoNewPrivileges=true
 ProtectSystem=full
 PrivateTmp=true

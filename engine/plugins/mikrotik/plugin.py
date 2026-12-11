@@ -40,11 +40,57 @@ def arp_active(row: dict[str, Any]) -> bool:
             and ros_bool(row.get("dynamic", True)))
 
 
+def nat_rules(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Règles de NAT source actives (masquerade / src-nat) : le routeur cache un réseau local derrière son adresse."""
+    return [{"action": r.get("action"), "out_interface": r.get("out-interface") or r.get("out-interface-list"),
+             "src_address": r.get("src-address")}
+            for r in rows if r.get("chain") == "srcnat" and r.get("action") in ("masquerade", "src-nat")
+            and not ros_bool(r.get("disabled", False))]
+
+
+def _log_id(row: dict[str, Any]) -> int:
+    """Identifiant d'une entrée de /log (« *1A2B », croissant jusqu'au redémarrage)."""
+    try:
+        return int(str(row.get(".id", "")).lstrip("*"), 16)
+    except ValueError:
+        return -1
+
+
+def _log_level(topics: str) -> str:
+    t = set(topics.split(","))
+    if t & {"critical", "error"}:
+        return "error"
+    if "warning" in t:
+        return "warn"
+    if "debug" in t:
+        return "debug"
+    return "info"
+
+
+def parse_log(rows: list[dict[str, Any]], cursor: str | None, limit: int) -> dict[str, Any]:
+    """Entrées de /log postérieures au curseur (identifiant de la dernière entrée déjà lue)."""
+    rows = sorted((r for r in rows if _log_id(r) >= 0), key=_log_id)
+    last = _log_id(rows[-1]) if rows else None
+    after = int(cursor) if cursor and str(cursor).lstrip("-").isdigit() else None
+    if after is not None and last is not None and after > last:
+        after = None  # identifiants repartis de zéro (redémarrage) : on recommence par les dernières entrées
+    new = [r for r in rows if after is None or _log_id(r) > after]
+    new = new[-limit:]
+    entries = [{
+        "id": str(_log_id(r)),
+        "time": str(r.get("time", "")),
+        "topics": str(r.get("topics", "")),
+        "level": _log_level(str(r.get("topics", ""))),
+        "message": str(r.get("message", "")),
+    } for r in new]
+    return {"entries": entries, "cursor": str(last) if last is not None else cursor}
+
+
 class MikrotikPlugin(DevicePlugin):
     name = "mikrotik"
     capabilities = frozenset({
         Capability.DISCOVERY, Capability.PORTS, Capability.VLANS, Capability.TRUNK,
-        Capability.POE, Capability.MAC_VLAN, Capability.WIFI,
+        Capability.POE, Capability.MAC_VLAN, Capability.WIFI, Capability.LOG,
     })
 
     def __init__(self, conn: ConnectionInfo, options: dict[str, Any] | None = None,
@@ -63,6 +109,10 @@ class MikrotikPlugin(DevicePlugin):
         self.ros.close()
 
     # ---------------------------------------------------------------- lecture
+    def read_log(self, cursor: str | None = None, limit: int = 200) -> dict[str, Any]:
+        """Journal en mémoire du routeur (/log) ; lu en entier puis filtré (1000 lignes par défaut sur RouterOS)."""
+        return parse_log(self.ros.print("/log"), cursor, limit)
+
     def facts(self) -> DeviceFacts:
         if self._facts is not None:
             return self._facts
@@ -140,7 +190,12 @@ class MikrotikPlugin(DevicePlugin):
             mac = r.get("active-mac-address") or r.get("mac-address")
             if ip and mac:
                 out.append(DhcpLease(ip=ip, mac=str(mac).upper(), hostname=r.get("host-name") or None,
-                                     status=r.get("status")))
+                                     status=r.get("status"),
+                                     class_id=(r.get("class-id") or "").strip("\x00 ") or None,
+                                     client_id=r.get("active-client-id") or r.get("client-id") or None,
+                                     server=r.get("active-server") or r.get("server") or None,
+                                     dynamic=str(r.get("dynamic")).lower() == "true" if r.get("dynamic") is not None else None,
+                                     expires_after=r.get("expires-after") or None, last_seen=r.get("last-seen") or None))
         return out
 
     def addresses(self) -> list[IpAddress]:
@@ -180,6 +235,8 @@ class MikrotikPlugin(DevicePlugin):
             wan_interface=self.wan_interface(),
         )
         # couche 3 des VLAN (interfaces VLAN, adresses, DHCP) : le routeur est maître, netManager en garde une image
+        # NAT source (masquerade / src-nat) : routeur à isoler du reste du réseau (proposé dans l'interface)
+        state.facts.extra["nat"] = nat_rules(safe(lambda: self.ros.print("/ip/firewall/nat"), []))
         l3 = safe(lambda: VlanL3(self).state(), [])
         if l3:
             state.facts.extra["l3"] = l3

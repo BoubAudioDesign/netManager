@@ -5,6 +5,7 @@ import { AlertTriangle, Ban, Cable, CheckCircle2, Clock, Eye, HelpCircle, Laptop
 import Modal from '../../Components/ui/Modal.vue';
 import Button from '../../Components/ui/Button.vue';
 import ChangeList from '../../Components/ChangeList.vue';
+import ClientDrawer from '../../Components/ClientDrawer.vue';
 import { errorMessage, http, pollJob } from '../../lib/api';
 import { toastError, toastSuccess } from '../../lib/toasts';
 import { useJobFlow } from '../../lib/useJobFlow';
@@ -12,12 +13,15 @@ import Card from '../../Components/ui/Card.vue';
 import Tabs from '../../Components/ui/Tabs.vue';
 import EmptyState from '../../Components/ui/EmptyState.vue';
 import Toggle from '../../Components/ui/Toggle.vue';
+import OrderReset from '../../Components/ui/OrderReset.vue';
 import SortTh from '../../Components/ui/SortTh.vue';
+import SectionRow from '../../Components/ui/SectionRow.vue';
+import { useCollapse } from '../../lib/useCollapse';
 import { useSort } from '../../lib/useSort';
 import { ago } from '../../lib/format';
 import { useAutoRefresh } from '../../lib/useAutoRefresh';
 
-const props = defineProps({ clients: Array, firewalls: { type: Array, default: () => [] } });
+const props = defineProps({ clients: Array, firewalls: { type: Array, default: () => [] }, groups: { type: Array, default: () => [] } });
 const page = usePage();
 const canOperate = computed(() => ['operator', 'admin'].includes(page.props.auth?.user?.role));
 const tab = ref('all');
@@ -27,6 +31,7 @@ useAutoRefresh(['clients', 'firewalls'], { ms: 10000, paused: () => !!selectedId
 
 // ------------------------------------------------------------ actions sur un client
 const selectedId = ref(null);
+const detailId = ref(null); // fiche détail (clic sur la ligne, tous les rôles) ; les actions s'ouvrent depuis la fiche
 const sel = computed(() => props.clients.find((c) => c.id === selectedId.value) || null);
 const displayName = (c) => c.alias || c.known?.name || c.hostname || 'Inconnu';
 const block = reactive({ device: null, action: 'drop', input: true, busy: false });
@@ -96,16 +101,37 @@ const tabs = computed(() => [
     { key: 'wifi', label: 'Wifi', count: base.value.filter((c) => c.connection === 'wifi').length },
     { key: 'wired', label: 'Filaires', count: base.value.filter((c) => c.connection === 'wired').length },
 ]);
+// filtre par groupe (même approche que la page Authentification réseau) : '' tous, id d'un groupe,
+// 'none' déclaré sans groupe, 'unknown' non déclaré
+const grp = ref('');
+const groupOf = (id) => props.groups.find((g) => g.id === id);
+const inGroup = (c) => grp.value === ''
+    || (grp.value === 'unknown' ? !c.known : grp.value === 'none' ? c.known && !groupOf(c.known.group_id) : c.known?.group_id === Number(grp.value));
 const list = computed(() => {
     const s = q.value.trim().toLowerCase();
     return base.value.filter((c) =>
-        (tab.value === 'all' || c.connection === tab.value) &&
+        (tab.value === 'all' || c.connection === tab.value) && inGroup(c) &&
         (!s || [c.hostname, c.alias, c.known?.name, c.known?.group, c.ip, c.mac, c.ssid, c.device?.name].some((v) => v && String(v).toLowerCase().includes(s))));
 });
 const sort = useSort(list, 'clients', {
     name: (c) => c.alias || c.known?.name || c.hostname,
     place: (c) => [c.device?.name, c.connection === 'wifi' ? c.ssid : c.interface_name].filter(Boolean).join(' · '),
     seen: (c) => (c.online ? Number.MAX_SAFE_INTEGER : Date.parse(c.last_seen_at) || null),
+}, { reorder: true });
+// « Tous les groupes » : une section par groupe (ordre alphabétique), puis « Sans groupe » et « Non déclarés » ;
+// clients par nom dans chaque section, sauf si une colonne de tri est choisie ou un ordre manuel enregistré
+const nameCollator = new Intl.Collator('fr', { numeric: true, sensitivity: 'base' });
+const grouped = computed(() => grp.value === '');
+const fold = useCollapse('clients', { expandWhen: () => q.value.trim() });
+const sections = computed(() => {
+    if (!grouped.value) return [{ key: 'all', rows: sort.rows.value }];
+    const k = sort.key.value;
+    const rows = !k && !sort.manual.value ? [...list.value].sort((a, b) => nameCollator.compare(displayName(a), displayName(b))) : sort.rows.value;
+    const out = [...props.groups].sort((a, b) => nameCollator.compare(a.name, b.name))
+        .map((g) => ({ key: g.id, label: g.name, color: g.color, rows: rows.filter((c) => c.known?.group_id === g.id) }));
+    out.push({ key: 'none', label: 'Sans groupe', color: '#94a3b8', rows: rows.filter((c) => c.known && !groupOf(c.known.group_id)) });
+    out.push({ key: 'unknown', label: 'Non déclarés', color: null, rows: rows.filter((c) => !c.known) });
+    return out.filter((x) => x.rows.length);
 });
 const icons = { wifi: Wifi, wired: Cable, unknown: HelpCircle };
 
@@ -118,24 +144,38 @@ function signalTone(s) {
 <template>
     <Head title="Clients" />
     <Card flush>
-        <template #title>
+        <div class="flex flex-wrap items-center gap-3 px-4 pt-2">
+            <Tabs v-model="tab" class="flex-1" :tabs="tabs" />
+        </div>
+        <div class="flex flex-wrap items-center gap-2 p-3">
             <div class="relative">
                 <Search class="pointer-events-none absolute left-2.5 top-2.5 size-4 text-muted" />
                 <input v-model="q" class="nm-input w-72 pl-8" placeholder="Nom, IP, MAC, SSID, équipement…" />
             </div>
-        </template>
-        <template #actions><Toggle v-model="onlineOnly" label="En ligne uniquement" /></template>
-        <div class="px-4 pt-2"><Tabs v-model="tab" :tabs="tabs" /></div>
+            <select v-model="grp" class="nm-input w-auto">
+                <option value="">Tous les groupes</option>
+                <option v-for="g in groups" :key="g.id" :value="String(g.id)">{{ g.name }}</option>
+                <option value="none">Sans groupe</option>
+                <option value="unknown">Non déclarés</option>
+            </select>
+            <div class="flex-1" />
+            <Toggle v-model="onlineOnly" label="En ligne uniquement" />
+        </div>
         <div class="overflow-x-auto">
             <table v-if="list.length" class="nm-table">
+                <OrderReset :sort="sort" />
                 <thead><tr>
                     <SortTh :sort="sort" k="name">Client</SortTh><SortTh :sort="sort" k="ip">Adresse IP</SortTh>
                     <SortTh :sort="sort" k="mac">MAC</SortTh><SortTh :sort="sort" k="place">Connecté à</SortTh>
                     <SortTh :sort="sort" k="vlan">VLAN</SortTh><SortTh :sort="sort" k="signal">Signal</SortTh>
                     <SortTh :sort="sort" k="tx_rate">Débit</SortTh><SortTh :sort="sort" k="seen">Vu</SortTh><th />
                 </tr></thead>
-                <tbody>
-                    <tr v-for="c in sort.rows.value" :key="c.id" :class="[!c.online && 'opacity-55', canOperate && 'clickable']" @click="openClient(c)">
+                <tbody v-for="sec in sections" :key="sec.key">
+                    <SectionRow v-if="grouped" :colspan="9" :label="sec.label" :count="sec.rows.length" :color="sec.color"
+                        :collapsed="fold.isCollapsed(sec.key)" @toggle="fold.toggle(sec.key)" @toggle-all="fold.toggleAll(sections.map((x) => x.key))">
+                        <template v-if="!sec.color" #icon><HelpCircle class="size-3 text-muted" /></template>
+                    </SectionRow>
+                    <tr v-for="c in (grouped && fold.isCollapsed(sec.key) ? [] : sec.rows)" :key="c.id" v-bind="sort.dragRow(c)" :class="[!c.online && 'opacity-55', 'clickable']" title="Fiche détail" @click="detailId = c.id">
                         <td :style="c.known ? { boxShadow: `inset 3px 0 0 ${c.known.color || 'var(--color-primary)'}` } : null">
                             <div class="flex items-center gap-2.5">
                                 <component :is="icons[c.connection] || Laptop" class="size-4 text-muted" />
@@ -145,12 +185,18 @@ function signalTone(s) {
                                     <Loader2 v-if="c.blocks.some(isApplying)" class="size-3 animate-spin" /><Ban v-else class="size-3" />
                                     {{ c.blocks.some(isApplying) ? 'Blocage en cours' : c.blocks.every((b) => blockState(b) === 'applied') ? 'Bloqué' : 'Blocage à appliquer' }}
                                 </span>
-                                <span v-if="c.known?.group" class="inline-flex items-center gap-1 text-xs text-muted">
+                                <span v-if="c.known?.group && !grouped" class="inline-flex items-center gap-1 text-xs text-muted">
                                     <span class="size-2 rounded-full" :style="{ background: c.known.color }" />{{ c.known.group }}
                                 </span>
                             </div>
                         </td>
-                        <td class="nm-mono">{{ c.ip || '—' }}</td>
+                        <td class="nm-mono">
+                            <span v-if="c.ip_mismatch" class="text-warn"
+                                  :title="`Adresse hors du sous-réseau du VLAN ${c.ip_mismatch.vlan} (${c.ip_mismatch.subnet}) : sans doute une ancienne adresse, corrigée à la prochaine collecte du routeur`">
+                                {{ c.ip }} ⚠
+                            </span>
+                            <template v-else>{{ c.ip || '—' }}</template>
+                        </td>
                         <td class="nm-mono">{{ c.mac }}</td>
                         <td @click.stop>
                             <Link v-if="c.device" :href="`/devices/${c.device.id}`" class="hover:text-primary">{{ c.device.name }}</Link>
@@ -183,9 +229,9 @@ function signalTone(s) {
                 <span v-if="sel.device"> · {{ sel.device.name }} · {{ sel.connection === 'wifi' ? sel.ssid : sel.interface_name }}</span>
             </p>
 
-            <!-- Accès réseau -->
+            <!-- Authentification réseau -->
             <section class="space-y-2">
-                <div class="nm-label">Accès réseau (RADIUS)</div>
+                <div class="nm-label">Authentification réseau (RADIUS)</div>
                 <div v-if="sel.known" class="flex flex-wrap items-center gap-2">
                     <span class="inline-flex items-center gap-1.5"><ShieldCheck class="size-4 text-ok" />Autorisé sous « {{ sel.known.name }} »</span>
                     <span v-if="sel.known.group" class="inline-flex items-center gap-1 text-xs text-muted">
@@ -306,4 +352,12 @@ function signalTone(s) {
             <Button @click="selectedId = null">Fermer</Button>
         </template>
     </Modal>
+    <ClientDrawer :client-key="detailId" @close="detailId = null">
+        <template v-if="canOperate" #footer>
+            <Button variant="primary" :icon="Power" :disabled="!props.clients.some((x) => x.id === detailId)"
+                @click="() => { const c = props.clients.find((x) => x.id === detailId); detailId = null; if (c) openClient(c); }">
+                Actions (blocage, port, accès…)
+            </Button>
+        </template>
+    </ClientDrawer>
 </template>

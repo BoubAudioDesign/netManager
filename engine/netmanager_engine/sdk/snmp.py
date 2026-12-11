@@ -11,6 +11,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
 
+from . import progress
 from .cli import looks_ap, looks_infra, mikrotik_board, norm_mac
 from .models import DeviceFacts, DeviceState, Interface, MacEntry, Neighbor, Vlan
 from .plugin import (
@@ -159,6 +160,7 @@ class PysnmpSession:
         return self.loop.run_until_complete(run())
 
     def walk(self, oid: str) -> dict[str, Any]:
+        progress.detail(f"SNMP : lecture de la table {oid}")
         hl = self._hl()
 
         async def run() -> dict[str, Any]:
@@ -174,6 +176,7 @@ class PysnmpSession:
         return self.loop.run_until_complete(run())
 
     def set(self, varbinds: list[list[Any]]) -> None:
+        progress.detail(f"SNMP : écriture de {len(varbinds)} valeur(s)")
         hl = self._hl()
         from pysnmp.proto.rfc1902 import Integer32, OctetString, Unsigned32
 
@@ -323,7 +326,8 @@ class SnmpSwitchPlugin(DevicePlugin):
     def invalidate(self) -> None:
         self._walks.clear()
 
-    def model(self) -> SwitchModel:
+    def port_maps(self) -> tuple[dict[int, str], dict[int, int]]:
+        """({ifIndex: nom}, {port de pont: ifIndex}) d'après IF-MIB / BRIDGE-MIB."""
         names = {int(k): text(v) for k, v in self.w("ifName").items() if k.isdigit()}
         for k, v in self.w("ifDescr").items():
             if k.isdigit() and not names.get(int(k)):
@@ -332,6 +336,10 @@ class SnmpSwitchPlugin(DevicePlugin):
         bp_to_if = {int(k): int(v) for k, v in self.w("basePortIfIndex").items() if k.isdigit()}
         if not bp_to_if:  # pas de BRIDGE-MIB : port de pont = ifIndex des ports physiques
             bp_to_if = {i: i for i, t in types.items() if t in PHYSICAL_IFTYPES}
+        return names, bp_to_if
+
+    def model(self) -> SwitchModel:
+        names, bp_to_if = self.port_maps()
         egress = {int(k): v for k, v in self.w("vlanStaticEgress").items() if k.isdigit()}
         untagged = {int(k): v for k, v in self.w("vlanStaticUntagged").items() if k.isdigit()}
         vlan_names = {int(k): text(v) for k, v in self.w("vlanStaticName").items() if k.isdigit()}

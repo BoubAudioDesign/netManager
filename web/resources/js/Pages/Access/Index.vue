@@ -1,21 +1,27 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue';
 import { Head, router, useForm, usePage } from '@inertiajs/vue3';
-import { CheckCircle2, Eye, EyeOff, KeyRound, Laptop, Plus, RotateCw, Search, ShieldCheck, Trash2, UserPlus, Users, XCircle } from 'lucide-vue-next';
+import { CheckCircle2, Eye, EyeOff, Info, KeyRound, Laptop, Plus, RotateCw, Search, ShieldCheck, Trash2, UserPlus, Users, XCircle } from 'lucide-vue-next';
 import Card from '../../Components/ui/Card.vue';
 import Button from '../../Components/ui/Button.vue';
 import Badge from '../../Components/ui/Badge.vue';
 import Tabs from '../../Components/ui/Tabs.vue';
 import Modal from '../../Components/ui/Modal.vue';
 import Field from '../../Components/ui/Field.vue';
-import Toggle from '../../Components/ui/Toggle.vue';
 import EmptyState from '../../Components/ui/EmptyState.vue';
+import OrderReset from '../../Components/ui/OrderReset.vue';
 import SortTh from '../../Components/ui/SortTh.vue';
+import SectionRow from '../../Components/ui/SectionRow.vue';
+import { useCollapse } from '../../lib/useCollapse';
 import { useSort } from '../../lib/useSort';
-import { ago, dateTime, isoToLocal, localToIso } from '../../lib/format';
+import { ago, dateTime } from '../../lib/format';
 import { http } from '../../lib/api';
 import { runJob } from '../../lib/useJobFlow';
 import VlanSelect from '../../Components/VlanSelect.vue';
+import ClientDrawer from '../../Components/ClientDrawer.vue';
+import EndpointForm from '../../Components/EndpointForm.vue';
+
+const clientMac = ref(null); // fiche détail du device (par adresse MAC)
 
 const props = defineProps({
     tab: String, endpoints: Array, users: Array, log: Array, vlans: Array, known: Array, radius: Object, prefill: Object,
@@ -64,49 +70,26 @@ const filteredEndpoints = computed(() => {
 // ------------------------------------------------------------ devices
 const epModal = ref(false);
 const epEditing = ref(null);
-const ep = useForm({ name: '', mac: '', network_user_id: null, group_id: null, vlan_vid: null, enabled: true, expires_at: '', description: '' });
+const epPreset = ref({});
 function openEndpoint(e = null, preset = {}) {
     epEditing.value = e;
-    ep.clearErrors();
-    Object.assign(ep, e
-        ? { name: e.name, mac: e.mac, network_user_id: e.network_user_id, group_id: e.group_id, vlan_vid: e.vlan_vid, enabled: e.enabled, expires_at: isoToLocal(e.expires_at), description: e.description || '' }
-        : { name: '', mac: '', network_user_id: null, group_id: epGroup.value && epGroup.value !== 'none' ? Number(epGroup.value) : null,
-            vlan_vid: null, enabled: true, expires_at: '', description: '', ...preset });
-    if (!e) prefillEndpoint(ep.group_id);
+    epPreset.value = e ? {} : { group_id: epGroup.value && epGroup.value !== 'none' ? Number(epGroup.value) : null, ...preset };
     epModal.value = true;
-}
-// nouveau device : VLAN et validité pré-remplis d'après le groupe choisi (un device existant n'est jamais modifié)
-function prefillEndpoint(groupId) {
-    const g = groupOf(groupId);
-    if (!g || epEditing.value) return;
-    if (g.default_vlan_vid) ep.vlan_vid = g.default_vlan_vid;
-    if (g.default_expiry_days) {
-        const d = new Date(Date.now() + g.default_expiry_days * 86400000);
-        ep.expires_at = isoToLocal(d.toISOString());
-    }
-}
-function pickKnown() {
-    const k = props.known.find((c) => c.mac.toUpperCase() === ep.mac.toUpperCase());
-    if (k && !ep.name) ep.name = k.hostname || k.ip || '';
-}
-function saveEndpoint() {
-    ep.transform((d) => ({ ...d, expires_at: localToIso(d.expires_at) }));
-    const opts = { preserveScroll: true, onSuccess: () => (epModal.value = false) };
-    epEditing.value ? ep.put(`/access/endpoints/${epEditing.value.id}`, opts) : ep.post('/access/endpoints', opts);
 }
 function deleteEndpoint(e) {
     if (confirm(`Retirer l'autorisation de « ${e.name} » (${e.mac}) ?`)) router.delete(`/access/endpoints/${e.id}`, { preserveScroll: true });
 }
 const endpointSort = useSort(filteredEndpoints, 'access-endpoints', {
     user: 'user_name', vlan: 'effective_vlan', auth: 'last_auth_at', group: (e) => groupOf(e.group_id)?.name || '',
-});
+}, { reorder: true });
 // « Tous les groupes » : une section par groupe (ordre alphabétique, « Sans groupe » en dernier), devices par nom
 // dans chaque section — sauf si une autre colonne de tri est choisie, qui s'applique alors dans chaque section
 const nameCollator = new Intl.Collator('fr', { numeric: true, sensitivity: 'base' });
 const endpointsGrouped = computed(() => epGroup.value === '' && props.groups.length > 0);
+const epFold = useCollapse('access-endpoints', { expandWhen: () => q.value.trim() });
 const endpointSections = computed(() => {
     const k = endpointSort.key.value;
-    const rows = !k || k === 'group'
+    const rows = (!k && !endpointSort.manual.value) || k === 'group'
         ? [...filteredEndpoints.value].sort((a, b) => nameCollator.compare(a.name || '', b.name || ''))
         : endpointSort.rows.value;
     if (!endpointsGrouped.value) return [{ key: 'all', group: null, rows: endpointSort.rows.value }];
@@ -121,12 +104,11 @@ const userGroup = ref('');
 const filteredUsers = computed(() => props.users.filter((u) => userGroup.value === '' || (userGroup.value === 'none' ? !u.group_id : u.group_id === Number(userGroup.value))));
 const userSort = useSort(() => filteredUsers.value, 'access-users', {
     contact: (u) => u.email || u.phone, group: (u) => groupOf(u.group_id)?.name || '',
-});
+}, { reorder: true });
 const logSort = useSort(() => props.log, 'access-log', {
     device: (l) => byNorm.value[l.mac_norm]?.name, nas: (l) => l.nas_identifier || l.nas_ip,
     vlan: (l) => (l.vlan && l.vlan !== '0' ? Number(l.vlan) : null),
 });
-const userVlan = computed(() => props.users.find((u) => u.id === ep.network_user_id)?.default_vlan_vid);
 
 // ------------------------------------------------------------ utilisateurs
 const userModal = ref(false);
@@ -164,7 +146,7 @@ onMounted(() => {
 </script>
 
 <template>
-    <Head title="Accès réseau" />
+    <Head title="Authentification réseau" />
     <div class="space-y-5">
         <div v-if="!radius.configured" class="rounded-xl border border-warn/40 bg-warn/10 p-4 text-sm text-warn">
             Le serveur RADIUS n'est pas encore configuré : relancez <code class="nm-mono">deploy/install.sh</code> sur le serveur.
@@ -197,19 +179,15 @@ onMounted(() => {
                 </div>
                 <div class="overflow-x-auto">
                     <table v-if="filteredEndpoints.length" class="nm-table">
+                        <OrderReset :sort="endpointSort" />
                         <thead><tr><SortTh :sort="endpointSort" k="name">Device</SortTh><SortTh :sort="endpointSort" k="mac">Adresse MAC</SortTh>
                             <SortTh :sort="endpointSort" k="user">Utilisateur</SortTh><SortTh :sort="endpointSort" k="group">Groupe</SortTh><SortTh :sort="endpointSort" k="vlan">VLAN</SortTh>
                             <SortTh :sort="endpointSort" k="status">État</SortTh><SortTh :sort="endpointSort" k="auth">Dernière authentification</SortTh><th /></tr></thead>
                         <tbody v-for="sec in endpointSections" :key="sec.key">
-                            <tr v-if="endpointsGrouped">
-                                <td colspan="8" class="bg-surface-2 py-1.5 text-xs font-semibold">
-                                    <span class="inline-flex items-center gap-1.5">
-                                        <span class="size-2.5 rounded-full" :style="{ background: sec.group?.color || '#94a3b8' }" />{{ sec.group?.name || sec.label }}
-                                        <span class="font-normal text-muted">({{ sec.rows.length }})</span>
-                                    </span>
-                                </td>
-                            </tr>
-                            <tr v-for="e in sec.rows" :key="e.id" :class="canOperate && 'clickable'" @click="canOperate && openEndpoint(e)">
+                            <SectionRow v-if="endpointsGrouped" :colspan="8" :label="sec.group?.name || sec.label" :count="sec.rows.length"
+                                :color="sec.group?.color || '#94a3b8'" :collapsed="epFold.isCollapsed(sec.key)"
+                                @toggle="epFold.toggle(sec.key)" @toggle-all="epFold.toggleAll(endpointSections.map((x) => x.key))" />
+                            <tr v-for="e in (endpointsGrouped && epFold.isCollapsed(sec.key) ? [] : sec.rows)" :key="e.id" v-bind="endpointSort.dragRow(e)" :class="canOperate && 'clickable'" @click="canOperate && openEndpoint(e)">
                                 <td><div class="font-medium">{{ e.name }}</div><div v-if="e.description" class="text-xs text-muted">{{ e.description }}</div></td>
                                 <td class="nm-mono">{{ e.mac }}</td>
                                 <td>{{ e.user_name || '—' }}</td>
@@ -232,6 +210,7 @@ onMounted(() => {
                                     <span v-else class="text-muted">jamais</span>
                                 </td>
                                 <td class="text-right" @click.stop>
+                                    <Button size="sm" variant="ghost" :icon="Info" title="Fiche détail" @click="clientMac = e.mac" />
                                     <Button v-if="canOperate" size="sm" variant="ghost" :icon="Trash2" title="Supprimer" @click="deleteEndpoint(e)" />
                                 </td>
                             </tr>
@@ -255,10 +234,11 @@ onMounted(() => {
                 </div>
                 <div class="overflow-x-auto">
                     <table v-if="filteredUsers.length" class="nm-table">
+                        <OrderReset :sort="userSort" />
                         <thead><tr><SortTh :sort="userSort" k="name">Nom</SortTh><SortTh :sort="userSort" k="contact">Contact</SortTh><SortTh :sort="userSort" k="group">Groupe</SortTh>
                             <SortTh :sort="userSort" k="default_vlan_vid">VLAN par défaut</SortTh><SortTh :sort="userSort" k="endpoints_count">Devices</SortTh><th /></tr></thead>
                         <tbody>
-                            <tr v-for="u in userSort.rows.value" :key="u.id" :class="canOperate && 'clickable'" @click="canOperate && openUser(u)">
+                            <tr v-for="u in userSort.rows.value" :key="u.id" v-bind="userSort.dragRow(u)" :class="canOperate && 'clickable'" @click="canOperate && openUser(u)">
                                 <td class="font-medium">{{ u.name }}</td>
                                 <td class="text-muted">{{ [u.email, u.phone].filter(Boolean).join(' · ') || '—' }}</td>
                                 <td>
@@ -289,7 +269,7 @@ onMounted(() => {
                             <td>{{ dateTime(String(l.created_at).replace(' ', 'T') + 'Z') }}</td>
                             <td><span :class="['inline-flex items-center gap-1', l.result === 'accept' ? 'text-ok' : 'text-bad']">
                                 <component :is="l.result === 'accept' ? CheckCircle2 : XCircle" class="size-4" />{{ l.result === 'accept' ? 'Accepté' : 'Refusé' }}</span></td>
-                            <td class="nm-mono">{{ fmtMac(l.mac_norm) || l.username }}</td>
+                            <td class="nm-mono"><button v-if="l.mac_norm" class="hover:text-primary hover:underline" title="Fiche détail" @click="clientMac = fmtMac(l.mac_norm)">{{ fmtMac(l.mac_norm) }}</button><template v-else>{{ l.username }}</template></td>
                             <td>{{ byNorm[l.mac_norm]?.name || '' }}<Badge v-if="!byNorm[l.mac_norm]" tone="amber">inconnu</Badge></td>
                             <td class="nm-mono">{{ l.nas_identifier || l.nas_ip }}</td>
                             <td class="nm-mono">{{ l.nas_port || '—' }}</td>
@@ -327,40 +307,8 @@ onMounted(() => {
         </Card>
     </div>
 
-    <Modal :open="epModal" :title="epEditing ? epEditing.name : 'Autoriser un device'" @close="epModal = false">
-        <form id="ep-form" class="grid gap-4 sm:grid-cols-2" @submit.prevent="saveEndpoint">
-            <Field label="Adresse MAC" :error="ep.errors.mac" hint="Tous formats acceptés (00:11:22…, 0011.2233…, 001122…)">
-                <input v-model="ep.mac" list="known-macs" class="nm-input nm-mono" required @change="pickKnown" />
-                <datalist id="known-macs">
-                    <option v-for="k in known" :key="k.mac" :value="k.mac">{{ k.hostname || k.ip }}</option>
-                </datalist>
-            </Field>
-            <Field label="Nom" :error="ep.errors.name"><input v-model="ep.name" class="nm-input" required /></Field>
-            <Field label="Utilisateur">
-                <select v-model="ep.network_user_id" class="nm-input">
-                    <option :value="null">— Aucun —</option>
-                    <option v-for="u in users" :key="u.id" :value="u.id">{{ u.name }}</option>
-                </select>
-            </Field>
-            <Field v-if="groups.length" label="Groupe" :hint="!epEditing && groupOf(ep.group_id) ? 'VLAN et validité pré-remplis d\'après le groupe' : ''">
-                <select v-model="ep.group_id" class="nm-input" @change="prefillEndpoint(ep.group_id)">
-                    <option :value="null">— Aucun —</option>
-                    <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}</option>
-                </select>
-            </Field>
-            <Field label="VLAN attribué" :hint="!ep.vlan_vid && userVlan ? `Vide : VLAN ${userVlan} de l'utilisateur` : 'Vide : VLAN du port'">
-                <VlanSelect v-model="ep.vlan_vid" :vlans="vlans" :editable="canOperate"
-                    :placeholder="userVlan ? `Celui de l'utilisateur (${userVlan})` : 'Aucun (VLAN du port)'" />
-            </Field>
-            <Field label="Expiration" hint="Vide : permanent"><input v-model="ep.expires_at" type="datetime-local" class="nm-input" /></Field>
-            <Field label="Description"><input v-model="ep.description" class="nm-input" /></Field>
-            <div class="sm:col-span-2"><Toggle v-model="ep.enabled" label="Autorisé" description="Désactiver pour bloquer temporairement le device" /></div>
-        </form>
-        <template #footer>
-            <Button @click="epModal = false">Annuler</Button>
-            <Button type="submit" form="ep-form" variant="primary" :loading="ep.processing">Enregistrer</Button>
-        </template>
-    </Modal>
+    <EndpointForm :open="epModal" :endpoint="epEditing" :preset="epPreset" :users="users" :groups="groups" :vlans="vlans"
+        :known="known" @close="epModal = false" />
 
     <Modal :open="userModal" :title="userEditing ? userEditing.name : 'Nouvel utilisateur'" @close="userModal = false">
         <form id="nu-form" class="grid gap-4 sm:grid-cols-2" @submit.prevent="saveUser">
@@ -413,4 +361,5 @@ onMounted(() => {
             </Button>
         </template>
     </Modal>
+    <ClientDrawer :client-key="clientMac" @close="clientMac = null" />
 </template>

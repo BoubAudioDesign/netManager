@@ -112,8 +112,30 @@ class ComwarePlugin(CliPlugin):
             driver=f"comware{ver.get('major') or ''}",
             extra={"mac_auth_supported": (ver.get("major") or 0) >= 7,
                    "mac_auth_multi_vlan_supported": (ver.get("major") or 0) >= 7, "poe": self.poe_info(),
-                   "snmp_configurable": True, "config_save": True},
+                   "mac_auth_issue": self.mac_auth_issue(self.config()),
+                   "snmp_configurable": True, "config_save": True,
+                   # VLAN d'un trunk = liste « port trunk permit vlan », PVID compris s'il y est autorisé
+                   "trunk_permit_list": True},
         )
+
+    @staticmethod
+    def mac_auth_issue(cfg: ComwareConfig) -> str | None:
+        """Prérequis globaux manquants alors que des ports sont en authentification MAC : sans eux, le switch
+        n'envoie aucune requête RADIUS (ports configurés mais inopérants, devices laissés dans le VLAN du port)."""
+        if not any(i.mac_auth for i in cfg.interfaces.values()):
+            return None
+        missing = []
+        if not cfg.mac_auth_global:
+            missing.append("authentification MAC désactivée globalement (« mac-authentication »)")
+        if MAC_AUTH_SCHEME not in cfg.radius_schemes:
+            missing.append(f"schéma RADIUS « {MAC_AUTH_SCHEME} » absent")
+        if MAC_AUTH_SCHEME not in cfg.domains:
+            missing.append(f"domaine « {MAC_AUTH_SCHEME} » absent")
+        if cfg.mac_auth_domain != MAC_AUTH_SCHEME:
+            missing.append(f"domaine d'authentification MAC différent de « {MAC_AUTH_SCHEME} »")
+        if not missing:
+            return None
+        return "Ports en authentification MAC inopérants : " + " ; ".join(missing) + "."
 
     # ------------------------------------------------------------ PoE
     def _model_has_poe(self) -> bool:
@@ -239,7 +261,7 @@ class ComwarePlugin(CliPlugin):
                 mode=("routed" if mgmt else "trunk" if ic.link_type in ("trunk", "hybrid") and not ic.multi_vlan
                       else "access") if physical else "none",
                 pvid=ic.pvid if physical and not mgmt else None,
-                tagged_vlans=sorted(ic.tagged) if physical else [],
+                tagged_vlans=sorted(ic.permitted) if physical else [],
                 is_uplink=name in uplinks,
                 mac_auth=ic.mac_auth,
                 mac_auth_multi_vlan=ic.mac_auth and ic.multi_vlan,
@@ -258,7 +280,9 @@ class ComwarePlugin(CliPlugin):
         cfg = self.config()
         out = []
         for vid in sorted(cfg.vlans):
-            untagged = sorted(n for n, i in cfg.interfaces.items() if is_physical(n) and i.pvid == vid)
+            # PVID d'un trunk non autorisé (absent de « port trunk permit vlan ») : le VLAN n'y passe pas
+            untagged = sorted(n for n, i in cfg.interfaces.items() if is_physical(n) and i.pvid == vid
+                              and (i.link_type != "trunk" or vid in i.trunk_permit))
             tagged = sorted(n for n, i in cfg.interfaces.items() if vid in i.tagged)
             out.append(Vlan(vid=vid, name=cfg.vlans[vid], tagged=tagged, untagged=untagged))
         return out
@@ -284,6 +308,7 @@ class ComwarePlugin(CliPlugin):
             "poe.cycle": self.op_poe_cycle,
             "poe.global": self.op_poe_global,
             "port.set_mac_auth": self.op_set_mac_auth,
+            "mac_auth.ensure": self.op_mac_auth_ensure,
             "snmp.configure": self.op_snmp_configure,
         }
 
@@ -307,7 +332,8 @@ class ComwarePlugin(CliPlugin):
         multi_now = ic.multi_vlan
         multi = enabled and bool(op["multi_vlan"] if op.get("multi_vlan") is not None else multi_now)
         if ic.mac_auth == enabled and multi == multi_now:
-            return []
+            # port déjà dans l'état voulu : seuls les prérequis globaux peuvent manquer (perdus au redémarrage…)
+            return self.op_mac_auth_ensure(op) if enabled else []
         if enabled and ic.link_type != "access" and not multi_now:
             raise PluginError(f"{name} est en trunk : passez-le en accès avant d'activer l'authentification MAC")
 
@@ -335,28 +361,51 @@ class ComwarePlugin(CliPlugin):
         if not enabled:
             return [cli_change(f"{name} : authentification MAC désactivée", on, off)]
         mode = " multi-VLAN" if multi else ""
-        if ic.mac_auth:  # seul le mode change
+        if not ic.mac_auth:
+            self._guard(name, op.get("force"), cfg)
+        cmds, global_rb, server, secret = self._mac_auth_globals(cfg, op)
+        if ic.mac_auth and not cmds:  # seul le mode change
             return [cli_change(f"{name} : authentification MAC{mode or ' VLAN unique'}", on, off)]
-        self._guard(name, op.get("force"), cfg)
-        server, secret = radius_params(op)
+        label = f" (RADIUS {server})" if server else ""
+        return [cli_change(f"{name} : authentification MAC{mode or ('' if not ic.mac_auth else ' VLAN unique')}{label}",
+                           cmds + on, off + global_rb, mask=[secret] if secret else None)]
+
+    def _mac_auth_globals(self, cfg: ComwareConfig, op: dict[str, Any]) -> tuple[list[str], list[str], str | None, str | None]:
+        """Prérequis globaux de l'authentification MAC : schéma RADIUS, domaine, domaine par défaut de
+        l'authentification MAC et activation globale. Seuls les éléments absents sont ajoutés.
+        Retourne (commandes, annulation dans l'ordre inverse, serveur, secret à masquer)."""
         cmds: list[str] = []
-        global_rb: list[str] = []  # annulation dans l'ordre inverse de la création
+        rb: list[str] = []
+        server = secret = None
         if MAC_AUTH_SCHEME not in cfg.radius_schemes:
+            server, secret = radius_params(op)
             cmds += [f"radius scheme {MAC_AUTH_SCHEME}", f"primary authentication {server} key simple {secret}",
                      "user-name-format without-domain", "quit"]
-            global_rb.insert(0, f"undo radius scheme {MAC_AUTH_SCHEME}")
+            rb.insert(0, f"undo radius scheme {MAC_AUTH_SCHEME}")
         if MAC_AUTH_SCHEME not in cfg.domains:
             cmds += [f"domain {MAC_AUTH_SCHEME}", f"authentication lan-access radius-scheme {MAC_AUTH_SCHEME}",
                      f"authorization lan-access radius-scheme {MAC_AUTH_SCHEME}", "accounting lan-access none", "quit"]
-            global_rb.insert(0, f"undo domain {MAC_AUTH_SCHEME}")
+            rb.insert(0, f"undo domain {MAC_AUTH_SCHEME}")
         if cfg.mac_auth_domain != MAC_AUTH_SCHEME:
             cmds.append(f"mac-authentication domain {MAC_AUTH_SCHEME}")
-            global_rb.insert(0, "undo mac-authentication domain")
+            rb.insert(0, "undo mac-authentication domain" if cfg.mac_auth_domain is None
+                      else f"mac-authentication domain {cfg.mac_auth_domain}")
         if not cfg.mac_auth_global:
             cmds.append("mac-authentication")
-            global_rb.insert(0, "undo mac-authentication")
-        cmds += on
-        return [cli_change(f"{name} : authentification MAC{mode} (RADIUS {server})", cmds, off + global_rb, mask=[secret])]
+            rb.insert(0, "undo mac-authentication")
+        if server is None and cmds:
+            server = (op.get("radius") or {}).get("server")
+        return cmds, rb, server, secret
+
+    def op_mac_auth_ensure(self, op: dict[str, Any]) -> list[Change]:
+        """Rétablit les prérequis globaux de l'authentification MAC (activation globale, domaine, schéma RADIUS),
+        par exemple perdus au redémarrage d'un switch dont la configuration n'avait pas été enregistrée.
+        Ne touche à aucun port."""
+        cmds, rb, _server, secret = self._mac_auth_globals(self.config(), op)
+        if not cmds:
+            return []
+        return [cli_change("Authentification MAC : réglages globaux (activation, domaine netmanager)", cmds, rb,
+                           mask=[secret] if secret else None)]
 
     def op_snmp_configure(self, op: dict[str, Any]) -> list[Change]:
         """Supervision temps réel : agent SNMP v2c, communauté en lecture seule, traps vers netManager."""
@@ -469,11 +518,13 @@ class ComwarePlugin(CliPlugin):
         self._guard(name, op.get("force"), cfg)
         if ic.multi_vlan:
             raise PluginError(f"{name} est en authentification MAC multi-VLAN : désactivez ce mode avant de passer en trunk")
+        # « vlans » : liste exacte « port trunk permit vlan » ; le PVID n'y est ajouté que s'il est coché (sinon les
+        # trames non taggées sont rejetées), comme dans la configuration du switch
         vids = {int(v) for v in op.get("vlans", [])}
         native = int(op["native"]) if op.get("native") else None
         pvid = native or (ic.trunk_pvid if ic.link_type == "trunk" else 1)
-        wanted = vids | ({native} if native else set())
-        pre, rb_vlans = self._ensure_vlans(cfg, wanted)
+        wanted = set(vids)
+        pre, rb_vlans = self._ensure_vlans(cfg, wanted | {pvid})
 
         if ic.link_type == "trunk":
             add, remove = wanted - ic.trunk_permit, ic.trunk_permit - wanted
@@ -496,9 +547,11 @@ class ComwarePlugin(CliPlugin):
             port_cmds += _permit(wanted) + [f"port trunk pvid vlan {pvid}"]
             rb_cmds = _block(name, self._restore(ic) + (["mac-authentication"] if ic.mac_auth else []))
         label = ", ".join(map(str, sorted(vids))) or "—"
+        if pvid not in wanted:
+            label += f" — PVID {pvid} non autorisé : trames non taggées rejetées"
         if ic.link_type != "trunk" and ic.mac_auth:
             label += " — authentification MAC désactivée (incompatible avec un trunk)"
-        return [cli_change(f"{name} : trunk VLAN {label}" + (f" (natif {native})" if native else ""),
+        return [cli_change(f"{name} : trunk VLAN {label}" + (f" (PVID {native})" if native else ""),
                            pre + (_block(name, port_cmds) if port_cmds else []), rb_cmds + rb_vlans)]
 
     def op_vlan_propagate(self, op: dict[str, Any]) -> list[Change]:

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Client;
 use App\Models\ConfigExport;
 use App\Models\Credential;
 use App\Models\Device;
@@ -9,8 +10,10 @@ use App\Models\Endpoint;
 use App\Models\NetJob;
 use App\Models\Vlan;
 use App\Support\Jobs;
+use App\Support\Plugins;
 use App\Support\Presenter;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 
@@ -45,15 +48,48 @@ class DeviceController extends Controller
         ]);
     }
 
+    /** Fenêtre « Journal en direct » (ouverte à part, sans le menu) ; équipements dont le plug-in a la capacité « log ». */
+    public function logWindow(Device $device)
+    {
+        abort_unless(Plugins::supports($device->plugin, 'log'), 404, 'Cet équipement ne propose pas de journal en temps réel.');
+
+        return Inertia::render('Devices/Log', ['device' => $device->only('id', 'name', 'host', 'plugin', 'model')]);
+    }
+
+    /** Nouvelles entrées du journal de l'équipement, lues par le moteur (connexion gardée ouverte entre deux lectures). */
+    public function logFeed(Request $request, Device $device)
+    {
+        abort_unless(Plugins::supports($device->plugin, 'log'), 404);
+        try {
+            $response = Http::timeout(20)->get(rtrim(config('netmanager.engine_url'), '/')."/devices/{$device->id}/log", array_filter([
+                'cursor' => $request->query('cursor'),
+                'limit' => min(1000, max(1, (int) $request->query('limit', 200))),
+            ], fn ($v) => $v !== null && $v !== ''));
+        } catch (\Throwable $e) {
+            return response()->json(['message' => 'Moteur injoignable : '.$e->getMessage()], 502);
+        }
+        if (! $response->ok()) {
+            return response()->json(['message' => $response->json('detail') ?: 'Lecture du journal impossible'], $response->status() >= 500 ? 502 : 422);
+        }
+
+        return response()->json($response->json());
+    }
+
     private function details(Device $device): array
     {
         $device->load(['interfaces', 'neighbors.remoteDevice:id,name,role', 'credential:id,name', 'controller:id,name']);
+        // voisin sur un port déconnecté depuis la dernière synchronisation (trap / sondage) : périmé, masqué
+        $down = $device->interfaces->where('oper_up', false)->pluck('name')->all();
+        $device->setRelation('neighbors', $device->neighbors->reject(fn ($n) => in_array($n->interface_name, $down, true))->values());
+        $neighborIps = Client::whereIn('mac', $device->neighbors->pluck('remote_mac')->filter()->all())->pluck('ip', 'mac');
         $clients = $device->clients()->where('online', true)->orderBy('interface_name')->get();
         $active = self::activeVlans($device, $clients);
         $endpoints = self::endpointNames($device, $clients);
+        $connected = self::connected($device, $clients, $neighborIps);
 
         return [
             'device' => Presenter::device($device) + [
+                'capabilities' => Plugins::capabilities($device->plugin),
                 'credential' => $device->credential?->name,
                 'controller' => $device->controller?->only('id', 'name'),
             ],
@@ -61,11 +97,13 @@ class DeviceController extends Controller
                 ->map(fn ($i) => [
                     'active_vlans' => ! $i->mac_auth ? [] : ($i->active_vlans ?? $active[$i->name] ?? []),
                     'endpoint_names' => $endpoints[$i->name] ?? [],
+                    'connected' => $connected[$i->name] ?? ['items' => [], 'total' => 0],
                 ] + Presenter::iface($i))
                 ->values(),
             'neighbors' => $device->neighbors->map(fn ($n) => [
                 'interface' => $n->interface_name, 'identity' => $n->remote_identity, 'address' => $n->remote_address,
                 'mac' => $n->remote_mac, 'board' => $n->remote_board, 'platform' => $n->remote_platform,
+                'client_ip' => $n->remote_mac ? ($neighborIps[$n->remote_mac] ?? null) : null,
                 'remote_interface' => $n->remote_interface,
                 'device' => $n->remoteDevice?->only('id', 'name', 'role'),
             ])->values(),
@@ -149,6 +187,8 @@ class DeviceController extends Controller
             'role' => ['required', Rule::in(['router', 'switch', 'ap', 'other'])],
             'credential_id' => ['nullable', 'exists:credentials,id'],
             'is_seed' => ['boolean'],
+            // routeur isolé (NAT) : ce qui est derrière lui n'est pas intégré au reste du réseau
+            'isolated' => ['boolean'],
         ];
     }
 
@@ -173,8 +213,19 @@ class DeviceController extends Controller
         if (! empty($data['is_seed'])) {
             Device::where('is_seed', true)->where('id', '!=', $device->id)->update(['is_seed' => false]);
         }
+        $isolating = ! empty($data['isolated']) && ! $device->isolated;
         $device->update($data);
         Jobs::audit('device.update', $device->name, $data);
+        if ($isolating) {
+            $purged = \App\Support\RouterIsolation::purge($device);
+            Jobs::audit('device.isolate', $device->name, $purged);
+            if ($device->plugin) {
+                Jobs::dispatch('collect', $device);
+            }
+
+            return back()->with('success', "Équipement isolé : {$purged['clients']} client(s) et "
+                .count($purged['vlans_deleted'])." VLAN propre(s) à ce routeur retirés.");
+        }
 
         return back()->with('success', 'Équipement mis à jour.');
     }
@@ -252,6 +303,45 @@ class DeviceController extends Controller
         return back()->with('success', "« {$device->name} » remis en attente d'adoption.");
     }
 
+    /**
+     * Ajoute à l'inventaire un équipement vu en voisin (LLDP / CDP / MNDP) sur un port de $device.
+     * Avec un plug-in : fiche « à adopter » (identifiants testés à l'adoption). Sans plug-in : simple
+     * fiche d'inventaire, suivie par la carte et le test de joignabilité.
+     */
+    public function addNeighbor(Request $request, Device $device)
+    {
+        $data = $request->validate([
+            'interface' => ['required', 'string', 'max:64'],
+            'mac' => ['nullable', 'string', 'max:17'],
+            'name' => ['required', 'string', 'max:255'],
+            'host' => ['required', 'string', 'max:255'],
+            'role' => ['required', Rule::in(['router', 'switch', 'ap', 'other'])],
+            'plugin' => ['nullable', Rule::in(self::PLUGINS)],
+        ]);
+        $mac = ! empty($data['mac']) ? strtoupper($data['mac']) : null;
+        $existing = Device::when($mac, fn ($q) => $q->where('mac', $mac)->orWhere('host', $data['host']), fn ($q) => $q->where('host', $data['host']))->first();
+        if ($existing) {
+            return response()->json(['message' => "Déjà dans l'inventaire : « {$existing->name} ».", 'device' => $existing->only('id', 'name')], 422);
+        }
+        $neighbor = $device->neighbors()->where('interface_name', $data['interface'])
+            ->when($mac, fn ($q) => $q->where('remote_mac', $mac))->first();
+
+        $new = Device::create([
+            'name' => $data['name'], 'host' => $data['host'], 'mac' => $mac, 'role' => $data['role'],
+            'plugin' => $data['plugin'] ?? null, 'model' => $neighbor?->remote_board, 'os_version' => $neighbor?->remote_version,
+            'adoption_state' => ! empty($data['plugin']) ? 'pending' : 'managed', 'status' => 'unknown',
+        ]);
+        $neighbor?->update(['remote_device_id' => $new->id]);
+        Jobs::audit('device.create', $new->name, $data + ['from_neighbor_of' => $device->name]);
+
+        return response()->json([
+            'device' => $new->only('id', 'name', 'adoption_state'),
+            'message' => $new->adoption_state === 'pending'
+                ? "« {$new->name} » ajouté, à adopter pour le gérer."
+                : "« {$new->name} » ajouté à l'inventaire.",
+        ]);
+    }
+
     public function ignore(Device $device)
     {
         $device->update(['adoption_state' => 'ignored']);
@@ -281,6 +371,21 @@ class DeviceController extends Controller
         return response()->json(['job' => $job]);
     }
 
+    /**
+     * Rétablit les réglages globaux de l'authentification MAC (activation globale, domaine, schéma RADIUS),
+     * signalés manquants par le plug-in (facts.mac_auth_issue). Aucun port n'est modifié.
+     */
+    public function macAuth(Request $request, Device $device)
+    {
+        abort_unless($device->facts['mac_auth_supported'] ?? false, 422, 'Authentification MAC non prise en charge pour cet équipement.');
+        $job = Jobs::dispatch('apply', $device, [
+            'ops' => [['op' => 'mac_auth.ensure']],
+            'dry_run' => $request->boolean('dry_run', true),
+        ]);
+
+        return response()->json(['job' => $job]);
+    }
+
     public function position(Request $request, Device $device)
     {
         $data = $request->validate(['x' => ['required', 'numeric'], 'y' => ['required', 'numeric']]);
@@ -290,7 +395,48 @@ class DeviceController extends Controller
     }
 
     /**
-     * Noms des devices déclarés dans « Accès réseau » vus sur chaque port d'accès
+     * Appareils branchés sur chaque port : adresses MAC apprises (clients en ligne) et voisins LLDP / CDP,
+     * avec leur enregistrement éventuel dans Authentification réseau. Au plus 30 par port (ports montants).
+     *
+     * @return array<string, array{items: list<array<string, mixed>>, total: int}>
+     */
+    private static function connected(Device $device, $clients, $neighborIps): array
+    {
+        $rows = [];
+        foreach ($clients->where('connection', 'wired') as $c) {
+            if ($c->interface_name) {
+                $rows[$c->interface_name][$c->mac] = [
+                    'client_id' => $c->id, 'mac' => $c->mac, 'name' => $c->alias ?: $c->hostname, 'ip' => $c->ip,
+                    'vlan' => $c->vlan, 'source' => 'mac', 'via_uplink' => (bool) $c->via_uplink,
+                ];
+            }
+        }
+        foreach ($device->neighbors as $n) {
+            if ($n->remote_mac && ! isset($rows[$n->interface_name][$n->remote_mac])) {
+                $rows[$n->interface_name][$n->remote_mac] = [
+                    'client_id' => null, 'mac' => $n->remote_mac, 'name' => $n->remote_identity, 'ip' => $n->remote_address ?: ($neighborIps[$n->remote_mac] ?? null),
+                    'vlan' => null, 'source' => 'lldp', 'via_uplink' => false,
+                ];
+            }
+        }
+        $norms = collect($rows)->flatten(1)->map(fn ($r) => Endpoint::normalizeMac($r['mac']))->filter()->unique()->values()->all();
+        $known = $norms ? Endpoint::whereIn('mac_norm', $norms)->get()->keyBy('mac_norm') : collect();
+
+        $out = [];
+        foreach ($rows as $port => $list) {
+            $items = array_map(function ($r) use ($known) {
+                $e = $known[Endpoint::normalizeMac($r['mac'])] ?? null;
+
+                return $r + ['endpoint' => $e ? ['id' => $e->id, 'name' => $e->name, 'status' => $e->status(), 'vlan' => $e->effectiveVlan()] : null];
+            }, array_values($list));
+            $out[$port] = ['items' => array_slice($items, 0, 30), 'total' => count($items)];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Noms des devices déclarés dans « Authentification réseau » vus sur chaque port d'accès
      * (clients de la table MAC et voisins LLDP/CDP), par port.
      *
      * @return array<string, list<string>>
@@ -327,7 +473,7 @@ class DeviceController extends Controller
 
     /**
      * VLAN actifs par port en authentification MAC, quand le plug-in ne lit pas les sessions de l'équipement :
-     * VLAN appris dans la table MAC du switch, à défaut le VLAN attribué au device autorisé (Accès réseau).
+     * VLAN appris dans la table MAC du switch, à défaut le VLAN attribué au device autorisé (Authentification réseau).
      *
      * @return array<string, list<int>>
      */

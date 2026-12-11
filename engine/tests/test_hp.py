@@ -379,7 +379,8 @@ def test_comware_collect(registry):
     assert g1.poe_power_w == 4.4 and g1.poe_mode == "auto-on" and g1.rx_bytes == 15126 and g1.mac == "38:22:D6:AA:BB:01"
     assert not by["GigabitEthernet1/0/2"].admin_up
     g3 = by["GigabitEthernet1/0/3"]
-    assert g3.mode == "trunk" and g3.tagged_vlans == [10, 20] and g3.pvid == 1 and g3.comment == "Borne-salon"
+    # liste exacte « port trunk permit vlan 1 10 20 », PVID 1 compris
+    assert g3.mode == "trunk" and g3.tagged_vlans == [1, 10, 20] and g3.pvid == 1 and g3.comment == "Borne-salon"
     x = by["Ten-GigabitEthernet1/0/49"]
     assert x.type == "sfp-plus" and x.speed_mbps == 10000 and x.is_uplink
     assert by["GigabitEthernet1/0/4"].poe_mode == "off" and not by["GigabitEthernet1/0/4"].is_uplink
@@ -401,14 +402,26 @@ def test_comware_access(registry):
 
 def test_comware_trunk(registry):
     p, _ = make(registry, "comware", CW, CW_INVALID)
-    [ch] = p.plan([{"op": "port.set_trunk", "interface": "GigabitEthernet1/0/1", "vlans": [10, 20], "native": 1}])
+    [ch] = p.plan([{"op": "port.set_trunk", "interface": "GigabitEthernet1/0/1", "vlans": [1, 10, 20], "native": 1}])
     assert ch.params["commands"] == ["interface GigabitEthernet1/0/1", "port link-type trunk",
                                      "port trunk permit vlan 1 10 20", "port trunk pvid vlan 1", "quit"]
+    # PVID non coché : non autorisé, comme dans la configuration (trames non taggées rejetées)
+    [ch] = p.plan([{"op": "port.set_trunk", "interface": "GigabitEthernet1/0/1", "vlans": [10, 20], "native": 1}])
+    assert ch.params["commands"] == ["interface GigabitEthernet1/0/1", "port link-type trunk", "undo port trunk permit vlan 1",
+                                     "port trunk permit vlan 10 20", "port trunk pvid vlan 1", "quit"]
+    assert "PVID 1 non autorisé" in ch.description
     with pytest.raises(GuardrailError):
-        p.plan([{"op": "port.set_trunk", "interface": "GigabitEthernet1/0/3", "vlans": [10, 30], "native": 1}])
-    [ch] = p.plan([{"op": "port.set_trunk", "interface": "GigabitEthernet1/0/3", "vlans": [10, 30], "native": 1, "force": True}])
+        p.plan([{"op": "port.set_trunk", "interface": "GigabitEthernet1/0/3", "vlans": [1, 10, 30], "native": 1}])
+    [ch] = p.plan([{"op": "port.set_trunk", "interface": "GigabitEthernet1/0/3", "vlans": [1, 10, 30], "native": 1, "force": True}])
     assert ch.params["commands"] == ["vlan 30", "quit", "interface GigabitEthernet1/0/3", "port trunk permit vlan 30",
                                      "undo port trunk permit vlan 20", "quit"]
+    # cas de SW-MAIN-2 g48 : PVID 130 également autorisé dans la liste
+    [ch] = p.plan([{"op": "port.set_trunk", "interface": "GigabitEthernet1/0/3", "vlans": [1, 10, 20, 130], "native": 130,
+                    "force": True}])
+    assert ch.params["commands"][-4:] == ["interface GigabitEthernet1/0/3", "port trunk permit vlan 130",
+                                          "port trunk pvid vlan 130", "quit"]
+    assert p.plan([{"op": "port.set_trunk", "interface": "GigabitEthernet1/0/3", "vlans": [1, 10, 20], "native": 1,
+                    "force": True}]) == []  # déjà dans cet état : rien à faire
 
 
 def test_comware_propagate_and_poe(registry):

@@ -92,6 +92,12 @@ class DhcpLease:
     mac: str
     hostname: str | None = None
     status: str | None = None
+    class_id: str | None = None  # option 60 (vendor class) : indice du système (« MSFT 5.0 », « android-dhcp-13 »…)
+    client_id: str | None = None
+    server: str | None = None
+    dynamic: bool | None = None
+    expires_after: str | None = None
+    last_seen: str | None = None
 
 
 @dataclass

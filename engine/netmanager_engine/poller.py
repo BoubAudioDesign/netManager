@@ -16,12 +16,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from . import crypto
+from . import crypto, linkcheck
 from .config import get_settings
 from .db import Database, jload, utcnow
 from .sdk import ConnectionInfo
 from .sdk.snmp import OID, PETH_STATUS, PysnmpSession, sub, text
-from .sync import InfraMacs, record_wired
+from .sync import InfraMacs, clear_ports, flat_client_vlan, record_wired, root_ports
 
 log = logging.getLogger("netmanager.poller")
 
@@ -41,6 +41,9 @@ def _stop(*_args: object) -> None:
     _running = False
 
 
+LINK_UP_DELAY = 45  # s : délai avant la découverte qui suit la connexion d'un port
+
+
 @dataclass
 class Memory:
     """État conservé entre deux sondages d'un équipement."""
@@ -53,6 +56,8 @@ class Memory:
     fdb_at: float = 0.0
     fails: int = 0
     ok_once: bool = False
+    discover_at: float = 0.0  # collecte + découverte prévue après la connexion d'un port (0 : aucune)
+    linked_up: set[str] = field(default_factory=set)  # ports connectés depuis la dernière découverte
 
 
 class Poller:
@@ -74,7 +79,8 @@ class Poller:
 
     def targets(self) -> list[dict[str, Any]]:
         return self.db.all(
-            "SELECT id, name, host, plugin, credential_id, snmp_state, status, poll_requested_at "
+            "SELECT id, name, host, plugin, credential_id, snmp_state, status, poll_requested_at, isolated, "
+            "JSON_EXTRACT(facts, '$.flat_vlan.vid') AS flat_vlan "
             "FROM devices WHERE adoption_state='managed' AND host IS NOT NULL "
             "AND (snmp_state IS NOT NULL OR plugin IN ('netgear','snmp')) "
             "AND (reachable IS NULL OR reachable=1)"
@@ -220,8 +226,9 @@ class Poller:
     def store(self, db: Database, dev: dict[str, Any], mem: Memory, data: dict[str, Any]) -> None:
         now = utcnow()
         rows = {r["name"]: r for r in db.all(
-            "SELECT id, name, physical, is_uplink, mac_auth, poe_supported, rx_bytes, tx_bytes, rx_bps, tx_bps "
+            "SELECT id, name, physical, oper_up, is_uplink, mac_auth, poe_supported, rx_bytes, tx_bytes, rx_bps, tx_bps "
             "FROM interfaces WHERE device_id=%s", (dev["id"],))}
+        went_down: list[str] = []
         if_by_name = {name: ifx for ifx, name in mem.names.items()}
         t = data["t"]
         stats: list[tuple[int, int, int]] = []
@@ -241,6 +248,11 @@ class Poller:
                 mem.counters[ifx] = (rx, tx, t)
             if not up:
                 rx_bps = tx_bps = 0 if prev else rx_bps
+            if row["physical"] and row["oper_up"] is not None and bool(row["oper_up"]) != up:
+                if up:
+                    mem.linked_up.add(name)
+                else:
+                    went_down.append(name)
             sets = {"oper_up": up, "admin_up": data["admin"].get(ifx, 1) == 1,
                     "speed_mbps": (data["speed"].get(ifx) or None) if up else None,
                     "rx_bytes": rx, "tx_bytes": tx, "rx_bps": rx_bps, "tx_bps": tx_bps}
@@ -253,6 +265,8 @@ class Poller:
                    (*sets.values(), now, row["id"]))
             if row["physical"] and prev and rx_bps is not None and tx_bps is not None:
                 stats.append((row["id"], rx_bps, tx_bps))
+        linkcheck.evaluate(db, dev["id"], now)
+        self.link_events(db, dev, mem, went_down)
         if stats and time.time() - mem.stats_at >= STATS_EVERY:
             mem.stats_at = time.time()
             for iid, rxb, txb in stats:
@@ -260,7 +274,8 @@ class Poller:
                        (iid, now, rxb, txb))
 
         if data["fdb"]:
-            self.store_fdb(db, dev, mem, rows, data["fdb"], now)
+            if not dev.get("isolated"):  # routeur isolé : clients de son réseau local ignorés
+                self.store_fdb(db, dev, mem, rows, data["fdb"], now)
 
         db.run("UPDATE devices SET status='online', last_seen_at=%s, uptime_seconds=COALESCE(%s, uptime_seconds), "
                "snmp_state='ok', snmp_error=NULL, snmp_polled_at=%s, "
@@ -270,6 +285,26 @@ class Poller:
             db.enqueue("collect", dev["id"])  # de retour : collecte complète sans attendre
         mem.fails, mem.ok_once = 0, True
 
+    def link_events(self, db: Database, dev: dict[str, Any], mem: Memory, went_down: list[str]) -> None:
+        """Changement d'état des ports. Déconnecté : le port est vidé aussitôt (voisins, équipements vus,
+        clients). Connecté : collecte complète avec découverte, après LINK_UP_DELAY secondes pour laisser le
+        nouvel équipement s'annoncer (LLDP toutes les 30 s) ; plusieurs ports connectés à la suite → une seule."""
+        if went_down:
+            mem.linked_up -= set(went_down)
+            clear_ports(db, dev["id"], went_down)
+            log.info("%s : port(s) déconnecté(s) %s → vidé(s)", dev["name"], ", ".join(went_down))
+        if mem.linked_up and not mem.discover_at:
+            mem.discover_at = time.time() + LINK_UP_DELAY
+            log.info("%s : port(s) connecté(s) %s → découverte dans %d s", dev["name"], ", ".join(sorted(mem.linked_up)), LINK_UP_DELAY)
+        if mem.discover_at and time.time() >= mem.discover_at:
+            if db.has_pending_job("collect", dev["id"]):
+                mem.discover_at = time.time() + 10  # collecte déjà en cours : découverte juste après
+                return
+            ports = sorted(mem.linked_up)
+            mem.discover_at, mem.linked_up = 0.0, set()
+            if ports and not dev.get("isolated"):
+                db.enqueue("collect", dev["id"], {"discover": True, "reason": "port connecté : " + ", ".join(ports)})
+
     def store_fdb(self, db: Database, dev: dict[str, Any], mem: Memory, rows: dict[str, dict],
                   fdb: list[tuple[str, int, int | None]], now: datetime) -> None:
         infra = InfraMacs(db)
@@ -277,8 +312,14 @@ class Poller:
         # ses clients seront situés par cet équipement (même règle que sync)
         managed_ports = {r["interface_name"] for r in db.all(
             "SELECT n.interface_name FROM neighbors n JOIN devices r ON r.id = n.remote_device_id "
-            "WHERE n.device_id=%s AND r.adoption_state='managed'", (dev["id"],))}
-        managed_ports |= infra.managed_ports([(mac, mem.names.get(ifx, "")) for mac, ifx, _ in fdb], dev["id"])
+            "WHERE n.device_id=%s AND r.adoption_state='managed' AND NOT r.isolated", (dev["id"],))}
+        # adopté vu seulement par ses MAC derrière un voisin non adopté (switch non géré…) : clients gardés « derrière »
+        unmanaged_ports = {r["interface_name"] for r in db.all(
+            "SELECT n.interface_name FROM neighbors n LEFT JOIN devices r ON r.id = n.remote_device_id "
+            "WHERE n.device_id=%s AND (r.id IS NULL OR r.adoption_state <> 'managed' OR r.isolated)", (dev["id"],))}
+        pairs = [(mac, mem.names.get(ifx, "")) for mac, ifx, _ in fdb]
+        managed_ports |= infra.managed_ports(pairs, dev["id"]) - unmanaged_ports
+        to_root = root_ports(db, infra, dev["id"], pairs)
         for mac, ifx, vlan in fdb:
             name = mem.names.get(ifx)
             row = rows.get(name or "")
@@ -287,7 +328,9 @@ class Poller:
             via_uplink = bool(row["is_uplink"]) and not row["mac_auth"]
             if via_uplink and name in managed_ports:
                 continue
-            record_wired(db, mac, now, dev["id"], name, vlan, via_uplink)
+            # switch sans VLAN : VLAN du port amont (relevé à la collecte)
+            vlan = flat_client_vlan({"vid": dev["flat_vlan"]} if dev.get("flat_vlan") else None, vlan)
+            record_wired(db, mac, now, dev["id"], name, vlan, via_uplink, name in to_root)
 
     def failed(self, db: Database, dev: dict[str, Any], mem: Memory, error: str) -> None:
         mem.fails += 1

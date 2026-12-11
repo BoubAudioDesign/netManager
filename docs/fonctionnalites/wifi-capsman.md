@@ -15,4 +15,4 @@ Les bornes cAP ac tournent sous RouterOS 6 : elles sont pilotées par **CAPsMAN 
 - Pas d'accès aux bornes elles-mêmes : tout passe par le contrôleur.
 - Migration vers le nouveau CAPsMAN (RouterOS 7) : prévue, non commencée.
 
-Voir aussi : [Clients](clients.md), [Accès réseau](acces-radius.md).
+Voir aussi : [Clients](clients.md), [Authentification réseau](acces-radius.md).

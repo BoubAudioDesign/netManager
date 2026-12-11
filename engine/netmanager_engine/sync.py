@@ -7,7 +7,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Any
 
-from . import crypto
+from . import crypto, linkcheck
 from .db import Database, jdump, jload, utcnow
 from .sdk import DeviceState, Neighbor
 from .sdk.cli import infra_vendor
@@ -225,6 +225,48 @@ def merge_duplicates(db: Database) -> list[dict[str, Any]]:
     return merged
 
 
+INFRA_VENDOR_NAMES = {"netgear": "Netgear", "mikrotik": "MikroTik", "hp": "HP"}
+
+
+def infra_client_candidate(client: dict[str, Any]) -> dict[str, Any] | None:
+    """Client dont l'adresse MAC désigne un constructeur d'équipements réseau (Netgear, MikroTik, HP / H3C) :
+    fiche d'équipement à proposer (plug-in deviné pour Netgear / MikroTik ; HP : ProCurve ou Comware, choisi
+    à l'adoption). Cas d'un switch sans LLDP, ou branché derrière un switch non adopté."""
+    vendor = infra_vendor(client.get("mac"))
+    if not vendor or not client.get("ip"):
+        return None
+    return {
+        "name": client.get("alias") or client.get("hostname") or client["ip"],
+        "host": client["ip"], "mac": client["mac"].upper(),
+        "plugin": vendor if vendor in ("netgear", "mikrotik") else None,
+        "role": "switch" if vendor in ("netgear", "hp") else "other",  # MikroTik : précisé à la collecte
+        "vendor": INFRA_VENDOR_NAMES[vendor],
+    }
+
+
+def discover_infra_clients(db: Database, now: datetime | None = None) -> list[int]:
+    """Découverte par l'adresse MAC des clients vus récemment (7 jours) : chaque équipement réseau probable
+    devient une fiche « En attente d'adoption » et quitte la liste des clients. Un équipement ignoré n'est pas
+    reproposé (sa fiche reste, à l'état « ignoré »)."""
+    now = now or utcnow()
+    infra = InfraMacs(db)
+    created = []
+    for c in db.all("SELECT id, mac, ip, hostname, alias FROM clients WHERE ip IS NOT NULL AND last_seen_at >= %s",
+                    (now - timedelta(days=7),)):
+        cand = infra_client_candidate(c)
+        if cand is None or infra.owner(cand["mac"]) or find_device(db, mac=cand["mac"], host=cand["host"]):
+            continue
+        did = db.run(
+            "INSERT INTO devices (name, host, mac, plugin, role, vendor, status, adoption_state, last_seen_at, "
+            "created_at, updated_at) VALUES (%s,%s,%s,%s,%s,%s,'online','pending',%s,%s,%s)",
+            (cand["name"], cand["host"], cand["mac"], cand["plugin"], cand["role"], cand["vendor"], now, now, now))
+        db.run("DELETE FROM clients WHERE id=%s", (c["id"],))
+        log.info("Équipement réseau probable (adresse MAC %s) : « %s » (%s) proposé à l'adoption",
+                 cand["vendor"], cand["name"], cand["host"])
+        created.append(did)
+    return created
+
+
 def cleanup_infra_clients(db: Database) -> int:
     """Retire de la liste des clients les adresses MAC appartenant à des équipements connus."""
     infra = InfraMacs(db)
@@ -235,15 +277,196 @@ def cleanup_infra_clients(db: Database) -> int:
     return len(ids)
 
 
+def clear_ports(db: Database, device_id: int, ports: list[str]) -> None:
+    """Port passé déconnecté : il n'y a plus rien derrière. Ses voisins LLDP / MNDP (liens de la carte), les
+    équipements vus par sa table MAC et ses clients filaires sont retirés sans attendre la prochaine collecte.
+    Le statut de port montant est gardé (protection) : la collecte suivante le recalcule."""
+    if not ports:
+        return
+    marks = ",".join(["%s"] * len(ports))
+    for port in ports:
+        # MikroTik : « bridge-MAIN/ether6-WIFI » pour le port « ether6-WIFI »
+        db.run("DELETE FROM neighbors WHERE device_id=%s AND (interface_name=%s OR interface_name LIKE %s)",
+               (device_id, port, f"%/{port}"))
+    db.run(f"UPDATE interfaces SET mac_devices=NULL WHERE device_id=%s AND name IN ({marks})", (device_id, *ports))
+    db.run(f"UPDATE clients SET online=0 WHERE device_id=%s AND connection='wired' AND online=1 "
+           f"AND interface_name IN ({marks})", (device_id, *ports))
+
+
+def current_neighbors(state: DeviceState) -> list[Neighbor]:
+    """Voisins réellement présents. Certains équipements (Comware) gardent l'entrée LLDP d'un appareil
+    débranché sur un port resté éteint : un appareil déplacé apparaît alors sur son ancienne prise et sur
+    la nouvelle. On écarte les voisins d'un port déconnecté et, pour un appareil annoncé sur plusieurs
+    ports, ceux des ports où la table MAC ne le voit pas (elle expire d'elle-même en quelques minutes)."""
+    down = {i.name for i in state.interfaces if not i.oper_up}
+    kept = [n for n in state.neighbors if n.interface not in down]
+    mac_ports: dict[str, set[str]] = {}
+    for m in state.macs:
+        mac_ports.setdefault(m.mac.upper(), set()).add(m.interface)
+    by_mac: dict[str, list[Neighbor]] = {}
+    for n in kept:
+        if n.mac:
+            by_mac.setdefault(n.mac.upper(), []).append(n)
+    drop: set[int] = set()
+    for mac, ns in by_mac.items():
+        seen = mac_ports.get(mac, set())
+        if len({n.interface for n in ns}) > 1 and any(n.interface in seen for n in ns):
+            drop |= {id(n) for n in ns if n.interface not in seen}
+    stale = len(state.neighbors) - len(kept) + len(drop)
+    if stale:
+        log.info("%d voisin(s) périmé(s) ignoré(s) (port déconnecté ou appareil déplacé)", stale)
+    return [n for n in kept if id(n) not in drop]
+
+
+def vlan_subnets(db: Database) -> dict[int, Any]:
+    """Sous-réseau de chaque VLAN routé (adresse de l'interface L3 relevée sur le routeur). Le VLAN 1 (par défaut,
+    non taggé) est exclu : d'un site à l'autre, il ne correspond pas au même réseau (ex. ADMIN de GW-BAD-1)."""
+    out = {}
+    for r in db.all("SELECT vid, l3 FROM vlans WHERE l3 IS NOT NULL AND vid <> 1"):
+        addr = (jload(r.get("l3"), {}) or {}).get("address")
+        try:
+            out[int(r["vid"])] = ipaddress.ip_network(addr, strict=False)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _in_net(ip: str | None, net: Any) -> bool:
+    try:
+        return net is not None and ipaddress.ip_address(ip) in net
+    except (TypeError, ValueError):
+        return False
+
+
+def store_addresses(db: Database, state: DeviceState, infra: "InfraMacs", now: datetime) -> None:
+    """Adresses IP / noms : ARP et baux DHCP. Seule une entrée ARP active prouve la présence du client ; un bail
+    DHCP reste valide des heures après son départ et ne le remet jamais « en ligne ».
+    Plusieurs adresses pour une même MAC (appareil changé de VLAN, entrée ARP périmée de l'ancien) : ARP actif, puis
+    bail actif, puis ARP périmé ; à rang égal, l'adresse du sous-réseau du VLAN où le client est vu. Une adresse non
+    prouvée (bail, ARP périmé) hors du sous-réseau de ce VLAN n'est pas retenue : c'est une ancienne adresse."""
+    hostnames = {lease.mac: lease.hostname for lease in state.leases if lease.hostname}
+    cands: dict[str, list[tuple[int, str]]] = {}
+    for lease in state.leases:
+        if (lease.status or "bound") == "bound":
+            cands.setdefault(lease.mac, []).append((2, lease.ip))
+    for a in state.arp:
+        cands.setdefault(a.mac, []).append((3 if a.active else 1, a.ip))
+    if not cands:
+        return
+    subnets = vlan_subnets(db)
+    vlans = {r["mac"]: r["vlan"] for r in db.all("SELECT mac, vlan FROM clients WHERE vlan IS NOT NULL")}
+    for mac, found in cands.items():
+        if infra.owner(mac):
+            continue
+        net = subnets.get(vlans.get(mac))
+        rank, ip = max(found, key=lambda c: (c[0], _in_net(c[1], net)))
+        if rank == 3:
+            db.run(
+                "INSERT INTO clients (mac, ip, hostname, connection, online, first_seen_at, last_seen_at) "
+                "VALUES (%s,%s,%s,'unknown',1,%s,%s) ON DUPLICATE KEY UPDATE ip=VALUES(ip), "
+                "hostname=COALESCE(VALUES(hostname), hostname), online=1, last_seen_at=VALUES(last_seen_at)",
+                (mac, ip, hostnames.get(mac), now, now),
+            )
+            continue
+        # bail ou entrée ARP périmée (failed / stale) : l'adresse est connue mais l'appareil n'a pas été vu ;
+        # « vu le » reste vide (sinon la découverte le croirait présent et reproposerait un équipement retiré)
+        keep = net is not None and not _in_net(ip, net)  # ancienne adresse d'un autre VLAN : ignorée
+        update_ip = "ip=ip" if keep else ("ip=VALUES(ip)" if rank == 2 else "ip=COALESCE(ip, VALUES(ip))")
+        db.run(
+            "INSERT INTO clients (mac, ip, hostname, connection, online, first_seen_at, last_seen_at) "
+            f"VALUES (%s,%s,%s,'unknown',0,%s,NULL) ON DUPLICATE KEY UPDATE {update_ip}, "
+            "hostname=COALESCE(VALUES(hostname), hostname)",
+            (mac, ip, hostnames.get(mac), now),
+        )
+
+
+PORT_SHORT_RE = re.compile(r"^(?:g|gi|ge|port\s*)?(\d+)$", re.IGNORECASE)
+
+
+def resolve_port(names: list[str], label: str | None) -> str | None:
+    """Nom de port annoncé en LLDP sous une forme courte (« g7 », « 47 », « 48 Interface ») → nom de l'interface de
+    l'équipement (« GigabitEthernet7 », « GigabitEthernet1/0/47 »). Sans correspondance sûre (unique) : None."""
+    if not label:
+        return None
+    text = re.sub(r"\s+interface$", "", label.strip(), flags=re.IGNORECASE)
+    exact = [n for n in names if n.lower() == text.lower()]
+    if exact:
+        return exact[0]
+    m = PORT_SHORT_RE.match(text)
+    if m:
+        hits = [n for n in names if re.search(rf"(^|\D){m.group(1)}$", n)]
+        return hits[0] if len(hits) == 1 else None
+    return None
+
+
+def wan_neighbors(state: DeviceState) -> list[Neighbor]:
+    """Routeur isolé : seuls ses voisins côté WAN (sa liaison vers le reste du réseau) sont gardés ; ceux de son réseau
+    local, derrière le NAT, ne sont ni enregistrés ni découverts."""
+    wan = state.wan_interface
+    if not wan:
+        return []
+    return [n for n in state.neighbors if n.interface == wan or n.interface.endswith("/" + wan)]
+
+
+def vlan_unaware(state: DeviceState) -> bool:
+    """Switch sans port trunk (aucun VLAN taggé sur ses ports) : il ne peut transporter qu'un seul VLAN vers l'amont,
+    celui du port amont (ses trames ne sont pas taggées). Les VLAN déclarés sur le switch et le PVID de ses ports d'accès
+    ne comptent pas (ex. BAD-8-01 : VLAN 2 et 4089 déclarés, sans port membre)."""
+    ports = [i for i in state.interfaces if i.physical]
+    return bool(ports) and not any(i.mode == "trunk" or i.tagged_vlans for i in ports)
+
+
+def upstream_vlan(db: Database, device_id: int) -> dict[str, Any] | None:
+    """VLAN natif du port amont d'un équipement : port d'un autre équipement adopté qui le voit (voisin LLDP ou adresses
+    MAC), le plus proche (le moins d'autres équipements derrière lui), hors ports tournés vers le routeur principal."""
+    seed = seed_id(db)
+    best = None
+    for r in db.all(
+            "SELECT i.device_id, d.name AS device, i.name, i.pvid, i.tagged_vlans, i.mac_devices FROM interfaces i "
+            "JOIN devices d ON d.id = i.device_id WHERE i.device_id <> %s AND i.physical=1 AND i.pvid IS NOT NULL "
+            "AND d.adoption_state='managed' AND NOT d.isolated AND (JSON_CONTAINS(i.mac_devices, %s) OR i.name IN "
+            "(SELECT n.interface_name FROM neighbors n WHERE n.device_id = i.device_id AND n.remote_device_id = %s))",
+            (device_id, str(device_id), device_id)):
+        seen = set(jload(r.get("mac_devices"), []) or [])
+        if seed is not None and seed in seen and r["device_id"] != seed:
+            continue  # port tourné vers le routeur : l'équipement est vu par diffusion, pas derrière ce port
+        if best is None or len(seen) < best[0]:
+            best = (len(seen), r)
+    if best is None:
+        return None
+    r = best[1]
+    tagged = sorted(int(v) for v in (jload(r.get("tagged_vlans"), []) or []) if int(v) != int(r["pvid"]))
+    return {"vid": int(r["pvid"]), "device_id": r["device_id"], "via": f"{r['device']} {r['name']}", "tagged": tagged}
+
+
+def flat_client_vlan(flat: dict[str, Any] | None, vlan: int | None) -> int | None:
+    """VLAN d'un client vu par un switch sans trunk : une trame non taggée (VLAN 1 ou inconnu) appartient au VLAN natif
+    du port amont ; une trame taggée qui traverse le switch (bornes wifi multi-SSID) garde son VLAN."""
+    return int(flat["vid"]) if flat and (vlan is None or vlan == 1) else vlan
+
+
+def is_managed(device: dict[str, Any] | None) -> bool:
+    """Adopté et non isolé : un routeur isolé ne situe pas les clients de son réseau local (derrière son NAT)."""
+    return bool(device) and device.get("adoption_state") == "managed" and not device.get("isolated")
+
+
 def store_state(db: Database, device: dict[str, Any], state: DeviceState, now: datetime | None = None) -> dict[str, Any]:
     now = now or utcnow()
     summary: dict[str, Any] = {"created_devices": [], "interfaces": 0, "clients": 0, "aps": 0}
     did = device["id"]
     facts = state.facts
+    state.neighbors = current_neighbors(state)
+    # routeur isolé (NAT, réseau distinct) : l'équipement lui-même est suivi, mais rien de ce qui est derrière lui
+    # (voisins côté LAN, VLAN, couche 3, wifi, clients) n'est mêlé au reste du réseau
+    isolated = bool(device.get("isolated"))
+    if isolated:
+        state.neighbors = wan_neighbors(state)
 
     # --- 1. équipement ---------------------------------------------------
     old_facts = jload(device.get("facts"), {}) or {}
-    new_facts = {**old_facts, **facts.extra,
+    # switch sans VLAN : ses clients sont rattachés au VLAN natif du port amont (et non au VLAN 1)
+    flat = upstream_vlan(db, did) if (device.get("role") or facts.role) == "switch" and vlan_unaware(state) else None
+    new_facts = {**old_facts, **facts.extra, "flat_vlan": flat,
                  "identity": facts.identity, "os_major": facts.os_major, "driver": facts.driver,
                  "wan_interface": state.wan_interface, "capsman": state.capsman,
                  "addresses": [a.address + (f" ({a.interface})" if a.interface else "") for a in state.addresses]}
@@ -265,10 +488,20 @@ def store_state(db: Database, device: dict[str, Any], state: DeviceState, now: d
     db.run("DELETE FROM neighbors WHERE device_id=%s", (did,))
     infra_ifaces: set[str] = set()
     managed_ports: set[str] = set()  # ports dont le voisin est un équipement adopté (il verra ses clients lui-même)
+    unmanaged_ports: set[str] = set()  # ports dont un voisin n'est pas adopté (switch non géré… : ne voit rien lui-même)
+    local_ports = [i.name for i in state.interfaces if i.physical]
     for n in state.neighbors:
         remote = find_device(db, mac=n.mac, host=n.address, identity=n.identity, exclude=did)
         remote_id = remote["id"] if remote else None
-        if remote and remote.get("adoption_state") == "managed":
+        # noms de ports tels que l'équipement les nomme : port local (« g7 » → « GigabitEthernet7 ») et port distant
+        # d'un équipement connu (« 48 Interface » → « GigabitEthernet1/0/48 »)
+        if "/" not in (n.interface or ""):
+            n.interface = resolve_port(local_ports, n.interface) or n.interface
+        if remote and n.remote_interface:
+            remote_ports = [r["name"] for r in db.all(
+                "SELECT name FROM interfaces WHERE device_id=%s AND physical=1", (remote["id"],))]
+            n.remote_interface = resolve_port(remote_ports, n.remote_interface) or n.remote_interface
+        if is_managed(remote):
             managed_ports.add(n.interface)
         if remote is None:
             remote_id = _create_discovered(db, n, now)
@@ -286,6 +519,10 @@ def store_state(db: Database, device: dict[str, Any], state: DeviceState, now: d
         remote_role = (remote or {}).get("role") or guess_role(n.platform, n.board, n.mac)
         if remote_role in INFRA_ROLES:
             infra_ifaces.add(n.interface)
+        if not is_managed(remote):
+            # voisin non adopté (ou routeur isolé), même d'un type inconnu (switch non géré qui annonce seulement son nom, ex. PS308G) :
+            # des clients peuvent y être branchés, l'équipement adopté vu plus loin par ses MAC ne les situera pas
+            unmanaged_ports.add(n.interface)
         db.run(
             "INSERT INTO neighbors (device_id, interface_name, remote_identity, remote_address, remote_mac, "
             "remote_platform, remote_board, remote_version, remote_interface, remote_device_id, created_at, updated_at) "
@@ -349,12 +586,19 @@ def store_state(db: Database, device: dict[str, Any], state: DeviceState, now: d
     if names:
         db.run(f"DELETE FROM interfaces WHERE device_id=%s AND name NOT IN ({','.join(['%s'] * len(names))})",
                [did, *names])
+    summary["link_issues"] = linkcheck.evaluate(db, did, now)
     if stats:
         ids = {r["name"]: r["id"] for r in db.all("SELECT id, name FROM interfaces WHERE device_id=%s", (did,))}
         for iname, rx, tx in stats:
             if iname in ids:
                 db.run("INSERT INTO interface_stats (interface_id, ts, rx_bps, tx_bps) VALUES (%s,%s,%s,%s)",
                        (ids[iname], now, rx, tx))
+
+    if isolated:
+        db.run("UPDATE vlans SET l3=NULL, l3_device_id=NULL WHERE l3_device_id=%s", (did,))
+        db.run("DELETE FROM clients WHERE device_id=%s", (did,))
+        db.run("UPDATE interfaces SET mac_devices=NULL WHERE device_id=%s AND mac_devices IS NOT NULL", (did,))
+        return summary
 
     # --- 4. VLAN découverts --------------------------------------------------
     # nom pris sur l'équipement ; un nom déjà enregistré n'est remplacé que s'il était provisoire (« VLAN 8 »,
@@ -476,21 +720,29 @@ def store_state(db: Database, device: dict[str, Any], state: DeviceState, now: d
         db.run(sql, [*aps, *seen])
 
     infra = InfraMacs(db)
-    # ports menant à un équipement adopté : voisin LLDP / MNDP, ou adresses MAC de cet équipement apprises sur le port
-    managed_ports |= infra.managed_ports([(m.mac, m.interface) for m in state.macs], did)
-    # équipements adoptés vus par port dans la table MAC : liaison déduite quand le LLDP manque d'un côté
+    # ports menant à un équipement adopté : voisin LLDP / MNDP, ou adresses MAC de cet équipement apprises sur le port.
+    # Adopté vu seulement par ses MAC derrière un voisin non adopté (switch non géré entre les deux) : les clients
+    # peuvent être sur ce voisin, que l'équipement adopté ne situera jamais → on les garde « derrière » ce port
+    managed_ports |= infra.managed_ports([(m.mac, m.interface) for m in state.macs], did) - unmanaged_ports
+    # équipements (adoptés ou en attente) vus par port dans la table MAC : port d'une liaison quand le LLDP manque
+    # d'un côté, rattachement sur la carte d'un équipement sans LLDP
     mac_devices: dict[str, set[int]] = {}
     for m in state.macs:
-        if (o := infra.owner(m.mac)) and o["id"] != did and o["adoption_state"] == "managed":
+        if (o := infra.owner(m.mac)) and o["id"] != did and o["adoption_state"] != "ignored":
             mac_devices.setdefault(m.interface, set()).add(o["id"])
     if state.macs:
         db.run("UPDATE interfaces SET mac_devices=NULL WHERE device_id=%s AND mac_devices IS NOT NULL", (did,))
         for port, ids in mac_devices.items():
             db.run("UPDATE interfaces SET mac_devices=%s WHERE device_id=%s AND name=%s", (jdump(sorted(ids)), did, port))
     physical = {i.name for i in state.interfaces if i.physical}
+    down_ports = sorted(i.name for i in state.interfaces if i.physical and not i.oper_up)
+    if down_ports:
+        db.run(f"UPDATE clients SET online=0 WHERE device_id=%s AND connection='wired' AND online=1 "
+               f"AND interface_name IN ({','.join(['%s'] * len(down_ports))})", (did, *down_ports))
     # port en authentification MAC : chaque MAC y est un device authentifié, même si le port est vu
     # comme montant (téléphone IP annoncé en LLDP, petit switch…)
     mac_auth_ports = {i.name for i in state.interfaces if i.mac_auth}
+    to_root = root_ports(db, infra, did, [(m.mac, m.interface) for m in state.macs])
     for m in state.macs:
         if m.interface not in physical or infra.owner(m.mac):
             continue
@@ -499,32 +751,20 @@ def store_state(db: Database, device: dict[str, Any], state: DeviceState, now: d
         via_uplink = m.interface in uplinks and m.interface not in mac_auth_ports
         if via_uplink and m.interface in managed_ports:
             continue
-        if record_wired(db, m.mac, now, did, m.interface, m.vlan, via_uplink):
+        vlan = flat_client_vlan(flat, m.vlan)
+        if record_wired(db, m.mac, now, did, m.interface, vlan, via_uplink, m.interface in to_root):
             summary["clients"] += 1
 
-    # adresses IP / noms : ARP et baux DHCP. Seule une entrée ARP active prouve la présence du client ;
-    # un bail DHCP reste valide des heures après son départ et ne le remet jamais « en ligne »
-    hostnames = {lease.mac: lease.hostname for lease in state.leases if lease.hostname}
-    ips = {lease.mac: lease.ip for lease in state.leases if (lease.status or "bound") == "bound"}
-    ips.update({a.mac: a.ip for a in state.arp})
-    active = {a.mac for a in state.arp if a.active}
-    for mac, ip in ips.items():
-        if infra.owner(mac):
-            continue
-        if mac in active:
-            db.run(
-                "INSERT INTO clients (mac, ip, hostname, connection, online, first_seen_at, last_seen_at) "
-                "VALUES (%s,%s,%s,'unknown',1,%s,%s) ON DUPLICATE KEY UPDATE ip=VALUES(ip), "
-                "hostname=COALESCE(VALUES(hostname), hostname), online=1, last_seen_at=VALUES(last_seen_at)",
-                (mac, ip, hostnames.get(mac), now, now),
-            )
-        else:
-            db.run(
-                "INSERT INTO clients (mac, ip, hostname, connection, online, first_seen_at, last_seen_at) "
-                "VALUES (%s,%s,%s,'unknown',0,%s,%s) ON DUPLICATE KEY UPDATE ip=VALUES(ip), "
-                "hostname=COALESCE(VALUES(hostname), hostname)",
-                (mac, ip, hostnames.get(mac), now, now),
-            )
+    store_addresses(db, state, infra, now)
+
+    # informations du bail DHCP (classe annoncée par le client, bail statique…) : fiche détail du client
+    for lease in state.leases:
+        info = {k: v for k, v in {
+            "ip": lease.ip, "status": lease.status, "class_id": lease.class_id, "client_id": lease.client_id,
+            "server": lease.server, "static": None if lease.dynamic is None else not lease.dynamic,
+            "expires_after": lease.expires_after, "last_seen": lease.last_seen, "router": device["name"],
+        }.items() if v is not None}
+        db.run("UPDATE clients SET dhcp=%s WHERE mac=%s", (jdump(info), lease.mac))
 
     return summary
 
@@ -539,7 +779,7 @@ class InfraMacs:
     def __init__(self, db: Database):
         self.exact: dict[str, dict[str, Any]] = {}
         self.bases: list[tuple[int, dict[str, Any]]] = []
-        devices = {d["id"]: d for d in db.all("SELECT id, mac, adoption_state FROM devices")}
+        devices = {d["id"]: d for d in db.all("SELECT id, mac, adoption_state, isolated FROM devices")}
         for d in devices.values():
             if d["mac"]:
                 self.exact[d["mac"].upper()] = d
@@ -563,20 +803,58 @@ class InfraMacs:
                      if abs(value - base) < self.SPAN and (value >> 24) == (base >> 24)), None)
 
     def managed_ports(self, entries: list[tuple[str, str]], self_id: int) -> set[str]:
-        """Ports (parmi [(mac, port)]) où sont apprises des adresses d'un autre équipement adopté."""
+        """Ports (parmi [(mac, port)]) où sont apprises des adresses d'un autre équipement adopté (non isolé)."""
         return {port for mac, port in entries
-                if (o := self.owner(mac)) and o["id"] != self_id and o["adoption_state"] == "managed"}
+                if (o := self.owner(mac)) and o["id"] != self_id and is_managed(o)}
+
+
+def seed_id(db: Database) -> int | None:
+    row = db.one("SELECT id FROM devices WHERE is_seed=1 ORDER BY id LIMIT 1")
+    return row["id"] if row else None
+
+
+def root_ports(db: Database, infra: "InfraMacs", device_id: int, pairs: list[tuple[str, str]]) -> set[str]:
+    """Ports d'un équipement tournés vers le routeur principal : son adresse MAC y est apprise, ou il y est voisin.
+    Un tel port voit, par diffusion, des clients situés n'importe où ailleurs dans le VLAN."""
+    seed = seed_id(db)
+    if seed is None or seed == device_id:
+        return set()
+    ports = {port for mac, port in pairs if (o := infra.owner(mac)) and o["id"] == seed}
+    ports |= {r["interface_name"] for r in db.all(
+        "SELECT interface_name FROM neighbors WHERE device_id=%s AND remote_device_id=%s", (device_id, seed))}
+    return ports
+
+
+def _toward_root(db: Database, device_id: int | None, port: str | None) -> bool:
+    """Emplacement enregistré sur un port tourné vers le routeur principal (voir `root_ports`)."""
+    seed = seed_id(db)
+    if seed is None or device_id is None or device_id == seed:
+        return False
+    row = db.one("SELECT mac_devices FROM interfaces WHERE device_id=%s AND name=%s", (device_id, port))
+    if row and seed in (jload(row.get("mac_devices"), []) or []):
+        return True
+    return bool(db.one("SELECT 1 AS x FROM neighbors WHERE device_id=%s AND interface_name=%s AND remote_device_id=%s "
+                       "LIMIT 1", (device_id, port, seed)))
 
 
 def record_wired(db: Database, mac: str, now: datetime, device_id: int, port: str, vlan: int | None,
-                 via_uplink: bool = False) -> bool:
+                 via_uplink: bool = False, toward_root: bool = False) -> bool:
     """Client filaire vu dans la table MAC d'un switch. Un emplacement précis (port d'accès) l'emporte sur un
-    emplacement approximatif (derrière un port montant), et le wifi récent l'emporte sur les deux."""
-    existing = db.one("SELECT connection, via_uplink, last_seen_at FROM clients WHERE mac=%s", (mac,))
+    emplacement approximatif (derrière un port montant), et le wifi récent l'emporte sur les deux. Entre deux
+    emplacements approximatifs, le port descendant (vers les équipements en aval) l'emporte sur le port tourné vers
+    le routeur principal (`toward_root`), qui voit aussi par diffusion des clients situés ailleurs."""
+    existing = db.one("SELECT connection, device_id, interface_name, via_uplink, last_seen_at FROM clients WHERE mac=%s",
+                      (mac,))
     fresh = bool(existing and existing["last_seen_at"] and (now - existing["last_seen_at"]).total_seconds() < 900)
     if fresh and existing["connection"] == "wifi":
         return False
-    if via_uplink and fresh and existing["connection"] == "wired" and not existing["via_uplink"]:
+    # le même switch qui revoit la MAC (sur ce port ou un autre) corrige toujours son propre emplacement : sinon un
+    # port d'abord pris pour un port d'accès, puis reconnu montant, garderait ses clients (l'ARP les tient « frais »)
+    same_switch = bool(existing) and existing.get("device_id") == device_id
+    if via_uplink and fresh and not same_switch and existing["connection"] == "wired" and not existing["via_uplink"]:
+        return False
+    if (via_uplink and toward_root and fresh and not same_switch and existing["connection"] == "wired"
+            and not _toward_root(db, existing.get("device_id"), existing.get("interface_name"))):
         return False
     _upsert_client(db, mac, now, connection="wired", device_id=device_id, interface_name=port, vlan=vlan,
                    ssid=None, signal=None, tx_rate=None, rx_rate=None, uptime=None, via_uplink=via_uplink)

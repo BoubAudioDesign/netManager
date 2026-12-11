@@ -4,7 +4,7 @@ $versionFile = dirname(__DIR__, 2).'/VERSION';
 
 return [
     // Version de l'application : fichier VERSION à la racine du projet (partagé avec le moteur Python).
-    'version' => is_file($versionFile) ? trim((string) file_get_contents($versionFile)) : '0.2.12091',
+    'version' => is_file($versionFile) ? trim((string) file_get_contents($versionFile)) : '0.2.12111',
 
     // Fuseau horaire d'affichage (noms des fichiers d'export…) ; les dates sont stockées en UTC.
     'timezone' => env('NM_TIMEZONE', 'Europe/Paris'),
@@ -14,6 +14,9 @@ return [
 
     // Clé partagée avec le moteur Python (32 octets en base64) pour chiffrer les secrets.
     'secret_key' => env('NM_SECRET_KEY'),
+
+    // Base des fabricants de cartes réseau (préfixes MAC IEEE, paquet ieee-data) : fiche détail d'un client.
+    'oui_file' => env('NM_OUI_FILE', '/usr/share/ieee-data/oui.txt'),
 
     // API interne du moteur Python (catalogue des plug-ins).
     'engine_url' => env('NM_ENGINE_URL', 'http://127.0.0.1:8000'),

@@ -10,7 +10,7 @@ match:
   snmp_sysobjectid: ["1.3.6.1.4.1.14988.*"]
   neighbor_platform: ["MikroTik"]
 transports: [routeros_api, routeros_api_ssl]
-capabilities: [discovery, ports, vlans, trunk, poe, mac_vlan, wifi]
+capabilities: [discovery, ports, vlans, trunk, poe, mac_vlan, wifi, log]
 drivers:
   bridge: RouterOS 6.41+ / 7 — bridge VLAN filtering
   crs1xx: CRS1xx/CRS2xx — configuration VLAN via la puce switch

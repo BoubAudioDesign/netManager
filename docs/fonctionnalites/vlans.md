@@ -13,8 +13,9 @@ Pour les administrateurs réseau. Mis à jour : 2026-12-09. Le routeur MikroTik 
 La page **VLAN** calcule le plan : équipements et ports concernés, commandes par équipement. Rien n'est appliqué tant que vous ne confirmez pas.
 
 ## Limites
+- Un routeur isolé (NAT, voir [inventaire](inventaire-decouverte.md#routeur-isolé-nat)) n'entre pas dans le plan de propagation et ne peut pas être routeur maître d'un VLAN ; ses VLAN ne sont pas importés.
 - Les VLAN connectés directement au routeur n'ont pas besoin de routage supplémentaire.
 - Suppression d'un VLAN sur les équipements : non disponible pour l'instant.
 - Une modification de VLAN sur un port montant demande une confirmation renforcée (voir [ports-poe](ports-poe.md)).
 
-Voir aussi : [Accès réseau](acces-radius.md), [Pare-feu](pare-feu.md).
+Voir aussi : [Authentification réseau](acces-radius.md), [Pare-feu](pare-feu.md).

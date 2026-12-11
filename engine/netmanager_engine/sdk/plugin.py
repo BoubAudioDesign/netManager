@@ -11,6 +11,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import progress
 from .models import DeviceFacts, DeviceState
 
 SDK_API_VERSION = 1
@@ -32,6 +33,7 @@ class Capability:
     QOS = "qos"
     BACKUP = "backup"
     DISCOVERY = "discovery"
+    LOG = "log"  # journal de l'équipement lisible en temps réel (DevicePlugin.read_log)
 
 
 class PluginError(Exception):
@@ -121,6 +123,7 @@ class ApplyResult:
     rolled_back: bool = False
     error: str | None = None
     timings: dict[str, float] | None = None  # durée des étapes (s) : planification, envoi, vérification…
+    guardrail: bool = False  # erreur due à un garde-fou (port montant…) : l'interface propose la confirmation renforcée
 
     def to_dict(self) -> dict[str, Any]:
         out = {
@@ -129,9 +132,17 @@ class ApplyResult:
             "rolled_back": self.rolled_back,
             "error": self.error,
         }
+        if self.guardrail:
+            out["guardrail"] = True
         if self.timings:
             out["timings"] = {k: round(v, 1) for k, v in self.timings.items()}
         return out
+
+
+def report_change(change: Change) -> None:
+    """Suivi d'avancement : le changement (synthèse) et sa commande (détail)."""
+    progress.info(change.description)
+    progress.detail(change.command_text())
 
 
 class DevicePlugin(ABC):
@@ -174,6 +185,14 @@ class DevicePlugin(ABC):
         """Configuration complète de l'équipement : {"format": "text" | "json", "extension": "cfg"…, "content": str}."""
         raise UnsupportedOperation(f"Export de configuration non pris en charge par {self.name}")
 
+    def read_log(self, cursor: str | None = None, limit: int = 200) -> dict[str, Any]:
+        """Journal de l'équipement (capacité ``log``), lu en boucle par la fenêtre « Journal en direct ».
+
+        Sans curseur : les ``limit`` dernières entrées. Avec curseur : seulement les entrées plus récentes.
+        Retour : {"entries": [{"id", "time", "level": info|warn|error|debug, "topics", "message"}],
+        "cursor": str | None} (curseur à renvoyer à l'appel suivant)."""
+        raise UnsupportedOperation(f"Journal en temps réel non pris en charge par {self.name}")
+
     # -- écriture -----------------------------------------------------
     def plan_op(self, op: dict[str, Any]) -> list[Change]:
         raise UnsupportedOperation(f"Opération non supportée : {op.get('op')}")
@@ -200,24 +219,34 @@ class DevicePlugin(ABC):
         exécutée ; à la première erreur, les changements déjà faits sont annulés.
         """
         if dry_run:
-            return ApplyResult(changes=self.plan(ops), applied=False)
+            progress.step(f"Prévisualisation : calcul des changements ({len(ops)} opération(s))")
+            changes = self.plan(ops)
+            progress.info(f"{len(changes)} changement(s) prévu(s)")
+            return ApplyResult(changes=changes, applied=False)
 
+        progress.step(f"Application de {len(ops)} opération(s)")
         done: list[Change] = []
         planned: list[Change] = []
         try:
             for op in ops:
                 for change in self.plan_op(op):
                     planned.append(change)
+                    report_change(change)
                     self.execute(change)
                     done.append(change)
             if done:
+                progress.step("Enregistrement de la configuration")
                 self.commit(done)
         except Exception as exc:  # noqa: BLE001 - on veut tout attraper pour annuler
+            progress.error(f"Erreur : {exc}")
             rolled_back = self._rollback(done) if done else False
-            return ApplyResult(changes=planned, applied=False, rolled_back=rolled_back, error=str(exc))
+            return ApplyResult(changes=planned, applied=False, rolled_back=rolled_back, error=str(exc),
+                               guardrail=isinstance(exc, GuardrailError))
+        progress.info(f"{len(done)} changement(s) appliqué(s)")
         return ApplyResult(changes=planned, applied=True)
 
     def _rollback(self, done: list[Change]) -> bool:
+        progress.warn(f"Annulation de {len(done)} changement(s) déjà appliqué(s)")
         ok = True
         for change in reversed(done):
             try:

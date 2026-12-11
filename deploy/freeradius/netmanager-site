@@ -3,7 +3,7 @@
 #  - User-Name = adresse MAC (tous formats : 00:11:22:33:44:55, 00-11-…, 0011.2233.4455, 001122334455)
 #  - device connu, actif et non expiré  → Access-Accept + VLAN (Tunnel-Private-Group-Id)
 #  - device inconnu                     → VLAN « radius_default_vlan » s'il est défini, sinon Access-Reject
-#  - chaque tentative est enregistrée dans radius_auth_log (visible dans netManager → Accès réseau)
+#  - chaque tentative est enregistrée dans radius_auth_log (visible dans netManager → Authentification réseau)
 server netmanager {
 	listen {
 		type = auth

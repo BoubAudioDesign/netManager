@@ -110,6 +110,42 @@ def test_comware_mac_auth_already_configured(registry):
     assert ch.params["commands"] == ["interface GigabitEthernet1/0/1", "mac-authentication", "quit"]
 
 
+def _cw_configured(global_on: bool):
+    """Comware avec schéma, domaine et port GE1/0/4 en authentification MAC ; activation globale au choix."""
+    outputs = dict(CW)
+    glob = " mac-authentication\n" if global_on else ""
+    outputs["display current-configuration"] = outputs["display current-configuration"].replace(
+        "#\nreturn", f"#\n{glob} mac-authentication domain netmanager\n#\nradius scheme netmanager\n"
+        " primary authentication 192.168.130.105\n#\ndomain netmanager\n authentication lan-access radius-scheme netmanager\n#\n"
+        "interface GigabitEthernet1/0/4\n mac-authentication\n#\nreturn")
+    return outputs
+
+
+def test_comware_mac_auth_global_lost(registry):
+    """Activation globale perdue (redémarrage sans enregistrement) : diagnostic dans facts, réparation par
+    mac_auth.ensure ou en réappliquant l'authentification MAC sur un port déjà configuré."""
+    p, _ = make(registry, "comware", _cw_configured(False), CW_INVALID)
+    issue = p.facts().extra["mac_auth_issue"]
+    assert issue and "désactivée globalement" in issue
+    [ch] = p.plan([{"op": "mac_auth.ensure", "radius": RADIUS}])
+    assert ch.params["commands"] == ["mac-authentication"]
+    assert ch.before["commands"] == ["undo mac-authentication"]
+    [ch] = p.plan([op("GigabitEthernet1/0/4")])  # port déjà configuré : seuls les réglages globaux
+    assert ch.params["commands"] == ["mac-authentication"]
+
+
+def test_comware_mac_auth_global_ok(registry):
+    p, _ = make(registry, "comware", _cw_configured(True), CW_INVALID)
+    assert p.facts().extra["mac_auth_issue"] is None
+    assert p.plan([{"op": "mac_auth.ensure", "radius": RADIUS}]) == []
+    assert p.plan([op("GigabitEthernet1/0/4")]) == []
+
+
+def test_comware_mac_auth_no_port_no_issue(registry):
+    p, _ = make(registry, "comware", CW, CW_INVALID)
+    assert p.facts().extra["mac_auth_issue"] is None  # aucun port en authentification MAC
+
+
 # ------------------------------------------------------------------ Comware : VLAN actif des sessions
 MA_CONNECTIONS = """ Total connections: 2
 Slot ID: 1

@@ -5,7 +5,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
 /*
- * Accès réseau : utilisateurs (personnes), devices (adresses MAC) et journal RADIUS.
+ * Authentification réseau : utilisateurs (personnes), devices (adresses MAC) et journal RADIUS.
  * Lu par FreeRADIUS (deploy/freeradius/netmanager-site) via le compte MariaDB « radius ».
  */
 return new class extends Migration

@@ -1,6 +1,6 @@
 # Plug-ins
 
-Mis à jour : 2026-12-09. Contrat : `engine/netmanager_engine/sdk/plugin.py` (`SDK_API_VERSION = 1`).
+Mis à jour : 2026-12-10. Contrat : `engine/netmanager_engine/sdk/plugin.py` (`SDK_API_VERSION = 1`).
 
 ## Principe
 Un plug-in sait parler à une famille d'équipements. Le moteur et l'interface ne connaissent que le contrat : l'interface masque les fonctions non supportées.
@@ -20,14 +20,30 @@ Champs : `name`, `version`, `api_version`, `description`, `entrypoint`, `vendors
 ## Plug-ins en place
 | Plug-in | Équipements | Transport | Particularités |
 |---|---|---|---|
-| `mikrotik` | RB4011 (ROS 7), CRS118 (ROS 6), cAP via CAPsMAN | API RouterOS (8728 / 8729) | Pilotes bridge et CRS1xx ; pare-feu ; L3 et DHCP des VLAN ; CAPsMAN |
-| `comware` | HP 5130 (Comware 7), base commune avec 3Com 4500 | SSH (CLI) | Relecture après application ; authentification MAC incompatible avec un trunk |
+| `mikrotik` | RB4011 (ROS 7), CRS118 (ROS 6), cAP via CAPsMAN | API RouterOS (8728 / 8729) | Pilotes bridge et CRS1xx ; pare-feu ; L3 et DHCP des VLAN ; CAPsMAN ; règles de NAT source relevées (`facts.extra.nat`) |
+| `comware` | HP 5130 (Comware 7), base commune avec 3Com 4500 | SSH (CLI) | Relecture après application ; authentification MAC incompatible avec un trunk ; `tagged_vlans` d'un trunk = liste `port trunk permit vlan` exacte, PVID compris s'il y figure (`facts.extra.trunk_permit_list`), appliquée telle quelle par `port.set_trunk` |
 | `procurve` | HP 2510G-24 | SSH, SNMP | Nom de port (`interface n name`) |
-| `netgear` | S350 | SNMP (lecture), SSH CLI (écriture) | Topologie par table MAC, sans LLDP |
+| `netgear` | S350 | SSH CLI : configuration (VLAN, PVID, noms, PoE coupé, voisins LLDP), écriture relue avant enregistrement ; SNMP : état de fonctionnement, sondage, traps ([décision 0006](../decisions/0006-netgear-cli-reference.md)) | Voisins LLDP sans adresse IP ; trunk à PVID taggé possible (`trunk_tagged_pvid`) ; sans compte SSH, tout en SNMP et topologie par table MAC seulement |
 | `snmp` | Tout équipement SNMP | SNMP (lecture) | Repli pour les équipements inconnus |
 
 ## Capacités
-`ports`, `vlans`, `trunk`, `poe`, `mac_vlan`, `wifi`, `ip`, `dhcp`, `dns`, `firewall`, `qos`, `backup`, `discovery`.
+`ports`, `vlans`, `trunk`, `poe`, `mac_vlan`, `wifi`, `ip`, `dhcp`, `dns`, `firewall`, `qos`, `backup`, `discovery`, `log` (journal de l'équipement lisible en temps réel : méthode `read_log`).
+
+Capacité `log` : `read_log(cursor, limit)` renvoie `{"entries": [{id, time, level, topics, message}], "cursor"}` ; sans curseur, les dernières
+entrées ; avec curseur, seulement les nouvelles. Implémentée par `mikrotik` (`/log`). L'API du moteur l'expose
+(`GET /devices/{id}/log`) pour la fenêtre « Journal en direct » ; la connexion reste ouverte entre deux lectures.
+
+## Avancement des tâches
+Le SDK fournit `progress` (`from netmanager_engine.sdk import progress`) : `progress.step()` (étape, vue synthétique),
+`progress.info()` (résultat), `progress.detail()` (lecture, commande : vue détaillée), `progress.warn()`, `progress.error()`.
+Les messages s'affichent en direct dans la fenêtre de suivi de l'interface. Déjà fait par le SDK : chaque changement appliqué
+(description + commande), planification, vérification, enregistrement, annulation, et les transports (lectures RouterOS,
+commandes CLI, tables SNMP). Hors tâche (tests, API), les appels ne font rien.
+
+## Informations de l'équipement (`facts.extra`)
+Indicateurs lus par l'interface : `mac_auth_supported`, `mac_auth_multi_vlan_supported`, `snmp_configurable`, `config_save`, `poe`…
+`mac_auth_issue` : message (ou `None`) quand des ports sont en authentification MAC mais que des réglages globaux manquent
+sur l'équipement ; l'interface affiche alors une alerte et propose l'opération `mac_auth.ensure` (implémentée par `comware`).
 
 ## Opérations
 Une opération est un dictionnaire `{"op": "domaine.action", ...}`. Liste et règles : [../conventions/code-python.md](../conventions/code-python.md).
@@ -39,8 +55,10 @@ Une opération est un dictionnaire `{"op": "domaine.action", ...}`. Liste et rè
 
 ## Ajouter un plug-in
 1. Créer le dossier avec `manifest.yaml` et `plugin.py` ; hériter de la classe de base du SDK.
-2. Implémenter les capacités déclarées.
-3. Ajouter `engine/tests/test_<nom>.py` avec des faux équipements.
-4. Déclarer les options dans `options` (JSON Schema) : le formulaire est généré, aucun code web à écrire.
+2. Implémenter les capacités déclarées. Si l'équipement a un journal consultable (log en mémoire, `show logging`…), implémenter `read_log` et déclarer `log`.
+3. Remplir `rx_bytes` / `tx_bytes` de chaque port (`Interface`) dès que l'équipement les fournit : le contrôle de liaison (câble suspect) en dépend. Sans eux, le port n'est pas surveillé, sauf si le sondage SNMP les relève.
+4. Signaler les étapes longues propres au plug-in avec `progress.step()` / `progress.detail()` (le SDK couvre déjà les changements et les transports).
+5. Ajouter `engine/tests/test_<nom>.py` avec des faux équipements.
+6. Déclarer les options dans `options` (JSON Schema) : le formulaire est généré, aucun code web à écrire.
 
 Décision : [../decisions/0003-plugins-sdk.md](../decisions/0003-plugins-sdk.md).

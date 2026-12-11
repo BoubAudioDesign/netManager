@@ -12,6 +12,7 @@ from .models import (
     WifiClient,
     WifiSsid,
 )
+from . import progress
 from .plugin import (
     SDK_API_VERSION,
     ApplyResult,
@@ -48,4 +49,5 @@ __all__ = [
     "WifiAp",
     "WifiClient",
     "WifiSsid",
+    "progress",
 ]

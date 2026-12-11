@@ -1,13 +1,16 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { Link, router, usePage } from '@inertiajs/vue3';
-import { ArrowLeft, ExternalLink, Loader2, Plug, RefreshCw } from 'lucide-vue-next';
+import { ArrowLeft, ExternalLink, Loader2, Plug, Plus, RefreshCw, ScrollText } from 'lucide-vue-next';
+import { hasLiveLog, openDeviceLog } from '../lib/deviceLog';
 import Drawer from './ui/Drawer.vue';
 import Button from './ui/Button.vue';
 import StatusDot from './ui/StatusDot.vue';
 import DeviceIcon from './DeviceIcon.vue';
 import SwitchPanel from './SwitchPanel.vue';
 import PortEditor from './PortEditor.vue';
+import ClientDetail from './ClientDetail.vue';
+import NeighborAddForm from './NeighborAddForm.vue';
 import { ago, ifaceShort, ROLE_LABELS, uptime } from '../lib/format';
 import { http } from '../lib/api';
 import { runJob } from '../lib/useJobFlow';
@@ -20,7 +23,9 @@ const canOperate = computed(() => ['operator', 'admin'].includes(page.props.auth
 const data = ref(null);
 const loading = ref(false);
 const selectedPort = ref(null);
+const selectedClient = ref(null); // client ouvert dans le panneau (fiche détail)
 const busy = ref(false);
+const addingNeighbor = ref(null); // voisin en cours d'ajout à l'inventaire
 
 async function load(silent = false) {
     if (!props.deviceId) return;
@@ -35,7 +40,7 @@ async function load(silent = false) {
         loading.value = false;
     }
 }
-watch(() => props.deviceId, (id) => { selectedPort.value = null; data.value = null; if (id) load(); }, { immediate: true });
+watch(() => props.deviceId, (id) => { selectedPort.value = null; selectedClient.value = null; data.value = null; if (id) load(); }, { immediate: true });
 
 // rafraîchissement automatique tant que le panneau est ouvert (plus rapide pendant une modification)
 const busyPorts = computed(() => (Array.isArray(data.value?.busy_ports) ? {} : data.value?.busy_ports || {}));
@@ -82,12 +87,12 @@ function adopt() {
     <Drawer :open="!!deviceId" width="max-w-2xl" @close="emit('close')">
         <template #header>
             <div v-if="d" class="flex items-center gap-3">
-                <button v-if="selectedPort" class="rounded-lg p-1 text-muted hover:bg-hover" aria-label="Retour" @click="selectedPort = null">
+                <button v-if="selectedPort || selectedClient" class="rounded-lg p-1 text-muted hover:bg-hover" aria-label="Retour" @click="selectedPort = null; selectedClient = null">
                     <ArrowLeft class="size-5" />
                 </button>
                 <DeviceIcon v-else :role="d.role" />
                 <div class="min-w-0">
-                    <h2 class="truncate text-base font-semibold">{{ selectedPort ? `${d.name} · ${selectedPort.name}` : d.name }}</h2>
+                    <h2 class="truncate text-base font-semibold">{{ selectedClient ? `${d.name} · ${clientName(selectedClient)}` : selectedPort ? `${d.name} · ${selectedPort.name}` : d.name }}</h2>
                     <p class="flex items-center gap-2 text-xs text-muted">
                         <StatusDot :status="d.status" :adoption="d.adoption_state" label />
                         <span>{{ d.model || ROLE_LABELS[d.role] }}</span>
@@ -99,6 +104,9 @@ function adopt() {
         </template>
 
         <div v-if="!data" class="p-6 text-sm text-muted">Chargement…</div>
+        <div v-else-if="selectedClient" class="p-5">
+            <ClientDetail :client-key="selectedClient.id" />
+        </div>
         <div v-else-if="selectedPort" class="p-5">
             <PortEditor :device="d" :port="selectedPort" :vlans="data.vlans" :busy="busyPorts[selectedPort.name] || null" @applied="load(true)" />
         </div>
@@ -137,7 +145,7 @@ function adopt() {
             <div v-if="clients.length">
                 <div class="nm-label mb-2">Clients découverts ({{ clients.length }})</div>
                 <ul class="divide-y divide-line rounded-lg border border-line text-sm">
-                    <li v-for="c in clients" :key="c.id" class="flex items-center gap-3 px-3 py-2"
+                    <li v-for="c in clients" :key="c.id" class="flex cursor-pointer items-center gap-3 px-3 py-2 hover:bg-hover" title="Fiche détail" @click="selectedClient = c"
                         :style="c.known ? { boxShadow: `inset 3px 0 0 ${c.known.color || 'var(--color-primary)'}` } : null">
                         <span class="nm-mono w-20 shrink-0 truncate" :title="c.connection === 'wifi' ? c.ssid : c.interface_name">
                             {{ c.connection === 'wifi' ? (c.ssid || 'wifi') : ifaceShort(c.interface_name) || '—' }}
@@ -162,6 +170,8 @@ function adopt() {
                         <span class="nm-mono w-20 shrink-0 truncate" :title="n.interface">{{ ifaceShort(n.interface) }}</span>
                         <span class="min-w-0 flex-1 truncate" :title="n.identity || n.address || n.mac">{{ n.identity || n.address || n.mac }}</span>
                         <span class="max-w-28 shrink-0 truncate text-xs text-muted" :title="n.board">{{ n.board }}</span>
+                        <button v-if="canOperate && !n.device" type="button" class="shrink-0 rounded p-1 text-muted hover:bg-hover hover:text-primary"
+                            title="Ajouter cet équipement à l'inventaire" @click="addingNeighbor = n"><Plus class="size-4" /></button>
                     </li>
                 </ul>
             </div>
@@ -169,8 +179,10 @@ function adopt() {
 
         <template v-if="d && !selectedPort" #footer>
             <Button v-if="canOperate && d.adoption_state === 'pending'" variant="primary" :loading="busy" @click="adopt">Adopter</Button>
+            <Button v-if="canOperate && hasLiveLog(d)" :icon="ScrollText" title="Journal en temps réel (nouvelle fenêtre)" @click="openDeviceLog(d)">Journal</Button>
             <Button v-if="canOperate && d.adoption_state === 'managed' && d.plugin" :icon="RefreshCw" :loading="busy" @click="sync">Synchroniser</Button>
             <Link :href="`/devices/${d.id}`"><Button :icon="ExternalLink">Ouvrir</Button></Link>
         </template>
     </Drawer>
+    <NeighborAddForm v-if="d" :device-id="d.id" :neighbor="addingNeighbor" @close="addingNeighbor = null" @added="load(true)" />
 </template>

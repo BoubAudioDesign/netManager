@@ -15,6 +15,7 @@ class Device extends Model
         return [
             'facts' => 'array',
             'is_seed' => 'boolean',
+            'isolated' => 'boolean',
             'last_seen_at' => 'datetime',
             'last_sync_at' => 'datetime',
             'snmp_polled_at' => 'datetime',

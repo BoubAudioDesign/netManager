@@ -4,10 +4,14 @@ namespace App\Http\Controllers;
 
 use App\Models\Client;
 use App\Models\Device;
+use App\Models\Endpoint;
 use App\Models\FirewallRule;
 use App\Models\NetJob;
 use App\Models\NetInterface;
+use App\Models\Vlan;
+use Illuminate\Support\Facades\DB;
 use App\Support\Jobs;
+use App\Support\Oui;
 use App\Support\Presenter;
 use Inertia\Inertia;
 
@@ -21,10 +25,18 @@ class ClientController extends Controller
             ->limit(2000)
             ->get();
 
-        // clients situés derrière un port montant : nom de l'équipement (non adopté) raccordé à ce port
-        $behind = NetInterface::whereIn('device_id', $clients->where('via_uplink', true)->pluck('device_id')->unique())
+        // clients situés derrière un port montant : nom de l'équipement (non adopté) raccordé à ce port. Le nom de
+        // l'inventaire l'emporte sur le nom annoncé en LLDP (ex. SW-DMZ, qui s'annonce encore « SW-3 »)
+        $uplinkDevices = $clients->where('via_uplink', true)->pluck('device_id')->unique();
+        $behind = NetInterface::whereIn('device_id', $uplinkDevices)
             ->whereNotNull('neighbor_name')->get(['device_id', 'name', 'neighbor_name'])
             ->mapWithKeys(fn ($i) => ["{$i->device_id}|{$i->name}" => $i->neighbor_name]);
+        DB::table('neighbors as n')->join('devices as r', 'r.id', '=', 'n.remote_device_id')
+            ->whereIn('n.device_id', $uplinkDevices)->get(['n.device_id', 'n.interface_name', 'r.name'])
+            // MikroTik : « bridge-MAIN/ether3-DMZ » pour le port « ether3-DMZ »
+            ->each(function ($n) use (&$behind) {
+                $behind["{$n->device_id}|".\App\Support\PortName::physical($n->interface_name)] = $n->name;
+            });
         $clients->each(fn ($c) => $c->setAttribute('behind', $c->via_uplink ? $behind["{$c->device_id}|{$c->interface_name}"] ?? null : null));
 
         // port d'accès où le client est branché (filaire, emplacement précis, équipement géré) : il peut être coupé
@@ -76,7 +88,90 @@ class ClientController extends Controller
             return $row;
         });
 
-        return Inertia::render('Clients/Index', ['clients' => $rows->values(), 'firewalls' => $firewalls]);
+        return Inertia::render('Clients/Index', [
+            'clients' => $rows->values(), 'firewalls' => $firewalls,
+            'groups' => \App\Models\Group::orderBy('name')->get(['id', 'name', 'color']),
+        ]);
+    }
+
+    /** Client désigné par son identifiant ou son adresse MAC (fiche détail ouverte depuis une règle ou un device connu). */
+    private static function find(string $key): ?Client
+    {
+        if (ctype_digit($key)) {
+            return Client::find((int) $key);
+        }
+        $norm = Endpoint::normalizeMac($key);
+
+        return $norm ? Client::where('mac', Endpoint::formatMac($norm))->first() : null;
+    }
+
+    /** Fiche détail d'un client : identité, emplacement, accès, blocages, dernière analyse. */
+    public function details(string $key)
+    {
+        $client = self::find($key);
+        $mac = $client?->mac ?? (($n = Endpoint::normalizeMac($key)) ? Endpoint::formatMac($n) : null);
+        abort_if(! $mac, 404);
+
+        $norm = Endpoint::normalizeMac($mac);
+        $endpoint = Endpoint::with(['group:id,name,color', 'networkUser:id,name,default_vlan_vid'])->where('mac_norm', $norm)->first();
+        $row = $client ? Presenter::clients([$client->load('device:id,name,role,host,adoption_state')])[0] : null;
+
+        $port = null;
+        $behind = null;
+        if ($client?->device_id && $client->interface_name && $client->connection === 'wired') {
+            $i = NetInterface::where('device_id', $client->device_id)->where('name', $client->interface_name)->first();
+            if ($i) {
+                $port = ['id' => $i->id, 'name' => $i->name, 'comment' => $i->comment, 'admin_up' => $i->admin_up, 'oper_up' => $i->oper_up,
+                    'speed_mbps' => $i->speed_mbps, 'mode' => $i->mode, 'pvid' => $i->pvid, 'poe_power_w' => $i->poe_power_w,
+                    'is_uplink' => $i->is_uplink, 'mac_auth' => (bool) $i->mac_auth];
+                $behind = $client->via_uplink ? $i->neighbor_name : null;
+            }
+        }
+        $vid = $client?->vlan ?? $endpoint?->effectiveVlan();
+
+        $blocks = FirewallRule::with('device:id,name')->where('client_mac', $mac)->get(['id', 'device_id', 'chain', 'action', 'enabled'])
+            ->groupBy('device_id')->map(fn ($rules) => ['device_id' => $rules[0]->device_id, 'device' => $rules[0]->device?->name,
+                'rules' => $rules->pluck('id')->values(), 'enabled' => $rules->contains('enabled', true)])->values();
+
+        $auth = DB::table('radius_auth_log')->where('mac_norm', $norm)->orderByDesc('id')->limit(5)
+            ->get(['result', 'nas_ip', 'nas_port', 'vlan', 'created_at']);
+
+        $scanJob = $client ? NetJob::where('type', 'client_scan')->whereIn('status', ['queued', 'running'])
+            ->where('payload->client_id', $client->id)->latest('id')->first(['id', 'status']) : null;
+
+        return response()->json([
+            'client' => $row,
+            'mac' => $mac,
+            'vendor' => Oui::vendor($mac),
+            'random_mac' => Oui::isRandom($mac),
+            'vlan' => $vid ? ['vid' => $vid, 'name' => Vlan::where('vid', $vid)->value('name')] : null,
+            'port' => $port,
+            'behind' => $behind,
+            'endpoint' => $endpoint ? [
+                'id' => $endpoint->id, 'name' => $endpoint->name, 'mac' => $endpoint->mac, 'description' => $endpoint->description,
+                'network_user_id' => $endpoint->network_user_id, 'group_id' => $endpoint->group_id, 'vlan_vid' => $endpoint->vlan_vid,
+                'enabled' => $endpoint->enabled, 'effective_vlan' => $endpoint->effectiveVlan(),
+                'group' => $endpoint->group?->only('id', 'name', 'color'), 'user' => $endpoint->networkUser?->name,
+                'status' => $endpoint->status(), 'expires_at' => $endpoint->expires_at, 'last_auth_at' => $endpoint->last_auth_at,
+                'last_result' => $endpoint->last_result,
+            ] : null,
+            'auth_log' => $auth,
+            'blocks' => $blocks,
+            'scan' => $client?->scan,
+            'scanned_at' => $client?->scanned_at,
+            'scan_job' => $scanJob,
+        ]);
+    }
+
+    /** Lance l'analyse du client (ports ouverts, services, système probable) : lecture seule, aucune écriture. */
+    public function scan(Client $client)
+    {
+        abort_if(! $client->ip, 422, 'Adresse IP du client inconnue : analyse impossible.');
+        $job = NetJob::where('type', 'client_scan')->whereIn('status', ['queued', 'running'])
+            ->where('payload->client_id', $client->id)->first()
+            ?? Jobs::dispatch('client_scan', null, ['client_id' => $client->id, 'ip' => $client->ip, 'vendor' => Oui::vendor($client->mac)], false);
+
+        return response()->json(['job' => $job]);
     }
 
     /** Retire un client de la liste (il réapparaîtra s'il est revu sur le réseau). */

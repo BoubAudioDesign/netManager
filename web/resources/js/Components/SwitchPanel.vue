@@ -1,7 +1,8 @@
 <script setup>
 import { computed } from 'vue';
-import { ArrowUp, Loader2, Zap } from 'lucide-vue-next';
+import { AlertTriangle, ArrowUp, Loader2, Zap } from 'lucide-vue-next';
 import { portNumber, speed } from '../lib/format';
+import { isAsleep, linkIssueInfo } from '../lib/linkIssue';
 
 /** Vue « face avant » : ports colorés selon l'état et la vitesse, comme sur l'équipement. */
 const props = defineProps({
@@ -43,6 +44,10 @@ function tooltip(p) {
     if (p.poe_power_w) parts.push(`PoE ${p.poe_power_w} W`);
     if (p.neighbor_name) parts.push(`→ ${p.neighbor_name}`);
     if (p.endpoint_names?.length) parts.push(p.endpoint_names.join(', '));
+    if (p.oper_up && p.physical && !p.is_uplink && p.connected) {
+        parts.push(p.connected.total ? p.connected.items.slice(0, 3).map((c) => c.mac).join(', ') + (p.connected.total > 3 ? ` +${p.connected.total - 3}` : '') : 'aucune MAC apprise');
+    }
+    if (p.link_issue) parts.push(`⚠ ${linkIssueInfo(p)?.short} : ${linkIssueInfo(p)?.text}`);
     if (p.comment) parts.push(p.comment);
     if (props.busy?.[p.name]) parts.push(props.busy[p.name] === 'running' ? 'Mise à jour en cours…' : 'Mise à jour en attente…');
     return parts.join(' · ');
@@ -75,6 +80,7 @@ function tooltip(p) {
                         <Zap v-if="p.poe_power_w > 0" class="absolute -right-1 -top-1 size-3.5 rounded-full bg-surface p-0.5 text-warn" />
                         <Loader2 v-if="busy?.[p.name]" :class="['absolute -bottom-1.5 -right-1.5 size-4 rounded-full bg-surface p-0.5 text-warn', busy[p.name] === 'running' && 'animate-spin']" />
                         <ArrowUp v-if="p.is_uplink" class="absolute -left-1 -top-1 size-3.5 rounded-full bg-surface p-0.5 text-primary" />
+                        <AlertTriangle v-if="p.link_issue" :class="['absolute -bottom-1.5 -left-1.5 size-4 rounded-full bg-surface p-0.5', isAsleep(p) ? 'text-warn' : 'text-bad']" />
                     </button>
                 </div>
             </div>

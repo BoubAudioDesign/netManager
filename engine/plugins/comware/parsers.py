@@ -121,6 +121,14 @@ class IfaceCfg:
         return {"trunk": self.trunk_pvid, "hybrid": self.hybrid_pvid}.get(self.link_type, self.access_vlan)
 
     @property
+    def permitted(self) -> set[int]:
+        """VLAN du port tels que configurés : trunk → liste `port trunk permit vlan`, PVID compris s'il y figure
+        (il passe alors non taggé) ; hybride → VLAN taggés. Liste montrée et modifiée dans l'interface."""
+        if self.link_type == "trunk":
+            return set(self.trunk_permit)
+        return self.tagged
+
+    @property
     def tagged(self) -> set[int]:
         if self.link_type == "trunk":
             return self.trunk_permit - {self.trunk_pvid}

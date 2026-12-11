@@ -1,23 +1,33 @@
 """Netgear S350 (GS308T, GS310TP, GS324T…).
 
-- Lecture : SNMP (rapide ; alimente aussi le sondage temps réel) — ports, VLAN, LLDP, table MAC, PoE.
-- Écriture, export et enregistrement : ligne de commande SSH dès que l'identifiant a un utilisateur
-  (compte d'administration du switch), la communauté SNMP étant alors dans « Communauté SNMP ». Sans compte
-  SSH, repli sur l'écriture SNMP (Q-BRIDGE), plus lente et plus limitée sur ce firmware.
+Avec un compte SSH dans l'identifiant (cas normal), la ligne de commande est la référence :
+- configuration lue en CLI : VLAN et appartenance des ports (`show vlan 1-4094`), PVID, nom des ports,
+  désactivation, PoE coupé (`show running-config`), voisins LLDP (`show lldp neighbor`) ;
+- écriture, export et enregistrement en CLI, chaque modification relue ensuite : le switch accepte sans
+  message des commandes qu'il n'applique pas (PVID vers un VLAN absent, VLAN inexistant ajouté à un port) ;
+- SNMP (communauté de « Communauté SNMP ») gardé pour l'état de fonctionnement : liens, vitesses, compteurs,
+  table MAC, état et puissance PoE, sondage temps réel et traps.
+Sans compte SSH (identifiant SNMP seul, ancien mode) : lecture et écriture en SNMP (Q-BRIDGE), plus lentes
+et plus limitées sur ce firmware.
 
-CLI constatée sur GS310TP 1.0.5.12 : invite « SW04# », `configure` / `end`, `interface g6`,
-`switchport hybrid pvid N`, `switchport hybrid allowed vlan add|remove LISTE [tagged|untagged]`,
-`power inline auto|never`, `shutdown`, `vlan N` + `name "…"`, `save`, pagination « --More-- » non désactivable.
+CLI constatée sur GS308T / GS310TP 1.0.5.12 : invite « SW04# », `configure` / `end`, `interface g6`,
+`switchport hybrid pvid N`, `switchport hybrid allowed vlan add LISTE tagged|untagged` (change aussi un VLAN
+déjà membre de taggé à non taggé et inversement), `switchport hybrid allowed vlan remove LISTE` (y compris le
+VLAN du PVID), `power inline auto|never`, `shutdown`, `description "…"`, `vlan N` + `name "…"`, `save`,
+pagination « --More-- » non désactivable. Un port peut avoir pour PVID un VLAN où il est membre taggé.
 """
 from __future__ import annotations
 
 import re
 import time
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from netmanager_engine.sdk import Change, ConnectionInfo, DeviceFacts, DeviceUnreachable, GuardrailError, PluginError
-from netmanager_engine.sdk.snmp import PysnmpSession, SnmpSession, SnmpSwitchPlugin, SwitchModel
+from netmanager_engine.sdk import progress
+from netmanager_engine.sdk.cli import infra_vendor, norm_mac
+from netmanager_engine.sdk.models import Interface, Neighbor
+from netmanager_engine.sdk.snmp import PysnmpSession, SnmpSession, SnmpSwitchPlugin, SwitchModel, VlanRow
 
 MODEL_RE = re.compile(r"\b((?:GS|GC|MS|XS|JGS)\d{3}[A-Z]*(?:v\d)?)\b")
 PROMPT_RE = re.compile(r"(?:^|\n)[\w.\-]+(?:\([\w\-]+\))?# ?$")
@@ -38,6 +48,114 @@ def vid_list(vids: set[int] | list[int]) -> str:
     if run:
         out.append(f"{run[0]}-{run[-1]}" if len(run) > 1 else str(run[0]))
     return ",".join(out)
+
+
+LLDP_ROW_RE = re.compile(r"^\s*([a-z]+)(\d+)\s*\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|\s*\d*\s*$", re.M)
+
+
+def parse_lldp_neighbors(text: str, m: SwitchModel) -> list[Neighbor]:
+    """Tableau de `show lldp neighbor` (Port | Device ID | Port ID | SysName | Capabilities | TTL) → voisins.
+    Pas d'adresse d'administration dans ce tableau ; un même voisin annoncé plusieurs fois sur un port
+    (une ligne par interface VLAN d'un routeur MikroTik) n'est gardé qu'une fois."""
+    out: list[Neighbor] = []
+    seen: set[tuple[str, str | None, str | None]] = set()
+    for kind, num, chassis, port_id, sysname, caps in LLDP_ROW_RE.findall(text or ""):
+        if kind != "g":
+            continue  # agrégats (« l1 ») : pas de port physique correspondant
+        interface = m.port_name(int(num))
+        mac = norm_mac(chassis.strip())
+        identity = sysname.strip() or None
+        if (interface, mac, identity) in seen:
+            continue
+        seen.add((interface, mac, identity))
+        out.append(Neighbor(interface=interface, identity=identity, mac=mac,
+                            remote_interface=port_id.strip() or None,
+                            platform="MikroTik" if infra_vendor(mac) == "mikrotik" else None))
+    return out
+
+
+PortKey = tuple[str, int]  # (« g » | « lag », numéro)
+PORT_TOKEN_RE = re.compile(r"(g|lag)(\d+)(?:-(?:g|lag)?(\d+))?", re.I)
+
+
+def parse_port_list(text: str) -> list[PortKey]:
+    """« g3-6,lag1-8 » → [("g", 3) … ("g", 6), ("lag", 1) … ("lag", 8)] ; « --- » → []."""
+    out: list[PortKey] = []
+    for kind, start, end in PORT_TOKEN_RE.findall(text or ""):
+        for n in range(int(start), int(end or start) + 1):
+            out.append((kind.lower(), n))
+    return out
+
+
+@dataclass
+class PortConfig:
+    pvid: int = 1
+    description: str = ""
+    shutdown: bool = False
+    poe_off: bool = False
+
+
+@dataclass
+class NetgearConfig:
+    """Configuration lue en CLI : noms de VLAN, appartenance (non taggés / taggés), réglages par port."""
+    vlan_names: dict[int, str] = field(default_factory=dict)
+    members: dict[int, tuple[list[PortKey], list[PortKey]]] = field(default_factory=dict)
+    ports: dict[PortKey, PortConfig] = field(default_factory=dict)
+
+    def port(self, key: PortKey) -> PortConfig:
+        return self.ports.get(key) or PortConfig()
+
+
+def parse_running_config(text: str) -> NetgearConfig:
+    """`show running-config` : noms de VLAN et blocs `interface gN` / `interface lagN`."""
+    cfg = NetgearConfig()
+    vlan: int | None = None
+    port: PortConfig | None = None
+    for raw in (text or "").splitlines():
+        line = raw.rstrip()
+        if not line.strip():
+            continue  # le switch insère des lignes vides dans les blocs
+        if m := re.fullmatch(r"vlan (\d+)", line):
+            vlan, port = int(m.group(1)), None
+            continue
+        if m := re.fullmatch(r"interface (g|lag)(\d+)", line, re.I):
+            port, vlan = PortConfig(), None
+            cfg.ports[(m.group(1).lower(), int(m.group(2)))] = port
+            continue
+        if not line.startswith(" "):
+            vlan = port = None
+            continue
+        item = line.strip()
+        if vlan is not None and (m := re.fullmatch(r'name "(.*)"', item)):
+            cfg.vlan_names[vlan] = m.group(1)
+        elif port is not None:
+            if m := re.fullmatch(r"switchport hybrid pvid (\d+)", item):
+                port.pvid = int(m.group(1))
+            elif m := re.fullmatch(r'description "(.*)"', item):
+                port.description = m.group(1)
+            elif item == "shutdown":
+                port.shutdown = True
+            elif item == "power inline never":
+                port.poe_off = True
+    return cfg
+
+
+def parse_show_vlan(text: str) -> dict[int, tuple[str, list[PortKey], list[PortKey]]]:
+    """`show vlan 1-4094` (VID | nom | ports non taggés | ports taggés | type) → {vid: (nom, non taggés, taggés)}.
+    Une liste de ports trop longue continue sur la ligne suivante (colonne VID vide)."""
+    out: dict[int, tuple[str, list[PortKey], list[PortKey]]] = {}
+    last: int | None = None
+    for line in (text or "").splitlines():
+        cols = [c.strip() for c in line.split("|")]
+        if len(cols) < 4:
+            continue
+        if cols[0].isdigit():
+            last = int(cols[0])
+            out[last] = (cols[1], parse_port_list(cols[2]), parse_port_list(cols[3]))
+        elif not cols[0] and last is not None:
+            name, u, t = out[last]
+            out[last] = (name, u + parse_port_list(cols[2]), t + parse_port_list(cols[3]))
+    return out
 
 
 class NetgearCli:
@@ -138,11 +256,29 @@ class NetgearS350Plugin(SnmpSwitchPlugin):
             snmp_conn = replace(conn, username="", password=conn.options.get("community") or "", port=161)
         super().__init__(conn, options, session=session or PysnmpSession(snmp_conn))
         self.cli: NetgearCli | None = cli or (NetgearCli(conn) if conn.username else None)
+        self._cli_neighbors: list[Neighbor] | None = None
+        self._cli_cfg: NetgearConfig | None = None
+        self._verify_ops: list[dict[str, Any]] = []
 
     def close(self) -> None:
         super().close()
         if self.cli is not None:
             self.cli.close()
+
+    def connect(self) -> None:
+        try:
+            super().connect()
+        except DeviceUnreachable as exc:
+            if self.conn.username and not self.conn.options.get("community"):
+                # compte SSH sans communauté : interrogé en « public », que ces switches refusent en général
+                raise DeviceUnreachable(f"{exc} — l'identifiant n'a pas de « Communauté SNMP » : y saisir celle "
+                                        "configurée sur le switch (SNMP → Community Configuration)") from exc
+            raise
+
+    def invalidate(self) -> None:
+        super().invalidate()
+        self._cli_cfg = None
+        self._cli_neighbors = None
 
     # ------------------------------------------------------------ lecture
     def facts(self) -> DeviceFacts:
@@ -154,15 +290,104 @@ class NetgearS350Plugin(SnmpSwitchPlugin):
             f.os_version = v.group(1)
         f.extra["cli"] = self.cli is not None
         f.extra["config_save"] = self.cli is not None
+        # trunk : un VLAN natif (PVID) également coché en taggé reste taggé (aucun VLAN non taggé sur le port)
+        f.extra["trunk_tagged_pvid"] = self.cli is not None
         return f
 
-    def model(self) -> SwitchModel:
+    def cli_config(self) -> NetgearConfig:
+        """Configuration lue en CLI (mise en cache jusqu'à la prochaine écriture)."""
+        if self._cli_cfg is None:
+            running = self.cli.run("show running-config", timeout=90)
+            if "SYSTEM CONFIG FILE" not in running:
+                raise PluginError("Configuration illisible en ligne de commande (show running-config) : "
+                                  + (running.strip().splitlines() or ["réponse vide"])[0][:120])
+            cfg = parse_running_config(running)
+            table = parse_show_vlan(self.cli.run("show vlan 1-4094", timeout=60))
+            if not table:
+                raise PluginError("Liste des VLAN illisible en ligne de commande (show vlan 1-4094)")
+            cfg.members = {vid: (u, t) for vid, (_n, u, t) in table.items()}
+            for vid, (name, _u, _t) in table.items():
+                cfg.vlan_names.setdefault(vid, name)
+            self._cli_cfg = cfg
+        return self._cli_cfg
+
+    def port_maps(self) -> tuple[dict[int, str], dict[int, int]]:
         """Les S350 exposent ifName « g1 »… ; sinon on nomme « Port N » d'après ifDescr."""
-        m = super().model()
-        for ifx, name in list(m.if_name.items()):
+        names, bp_to_if = super().port_maps()
+        for ifx, name in list(names.items()):
             if p := re.search(r"Port:?\s*(\d+)", name or "", re.IGNORECASE):
-                m.if_name[ifx] = f"g{p.group(1)}"
-        return m
+                names[ifx] = f"g{p.group(1)}"
+        return names, bp_to_if
+
+    @staticmethod
+    def _lag_bps(names: dict[int, str], bp_to_if: dict[int, int]) -> dict[int, int]:
+        """{n° d'agrégat: port de pont} (agrégats nommés « LAG1 »… en SNMP, ports de pont 1000 et suivants)."""
+        out = {}
+        for bp, ifx in bp_to_if.items():
+            if m := re.fullmatch(r"lag\s*(\d+)", (names.get(ifx) or "").strip(), re.I):
+                out[int(m.group(1))] = bp
+        return out
+
+    def _bp(self, key: PortKey, lags: dict[int, int]) -> int:
+        kind, n = key
+        return n if kind == "g" else lags.get(n, 999 + n)
+
+    def _key(self, bp: int, lags: dict[int, int]) -> PortKey:
+        if bp < 1000:
+            return ("g", bp)
+        return ("lag", next((n for n, b in lags.items() if b == bp), bp - 999))
+
+    def model(self) -> SwitchModel:
+        if self.cli is None:
+            return super().model()  # ancien mode : Q-BRIDGE en SNMP (noms « Port N » corrigés par port_maps)
+        names, bp_to_if = self.port_maps()
+        cfg, lags = self.cli_config(), self._lag_bps(names, bp_to_if)
+        vlans = {}
+        for vid, (untagged, tagged) in cfg.members.items():
+            u = {self._bp(k, lags) for k in untagged}
+            vlans[vid] = VlanRow(vid, cfg.vlan_names.get(vid, ""), u | {self._bp(k, lags) for k in tagged}, u)
+        for vid, name in cfg.vlan_names.items():
+            vlans.setdefault(vid, VlanRow(vid, name))
+        pvid = {bp: cfg.port(self._key(bp, lags)).pvid for bp in bp_to_if}
+        return SwitchModel(names, bp_to_if, vlans, pvid, (max(bp_to_if or [8]) + 7) // 8)
+
+    def _port_config(self, name: str) -> PortConfig:
+        names, bp_to_if = self.port_maps()
+        m = SwitchModel(names, bp_to_if, {}, {}, 0)
+        return self.cli_config().port(self._key(m.bp_of(name), self._lag_bps(names, bp_to_if)))
+
+    def interfaces(self) -> list[Interface]:
+        """État de fonctionnement en SNMP ; nom, activation et PoE coupé d'après la configuration CLI."""
+        out = super().interfaces()
+        if self.cli is None:
+            return out
+        for i in out:
+            try:
+                pc = self._port_config(i.name)
+            except PluginError:
+                continue  # interface hors pont (VLAN, CPU)
+            i.comment = pc.description or None
+            i.admin_up = not pc.shutdown
+            if i.poe_supported:
+                i.poe_mode = "off" if pc.poe_off else "auto-on"
+        return out
+
+    def _alias(self, name: str) -> tuple[int, str]:
+        if self.cli is None:
+            return super()._alias(name)
+        return 0, self._port_config(name).description
+
+    def neighbors(self) -> list[Neighbor]:
+        """LLDP en CLI (`show lldp neighbor`) : ces firmwares n'exposent pas la LLDP-MIB en SNMP."""
+        if self.cli is None:
+            return super().neighbors()
+        if self._cli_neighbors is None:
+            try:
+                text = self.cli.run("show lldp neighbor", timeout=30)
+            except (PluginError, DeviceUnreachable):
+                text = ""
+            self._cli_neighbors = parse_lldp_neighbors(text, self.model())
+        return self._cli_neighbors
 
     def export_config(self) -> dict[str, Any]:
         if self.cli is None:
@@ -199,8 +424,7 @@ class NetgearS350Plugin(SnmpSwitchPlugin):
     def execute(self, change: Change) -> None:
         if change.action == "cli":
             self.cli.configure(change.params["commands"])
-            self.invalidate()
-            time.sleep(1.5)  # l'état SNMP (relu pour l'opération suivante) suit la CLI avec un léger retard
+            self.invalidate()  # configuration relue en CLI pour l'opération suivante
         elif change.action == "save":
             self.cli.save()
         else:
@@ -213,7 +437,31 @@ class NetgearS350Plugin(SnmpSwitchPlugin):
         elif change.action != "save":
             super().revert(change)
 
+    def apply(self, ops: list[dict[str, Any]], dry_run: bool = False):
+        self._verify_ops = [] if dry_run or self.cli is None else list(ops)
+        return super().apply(ops, dry_run)
+
+    # opérations idempotentes : une fois appliquées, les replanifier ne doit plus rien donner
+    VERIFIED_OPS = frozenset({"port.set_access", "port.set_trunk", "port.set_admin", "port.set_description",
+                              "poe.set", "vlan.propagate", "vlan.ensure"})
+
+    def _verify_applied(self, ops: list[dict[str, Any]]) -> None:
+        """Relit la configuration en CLI et replanifie chaque opération : le switch accepte sans message des
+        commandes qu'il n'applique pas ; un écart restant est un échec (les changements sont alors annulés)."""
+        self.invalidate()
+        left: list[str] = []
+        for op in ops:
+            if op.get("op") in self.VERIFIED_OPS:
+                left += [c.description for c in self.plan_op({**op, "force": True})]
+        if left:
+            more = f" (+{len(left) - 4})" if len(left) > 4 else ""
+            raise PluginError("Le switch a accepté les commandes sans les appliquer : " + " ; ".join(left[:4]) + more)
+
     def commit(self, changes: list[Change]) -> None:
+        # relecture avant l'enregistrement : en cas d'écart, rien n'est enregistré et tout est annulé
+        if self.cli is not None and self._verify_ops and any(c.action == "cli" for c in changes):
+            progress.step("Vérification : relecture de la configuration du switch")
+            self._verify_applied(self._verify_ops)
         # configuration modifiée en CLI : enregistrée (sauf si l'opération était déjà un enregistrement)
         if (self.cli is not None and self.options.get("save", True) and any(c.action == "cli" for c in changes)
                 and not any(c.action == "save" for c in changes)):
@@ -282,9 +530,7 @@ class NetgearS350Plugin(SnmpSwitchPlugin):
         bp = m.bp_of(name)
         if not enabled:
             self._guard(name, op.get("force"), m)
-        ifx = m.bp_to_if.get(bp, bp)
-        admin = {int(k): v for k, v in self.w("ifAdminStatus").items() if k.isdigit()}
-        if (admin.get(ifx, 1) == 1) == enabled:
+        if (not self._port_config(name).shutdown) == enabled:
             return []
         on, off = ["no shutdown"], ["shutdown"]
         return [self._port_change(name, bp, f"{'Activation' if enabled else 'Désactivation'} du port {name}",
@@ -312,15 +558,18 @@ class NetgearS350Plugin(SnmpSwitchPlugin):
         self._guard(name, op.get("force"), m)
         members, pvid = self._members(m, bp), m.pvid.get(bp, 1)
         native = int(op["native"]) if op.get("native") else pvid
-        tagged = {int(v) for v in op.get("vlans", [])} - {native}
-        wanted = {v: "t" for v in tagged} | {native: "u"}
+        vlans = {int(v) for v in op.get("vlans", [])}
+        # VLAN natif non coché en taggé : non taggé (cas courant). Coché : PVID taggé, c'est-à-dire trames non
+        # taggées reçues placées dans ce VLAN, qui sort taggé, et aucun VLAN non taggé sur le port.
+        wanted = {v: "t" for v in vlans} | ({} if native in vlans else {native: "u"})
         if members == wanted and pvid == native:
             return []
         pre, _created = self._ensure_vlans(m, set(wanted))
         cmds = self._membership_cmds(wanted, native, set(members) - set(wanted))
         rollback = self._membership_cmds(members, pvid, set(wanted) - set(members))
-        label = vid_list(tagged) or "—"
-        return pre + [self._port_change(name, bp, f"Port {name} : trunk VLAN {label} (natif {native})", cmds, rollback)]
+        label = vid_list(vlans - {native} if native not in vlans else vlans) or "—"
+        detail = f"PVID {native} taggé, sans VLAN non taggé" if native in vlans else f"natif {native}"
+        return pre + [self._port_change(name, bp, f"Port {name} : trunk VLAN {label} ({detail})", cmds, rollback)]
 
     def cli_vlan_propagate(self, op: dict[str, Any]) -> list[Change]:
         m = self.model()
@@ -349,8 +598,8 @@ class NetgearS350Plugin(SnmpSwitchPlugin):
         return changes
 
     def _poe_admin(self, name: str) -> bool:
-        _m, entry = self._poe_entry(name)
-        return bool(entry["admin"])
+        self._poe_entry(name)  # vérifie que le port est PoE (SNMP)
+        return not self._port_config(name).poe_off
 
     def cli_poe_set(self, op: dict[str, Any]) -> list[Change]:
         name, mode = str(op["interface"]), op.get("mode")

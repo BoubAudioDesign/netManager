@@ -20,7 +20,8 @@ class VlanTopology
      */
     public static function links(): array
     {
-        $devices = Device::where('adoption_state', 'managed')->whereIn('role', ['router', 'switch', 'ap'])->get(['id', 'role']);
+        // routeur isolé (NAT, réseau distinct) : hors du chemin des VLAN du réseau principal
+        $devices = Device::where('adoption_state', 'managed')->where('isolated', false)->whereIn('role', ['router', 'switch', 'ap'])->get(['id', 'role']);
         $role = $devices->pluck('role', 'id')->all();
         $ids = array_keys($role);
         $physical = [];

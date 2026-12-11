@@ -11,11 +11,13 @@ import signal
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 
 from .config import get_settings
 from .db import Database, jdump, utcnow
 from .jobs import Context, run_job
 from .plugins import Registry
+from .sdk import progress
 
 log = logging.getLogger("netmanager.worker")
 
@@ -30,6 +32,7 @@ FOR UPDATE SKIP LOCKED
 """
 
 _running = True
+MAX_EVENTS = 3000  # par tâche : au-delà, les détails sont ignorés (étapes et erreurs toujours gardées)
 _claim_lock = threading.Lock()  # une réservation à la fois : deux tâches d'un même équipement jamais en parallèle
 
 
@@ -60,13 +63,43 @@ class Runner:
             self.local.ctx = Context(Database(self.settings), self.registry)
         return self.local.ctx
 
+    def events_db(self) -> Database:
+        # connexion séparée : les événements restent visibles même pendant une transaction de la tâche
+        if not hasattr(self.local, "events"):
+            self.local.events = Database(self.settings)
+        return self.local.events
+
+    def reporter(self, job_id: int) -> progress.Reporter:
+        """Écrit l'avancement de la tâche dans net_job_events (lu par la fenêtre de suivi de l'interface)."""
+        db = self.events_db()
+        count = 0
+
+        def write(level: str, message: str) -> None:
+            nonlocal count
+            count += 1
+            if count > MAX_EVENTS and level == "detail":
+                return
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
+            try:
+                db.run("INSERT INTO net_job_events (job_id, level, message, created_at) VALUES (%s, %s, %s, %s)",
+                       (job_id, level, message, now))
+            except Exception:  # noqa: BLE001 - table absente (migration à venir) ou coupure : suivi ignoré
+                db.conn = None
+
+        return write
+
     def run(self, job: dict) -> None:
         ctx = self.ctx()
         log.info("Tâche #%s %s (équipement %s)", job["id"], job["type"], job["device_id"])
+        # avancement enregistré pour les tâches lancées depuis l'interface (suivies dans la fenêtre de suivi) ;
+        # les collectes automatiques du planificateur n'ont personne pour les regarder
+        progress.set_reporter(self.reporter(job["id"]) if job.get("user_id") else None)
         try:
             status, result, error = run_job(ctx, job)
         except Exception as exc:  # noqa: BLE001 - la tâche ne doit jamais rester « running »
             status, result, error = "failed", None, f"Erreur interne : {exc}"
+        finally:
+            progress.set_reporter(None)
         try:
             ctx.db.run("UPDATE net_jobs SET status=%s, result=%s, error=%s, finished_at=%s WHERE id=%s",
                        (status, jdump(result), error, utcnow(), job["id"]))

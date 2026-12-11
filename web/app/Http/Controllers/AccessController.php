@@ -55,4 +55,14 @@ class AccessController extends Controller
 
         return back()->with('success', 'Paramètres RADIUS enregistrés.');
     }
+
+    /** Listes du formulaire d'un device (utilisateurs, groupes, VLAN) : formulaire ouvert depuis la fiche d'un client. */
+    public function options()
+    {
+        return response()->json([
+            'users' => NetworkUser::orderBy('name')->get(['id', 'name', 'default_vlan_vid']),
+            'groups' => \App\Models\Group::orderBy('name')->get(['id', 'name', 'color', 'default_vlan_vid', 'default_expiry_days']),
+            'vlans' => Vlan::orderBy('vid')->get(['id', 'vid', 'name']),
+        ]);
+    }
 }

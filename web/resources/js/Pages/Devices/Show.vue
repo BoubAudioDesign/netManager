@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue';
 import { Head, Link, router, usePage } from '@inertiajs/vue3';
-import { Activity, ArrowUp, ChevronLeft, Loader2, Download, FileText, Pencil, PlugZap, RefreshCw, Save, ShieldCheck, SlidersHorizontal, Trash2, Zap } from 'lucide-vue-next';
+import { Activity, AlertTriangle, ArrowUp, ChevronLeft, Loader2, Download, FileText, Pencil, PlugZap, Plus, RefreshCw, Save, ScrollText, ShieldCheck, SlidersHorizontal, Trash2, Zap } from 'lucide-vue-next';
 import Card from '../../Components/ui/Card.vue';
 import Button from '../../Components/ui/Button.vue';
 import Badge from '../../Components/ui/Badge.vue';
@@ -17,9 +17,14 @@ import JobStatus from '../../Components/JobStatus.vue';
 import PoeSettings from '../../Components/PoeSettings.vue';
 import BulkPortEditor from '../../Components/BulkPortEditor.vue';
 import SnmpSetup from '../../Components/SnmpSetup.vue';
+import MacAuthRepair from '../../Components/MacAuthRepair.vue';
+import ClientDrawer from '../../Components/ClientDrawer.vue';
+import NeighborAddForm from '../../Components/NeighborAddForm.vue';
 import { useAutoRefresh } from '../../lib/useAutoRefresh';
 import SortTh from '../../Components/ui/SortTh.vue';
+import { hasLiveLog, openDeviceLog } from '../../lib/deviceLog';
 import { useSort } from '../../lib/useSort';
+import { isAsleep, linkIssueInfo, linkIssueText } from '../../lib/linkIssue';
 import { ago, bps, dateTime, ROLE_LABELS, speed, uptime } from '../../lib/format';
 import { http, JOB_LABELS } from '../../lib/api';
 import { runJob } from '../../lib/useJobFlow';
@@ -29,6 +34,7 @@ const props = defineProps({
     jobs: Array, credentials: Array, plugins: Array, exports: { type: Array, default: () => [] },
     busy_ports: { type: Object, default: () => ({}) },
 });
+const clientDrawer = ref(null); // fiche détail d'un client (onglet Clients, colonne des ports)
 
 const page = usePage();
 const role = computed(() => page.props.auth?.user?.role);
@@ -78,6 +84,7 @@ const portSort = useSort(physical, 'device-ports', {
 const clientSort = useSort(() => props.clients, 'device-clients', {
     name: (c) => c.alias || c.known?.name || c.hostname, group: (c) => c.known?.group, place: (c) => (c.connection === 'wifi' ? c.ssid : c.interface_name),
 });
+const addingNeighbor = ref(null); // voisin en cours d'ajout à l'inventaire
 const neighborSort = useSort(() => props.neighbors, 'device-neighbors', {
     address: (n) => n.address || n.mac, model: (n) => n.board || n.platform,
 });
@@ -163,7 +170,14 @@ function remove() {
                     <h2 class="flex flex-wrap items-center gap-2 text-lg font-semibold">
                         {{ device.name }}
                         <Badge v-if="device.is_seed" tone="blue">Routeur principal</Badge>
+                        <Badge v-if="device.isolated" tone="amber" title="Ce qui est derrière lui (clients, VLAN, voisins côté réseau local) n'est pas intégré au reste du réseau">Isolé (NAT)</Badge>
                         <Badge v-if="device.is_controller" tone="blue">Contrôleur CAPsMAN</Badge>
+                        <Badge v-if="device.facts.flat_vlan" tone="gray"
+                               :title="device.facts.flat_vlan.tagged?.length
+                                   ? `Aucun port trunk sur ce switch : les trames non taggées appartiennent au VLAN natif ${device.facts.flat_vlan.vid} du port amont (${device.facts.flat_vlan.via}) ; les VLAN taggés (${device.facts.flat_vlan.tagged.join(', ')}) le traversent tels quels.`
+                                   : `Aucun port trunk sur ce switch : il transporte seulement le VLAN ${device.facts.flat_vlan.vid} du port amont (${device.facts.flat_vlan.via}). Ses clients sont rattachés à ce VLAN.`">
+                            Sans trunk · VLAN {{ device.facts.flat_vlan.vid }}{{ device.facts.flat_vlan.tagged?.length ? ' natif' : '' }} (amont)
+                        </Badge>
                     </h2>
                     <div class="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted">
                         <StatusDot :status="device.status" :adoption="device.adoption_state" label />
@@ -177,12 +191,15 @@ function remove() {
                         <button v-else-if="canOperate && device.facts.snmp_configurable && !device.snmp_state" type="button" class="inline-flex items-center gap-1 text-primary hover:underline" @click="tab = 'info'"><Activity class="size-3.5" /> Activer le temps réel</button>
                     </div>
                     <p v-if="device.last_error" class="mt-2 rounded-lg bg-bad/10 px-3 py-2 text-xs text-bad">{{ device.last_error }}</p>
+                    <MacAuthRepair v-if="device.facts.mac_auth_issue" :device="device" class="mt-2" />
                 </div>
                 <div class="flex flex-wrap gap-2">
                     <Button v-if="canOperate && device.facts.config_save" :icon="Save" :loading="busy" @click="saveConfig"
                         title="Enregistrer la configuration courante (save / write memory)">Enregistrer la config</Button>
                     <Button v-if="canOperate && device.plugin && device.host" :icon="Download" :loading="exporting" @click="exportConfig"
                         title="Exporter la configuration et la télécharger (conservée dans netManager)">Exporter la config</Button>
+                    <Button v-if="canOperate && hasLiveLog(device)" :icon="ScrollText" title="Journal de l'équipement en temps réel, dans une nouvelle fenêtre"
+                        @click="openDeviceLog(device)">Journal en direct</Button>
                     <Button v-if="canOperate && device.plugin" :icon="PlugZap" :loading="busy" @click="test">Tester</Button>
                     <Button v-if="canOperate && device.plugin" variant="primary" :icon="RefreshCw" :loading="busy" @click="sync">Synchroniser</Button>
                     <Button v-if="role === 'admin'" :icon="Pencil" @click="editing = true">Modifier</Button>
@@ -241,7 +258,8 @@ function remove() {
                             </td>
                             <td><span class="nm-mono">{{ p.name }}</span> <Loader2 v-if="busyPorts[p.name]" :class="['inline size-3.5 text-warn', busyPorts[p.name] === 'running' && 'animate-spin']"
                                 :title="busyPorts[p.name] === 'running' ? 'Mise à jour en cours…' : 'Mise à jour en attente…'" /> <ArrowUp v-if="p.is_uplink" class="inline size-3.5 text-primary" /> <span v-if="p.comment" class="text-xs text-muted">{{ p.comment }}</span></td>
-                            <td><Badge :tone="!p.admin_up ? 'gray' : p.oper_up ? 'green' : 'amber'">{{ !p.admin_up ? 'Désactivé' : p.oper_up ? 'Connecté' : 'Déconnecté' }}</Badge></td>
+                            <td class="whitespace-nowrap"><Badge :tone="!p.admin_up ? 'gray' : p.oper_up ? 'green' : 'amber'">{{ !p.admin_up ? 'Désactivé' : p.oper_up ? 'Connecté' : 'Déconnecté' }}</Badge>
+                                <Badge v-if="p.link_issue" :tone="isAsleep(p) ? 'amber' : 'red'" class="ml-1" :title="linkIssueText(p)"><AlertTriangle class="mr-0.5 inline size-3" />{{ linkIssueInfo(p)?.short }}</Badge></td>
                             <td>{{ p.oper_up ? speed(p.speed_mbps) : '—' }}</td>
                             <td>
                                 <span v-if="p.mode === 'trunk'">Trunk <span class="text-muted">({{ p.tagged_vlans.join(', ') }}<template v-if="p.pvid"> · natif {{ p.pvid }}</template>)</span></span>
@@ -265,12 +283,22 @@ function remove() {
                                 <span v-else class="text-muted">—</span>
                             </td>
                             <td class="max-w-80 truncate">
-                                {{ p.neighbor_name || (clientsByPort[p.name] || []).map((c) => c.alias || c.known?.name || c.hostname || c.ip || c.mac).slice(0, 2).join(', ') || (p.endpoint_names?.length ? '' : '—') }}
+                                <template v-if="p.neighbor_name">{{ p.neighbor_name }}</template>
+                                <template v-else>
+                                    <template v-for="(c, i) in (clientsByPort[p.name] || []).slice(0, 2)" :key="c.id"><span v-if="i">, </span><button
+                                        class="hover:text-primary hover:underline" title="Fiche détail du client" @click.stop="clientDrawer = c.id">{{ c.alias || c.known?.name || c.hostname || c.ip || c.mac }}</button></template>
+                                    <template v-if="!(clientsByPort[p.name] || []).length && !p.endpoint_names?.length">—</template>
+                                </template>
                                 <span v-if="(clientsByPort[p.name] || []).length > 2" class="text-muted">+{{ clientsByPort[p.name].length - 2 }}</span>
-                                <span v-for="e in (p.endpoint_names || []).slice(0, 2)" :key="e" class="ml-1.5 inline-flex items-center gap-1 text-primary" title="Device déclaré dans Accès réseau">
+                                <span v-for="e in (p.endpoint_names || []).slice(0, 2)" :key="e" class="ml-1.5 inline-flex items-center gap-1 text-primary" title="Device déclaré dans Authentification réseau">
                                     <ShieldCheck class="size-3.5" />{{ e }}
                                 </span>
                                 <span v-if="(p.endpoint_names || []).length > 2" class="text-xs text-primary"> +{{ p.endpoint_names.length - 2 }}</span>
+                                <div v-if="p.oper_up && p.physical" class="nm-mono truncate text-xs text-muted" :title="(p.connected?.items || []).map((c) => c.mac).join(', ')">
+                                    <template v-if="!p.connected?.total">aucune MAC apprise</template>
+                                    <template v-else-if="p.is_uplink && p.connected.total > 2">{{ p.connected.total }} MAC</template>
+                                    <template v-else>{{ p.connected.items.slice(0, 2).map((c) => c.mac).join(', ') }}<span v-if="p.connected.total > 2"> +{{ p.connected.total - 2 }}</span></template>
+                                </div>
                             </td>
                             <td class="text-right tabular-nums">{{ bps(p.rx_bps) }}</td>
                             <td class="text-right tabular-nums">{{ bps(p.tx_bps) }}</td>
@@ -284,7 +312,7 @@ function remove() {
                             <SortTh :sort="clientSort" k="mac">MAC</SortTh><SortTh :sort="clientSort" k="place">Port / SSID</SortTh>
                             <SortTh :sort="clientSort" k="vlan">VLAN</SortTh><SortTh :sort="clientSort" k="signal">Signal</SortTh></tr></thead>
                         <tbody>
-                            <tr v-for="c in clientSort.rows.value" :key="c.id">
+                            <tr v-for="c in clientSort.rows.value" :key="c.id" class="clickable" title="Fiche détail" @click="clientDrawer = c.id">
                                 <td :style="c.known ? { boxShadow: `inset 3px 0 0 ${c.known.color || 'var(--color-primary)'}` } : null">
                                     <span :class="c.known && 'font-medium'">{{ c.alias || c.known?.name || c.hostname || '—' }}</span>
                                     <div v-if="c.known && (c.alias || c.hostname) && (c.alias || c.hostname) !== c.known.name" class="text-xs text-muted">{{ c.alias || c.hostname }}</div>
@@ -311,7 +339,7 @@ function remove() {
                     <table v-if="neighbors.length" class="nm-table">
                         <thead><tr><SortTh :sort="neighborSort" k="interface">Port local</SortTh><SortTh :sort="neighborSort" k="identity">Voisin</SortTh>
                             <SortTh :sort="neighborSort" k="address">Adresse</SortTh><SortTh :sort="neighborSort" k="model">Modèle</SortTh>
-                            <SortTh :sort="neighborSort" k="remote_interface">Port distant</SortTh></tr></thead>
+                            <SortTh :sort="neighborSort" k="remote_interface">Port distant</SortTh><th v-if="canOperate" /></tr></thead>
                         <tbody>
                             <tr v-for="(n, i) in neighborSort.rows.value" :key="i" :class="n.device && 'clickable'" @click="n.device && router.visit(`/devices/${n.device.id}`)">
                                 <td class="nm-mono">{{ n.interface }}</td>
@@ -319,6 +347,10 @@ function remove() {
                                 <td class="nm-mono">{{ n.address || n.mac }}</td>
                                 <td>{{ n.board || n.platform || '—' }}</td>
                                 <td class="nm-mono">{{ n.remote_interface || '—' }}</td>
+                                <td v-if="canOperate" class="text-right">
+                                    <Button v-if="!n.device" size="sm" variant="ghost" :icon="Plus" title="Ajouter cet équipement à l'inventaire"
+                                        @click.stop="addingNeighbor = n">Ajouter</Button>
+                                </td>
                             </tr>
                         </tbody>
                     </table>
@@ -417,5 +449,8 @@ function remove() {
             <BulkPortEditor :device="device" :ports="checkedPorts" :vlans="vlans" @applied="bulkApplied" />
         </div>
     </Drawer>
+    <NeighborAddForm :device-id="device.id" :neighbor="addingNeighbor" :plugins="plugins" @close="addingNeighbor = null"
+        @added="router.reload({ only: ['neighbors'] })" />
     <DeviceForm :open="editing" :device="device" :credentials="credentials" :plugins="plugins" @close="editing = false" />
+    <ClientDrawer :client-key="clientDrawer" @close="clientDrawer = null" />
 </template>

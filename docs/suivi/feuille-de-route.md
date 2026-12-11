@@ -1,6 +1,6 @@
 # Feuille de route
 
-Mis à jour : 2026-12-09. Phases du [plan](../../PLAN.md).
+Mis à jour : 2026-12-11. Phases du [plan](../../PLAN.md).
 
 | Phase | Contenu restant | Priorité |
 |---|---|---|
@@ -14,6 +14,22 @@ Mis à jour : 2026-12-09. Phases du [plan](../../PLAN.md).
 | VLAN | Suppression d'un VLAN sur les équipements | Moyenne |
 | Mesure | Mesurer les temps d'application réels et optimiser le plus lent | Haute |
 | 8 — Finalisation | Installation de plug-ins via l'interface, documentation du SDK, durcissement, tests | Basse |
+| Zones de routage | Réseaux distincts derrière des routeurs NAT, chacun avec ses VLAN, clients et carte (voir ci-dessous) | Moyenne |
+
+## Zones de routage distinctes (étape future)
+
+Aujourd'hui, un routeur qui fait du NAT vers un autre réseau (ex. GW-BAD-1) peut seulement être **isolé** : tout ce qui est derrière lui est ignoré ([décision 0007](../decisions/0007-routeur-isole-avant-zones-de-routage.md)). L'étape suivante consiste à gérer ce réseau comme une **zone de routage** à part entière.
+
+- **Zone** : nouvelle entité (`routing_zones` : nom, couleur, routeur de bordure, description). La zone principale existe d'office (routeur principal) ; un routeur isolé devient le routeur de bordure d'une nouvelle zone.
+- **Rattachement** : chaque équipement appartient à une zone (`devices.zone_id`). Il est déduit du routeur de bordure et des liens LLDP / table MAC côté réseau local, et peut être corrigé à la main. Côté WAN, le routeur de bordure reste visible dans la zone parente.
+- **VLAN par zone** : le numéro de VLAN n'est plus unique globalement mais par zone (`vlans.zone_id`, clé unique `zone_id` + `vid`). Couche 3, DHCP, propagation, pare-feu et choix du routeur maître se font dans la zone. Le même numéro peut désigner deux réseaux différents (VLAN 1, 210…).
+- **Clients par zone** : une adresse MAC est située dans la zone où elle est vue (`clients.zone_id`). ARP, baux DHCP et contrôle de cohérence des adresses IP utilisent les sous-réseaux de la zone. Les doublons d'adresses IP entre zones (192.168.0.x des deux côtés) ne sont plus des incohérences.
+- **Découverte** : la découverte part du routeur principal et de chaque routeur de bordure. Un équipement découvert derrière un routeur de bordure est créé dans sa zone.
+- **Carte** : une vue par zone, ou une vue d'ensemble où chaque zone est un cadre relié à sa zone parente par le routeur de bordure (le lien WAN).
+- **Interface** : sélecteur de zone dans les listes (équipements, clients, VLAN, authentification réseau), filtre par défaut sur la zone principale.
+- **Authentification réseau (RADIUS)** : affectation d'un VLAN par zone (un appareil autorisé reçoit le VLAN de la zone du switch qui l'authentifie).
+- **Migration** : création de la zone principale, rattachement de tous les équipements existants, puis conversion de chaque routeur isolé en routeur de bordure d'une zone. Les données ignorées jusque-là sont relues à la collecte suivante.
+- **Prérequis** : décision d'architecture (numérotation des VLAN par zone, impact sur la propagation et sur RADIUS), revue des requêtes qui supposent un VLAN unique par numéro (`vlans.vid`, `clients.vlan`, `endpoints.vlan`).
 
 Hors plan, à confirmer : modèle exact du 3Com 4500 et date de son décommissionnement ; versions RouterOS exactes.
 

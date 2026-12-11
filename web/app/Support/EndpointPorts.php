@@ -7,7 +7,7 @@ use App\Models\Endpoint;
 use App\Models\NetInterface;
 
 /**
- * Où sont branchés des devices autorisés (Accès réseau) : port d'un switch géré, d'après la table MAC.
+ * Où sont branchés des devices autorisés (Authentification réseau) : port d'un switch géré, d'après la table MAC.
  * Sert à proposer un redémarrage du port (désactivation / réactivation) après un changement de VLAN, pour que
  * le device se ré-authentifie et rejoigne son nouveau VLAN.
  */
