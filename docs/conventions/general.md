@@ -20,6 +20,7 @@
 ## Commits
 - Message court en français ou en anglais, préfixé par la version quand il s'agit d'une version : `v0.2.1207 : version, Netgear SNMP, doublons`.
 - Un commit par changement cohérent. Pas de commit sans demande explicite de l'utilisateur.
+- **Chaque commit ajoute son entrée en haut de [CHANGELOG.md](../../CHANGELOG.md)**, dans le commit lui-même : date, version (`VERSION`) et résumé en quelques puces. Le détail reste dans le [journal des versions](../suivi/journal-des-versions.md).
 
 ## Organisation du dépôt
 - `web/` : application Laravel + Inertia (contrôleurs, modèles, pages Vue).

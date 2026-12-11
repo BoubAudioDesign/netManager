@@ -13,3 +13,4 @@
 - Déploiement sur le serveur de test : uniquement quand aucune tâche n'est en cours (`net_jobs` en `running` = 0). Procédure : [docs/exploitation/deploiement.md](docs/exploitation/deploiement.md).
 - Pas de secret (mot de passe, clé, phrase de passe Wi-Fi) dans le dépôt ni dans la documentation.
 - Pas de commit ni de push sans demande explicite.
+- Chaque commit ajoute son entrée en haut de [CHANGELOG.md](CHANGELOG.md) (date, version, résumé), incluse dans le commit.

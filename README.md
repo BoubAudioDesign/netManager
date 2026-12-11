@@ -6,6 +6,7 @@ par plug-ins constructeur.
 - Plan et phases : [PLAN.md](PLAN.md)
 - Documentation complète : [docs/README.md](docs/README.md)
 - Conventions de développement : [docs/conventions/](docs/conventions/README.md)
+- Historique des commits : [CHANGELOG.md](CHANGELOG.md)
 
 ## Structure du dépôt
 

@@ -29,5 +29,6 @@ Les gabarits sont dans [docs/modeles/](../modeles/) (fonctionnalité, décision)
 ## Quand mettre à jour
 - Une fonctionnalité ajoutée ou modifiée : sa page `fonctionnalites/` et `suivi/avancement.md`.
 - Une version publiée : une entrée dans `suivi/journal-des-versions.md`.
+- Un commit : une entrée en haut de `CHANGELOG.md` (racine du dépôt).
 - Une décision structurante : une nouvelle entrée dans `decisions/`, sans réécrire l'ancienne (la remplacer par une nouvelle, en la marquant).
 - Ne pas documenter les secrets, mots de passe, clés ou adresses réelles de clients.
