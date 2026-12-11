@@ -12,9 +12,22 @@ Chemin : `web/`.
 - Actions : `POST /<domaine>/{id}/<action>` (ex. `/firewall/{device}/apply`, `/firewall/{device}/block-client`).
 - Une suppression d'un élément géré par le routeur ne le retire pas du routeur : elle prépare un changement, appliqué ensuite depuis la page concernée.
 
+## Contenu des pages
+- Les pages web montrent l'état du réseau et les actions possibles, jamais l'avancement du projet (fonctions faites ou à venir, phases, feuille de route). Ces informations restent dans [docs/suivi/](../suivi/avancement.md).
+
+## Messages dans les pages
+- Limiter les bandeaux et paragraphes d'avertissement. Un état visuel sur l'élément concerné est préféré : bouton mis en avant, badge, icône ou couleur, avec l'explication au survol (`title`). Exemple : configuration non enregistrée → bouton « Enregistrer la config » en couleur, sans bandeau.
+- Un bandeau reste justifié pour une erreur bloquante ou une action requise que rien d'autre ne signale.
+
 ## Tâches vers le moteur
 - Toute action sur un équipement passe par `App\Support\Jobs::dispatch(type, device, payload)`, qui crée une ligne `net_jobs` et journalise l'action (`AuditLog`).
-- Modification en deux temps : prévisualisation (`dry_run: true`) puis confirmation (`JobController::confirm`).
+- Modification en deux temps : prévisualisation (`dry_run: true`) puis confirmation (`JobController::confirm`). Toujours passer par `useJobFlow` :
+  - la requête reçoit `dryRun` et l'envoie dans `dry_run` (`flow.preview((dry) => http.put(url, { ...form, dry_run: dry }))`) ;
+  - le libellé du bouton vient de `flow.label` (« Prévisualiser » ou « Appliquer »).
+
+  Formulaires de port : `useJobFlow({ forceable: true })`. La requête reçoit aussi `forced` (`force: form.force || forced`) ; sur un garde-fou, la confirmation est demandée aussitôt, puis la requête est relancée avec force.
+
+  Avec le réglage global « Appliquer sans prévisualisation » (`app.skipPreview`, `useSkipPreview`), la requête part avec `dry_run: false`. Un écran qui ne sait faire qu'une prévisualisation est confirmé aussitôt.
 - Les prévisualisations ne sont jamais journalisées comme modifications.
 
 ## Droits
@@ -46,6 +59,8 @@ Chemin : `web/`.
 
 ## Noms de ports
 - Port physique d'un nom d'interface : toujours `App\Support\PortName::physical` (port d'un bridge MikroTik « bridge-MAIN/ether6 » → « ether6 » ; un nom numéroté « GigabitEthernet1/0/48 » ou « 1/1 » reste entier). Ne jamais couper au dernier « / ».
+- Affichage d'un port : son **numéro** seulement (`PortName::number` côté serveur, champs `number` des interfaces et `port_number` des clients ; `portNum`, `portNumber`, `clientPort` dans `lib/format.js`). Le nom complet et la description vont dans l'infobulle (`portTitle`, `clientPortTitle`). Exceptions : les liaisons de la carte et les interfaces logiques (VLAN, bridge) gardent leur nom.
+- Nom choisi d'un port (champ « Nom du port ») : `PortName::label` (MikroTik : partie du nom d'interface après le nom d'usine ; ailleurs : description).
 
 ## Listes et tableaux
 Règles à appliquer à toute nouvelle liste, et aux listes existantes quand on les modifie. Modèles : pages Clients et Authentification réseau.

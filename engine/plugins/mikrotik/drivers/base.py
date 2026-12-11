@@ -1,6 +1,7 @@
 """Fonctions communes à tous les pilotes switching MikroTik."""
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any
 
 from netmanager_engine.sdk import Change, GuardrailError, Interface, MacEntry, Neighbor, PluginError, Vlan
@@ -23,6 +24,19 @@ ETH = "/interface/ethernet"
 POE = "/interface/ethernet/poe"
 LOGICAL_TYPES = {"bridge", "vlan", "bond", "bonding", "wlan", "cap", "wifi", "pppoe-out", "wg", "l2tp-out", "veth"}
 POE_MODES = ("auto-on", "forced-on", "off")
+
+NAME_BAD = re.compile(r"[^A-Za-z0-9._+-]+")
+
+
+def port_name(default: str, label: str) -> str:
+    """Nom d'interface pour un nom de port choisi : « ether8 » + « SW MAIN » → « ether8-SW-MAIN »."""
+    label = NAME_BAD.sub("-", label.strip()).strip("-")
+    if not default:
+        return label
+    if not label or label == default:
+        return default
+    return label if label.startswith(f"{default}-") else f"{default}-{label}"
+
 
 # Vue VLAN d'un port : (mode, pvid, vlans taggés)
 PortView = tuple[str, "int | None", list[int]]
@@ -57,6 +71,7 @@ class BaseDriver:
         rows = self.ros.print("/interface")
         eth_rows = safe(lambda: self.ros.print(ETH), [])
         eth_names = {r.get("name") for r in eth_rows}
+        defaults = {r.get("name"): r.get("default-name") for r in eth_rows if r.get("default-name")}
         order = {n: i for i, n in enumerate(sorted(eth_names, key=natural_key))}
 
         running = [r["name"] for r in rows if r.get("name") in eth_names and ros_bool(r.get("running"))]
@@ -100,6 +115,7 @@ class BaseDriver:
                     speed_mbps=parse_rate(monitor.get(name, {}).get("rate")) if up else None,
                     mtu=to_int(r.get("actual-mtu") or r.get("mtu")),
                     comment=r.get("comment") or None,
+                    default_name=defaults.get(name),
                     mode=mode,
                     pvid=pvid,
                     tagged_vlans=list(tagged),
@@ -145,15 +161,28 @@ class BaseDriver:
         ]
 
     def op_set_description(self, op: dict[str, Any]) -> list[Change]:
-        """Nom (description) du port sur l'équipement ; vide : supprimé."""
-        iface, want = op["interface"], str(op.get("description") or "").strip()
-        row = next((r for r in self.ros.print("/interface") if r.get("name") == iface), None)
+        """Nom du port : porté par le nom de l'interface (pas par le commentaire).
+
+        Port Ethernet : « <nom d'usine>-<nom> » (ex. ether8-SW-MAIN), comme les ports nommés à la main ;
+        vide : retour au nom d'usine. Un nom déjà préfixé par le nom d'usine est gardé tel quel.
+        RouterOS reporte lui-même le nouveau nom dans sa configuration (bridge, VLAN, pare-feu…)."""
+        iface, label = op["interface"], str(op.get("description") or "").strip()
+        eth = next((r for r in self.ros.print(ETH) if r.get("name") == iface), None)
+        path, row = ETH, eth
+        if row is None:
+            path, row = "/interface", next((r for r in self.ros.print("/interface") if r.get("name") == iface), None)
         if row is None:
             raise PluginError(f"Interface introuvable : {iface}")
-        if (row.get("comment") or "") == want:
+        default = (eth or {}).get("default-name") or ""
+        want = port_name(default, label)
+        if not want:
+            raise PluginError(f"{iface} : nom vide (interface sans nom d'usine)")
+        if want == iface:
             return []
-        return [Change(f"Port {iface} : nom « {want or '—'} »", "/interface", "set", {"comment": want},
-                       target_id=row[".id"], before={"comment": row.get("comment") or ""})]
+        if any(r.get("name") == want for r in self.ros.print("/interface")):
+            raise PluginError(f"Nom déjà utilisé par une autre interface : {want}")
+        return [Change(f"Port {default or iface} : renommé « {want} »", path, "set", {"name": want},
+                       target_id=row[".id"], before={"name": iface})]
 
     def op_poe_set(self, op: dict[str, Any]) -> list[Change]:
         iface, mode = op["interface"], op.get("mode")

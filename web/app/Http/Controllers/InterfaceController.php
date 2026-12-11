@@ -5,11 +5,40 @@ namespace App\Http\Controllers;
 use App\Models\Device;
 use App\Models\NetInterface;
 use App\Support\Jobs;
+use App\Support\PortName;
 use App\Support\PortOps;
 use Illuminate\Http\Request;
 
 class InterfaceController extends Controller
 {
+    /**
+     * Ports trunk de tous les équipements gérés : source proposée pour cloner une configuration de trunk
+     * (VLAN natif et VLAN taggés) sur un autre port. `permit` : liste « port trunk permit vlan » (Comware),
+     * où le PVID figure parmi les VLAN quand il est autorisé.
+     */
+    public function trunks()
+    {
+        return NetInterface::query()
+            ->join('devices', 'devices.id', '=', 'interfaces.device_id')
+            ->where('devices.adoption_state', 'managed')
+            ->where('devices.isolated', false) // routeur isolé : ses VLAN sont ceux d'un autre réseau
+            ->where('interfaces.physical', true)
+            ->where('interfaces.mode', 'trunk')
+            ->orderBy('devices.name')->orderBy('interfaces.position')
+            ->get(['interfaces.*', 'devices.name as device_name', 'devices.facts as device_facts'])
+            ->map(fn ($i) => [
+                'id' => $i->id,
+                'device_id' => $i->device_id,
+                'device' => $i->device_name,
+                'name' => $i->name,
+                'number' => PortName::number($i->name, $i->default_name),
+                'neighbor' => $i->neighbor_name,
+                'pvid' => $i->pvid,
+                'tagged_vlans' => $i->tagged_vlans ?? [],
+                'permit' => (bool) (json_decode((string) $i->device_facts, true)['trunk_permit_list'] ?? false),
+            ]);
+    }
+
     public function update(Request $request, Device $device, NetInterface $interface)
     {
         $data = $request->validate([

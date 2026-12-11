@@ -26,7 +26,7 @@ const STATES = {
 const state = computed(() => STATES[props.device.snmp_state] || ['gray', native.value ? 'En attente du premier sondage' : 'Non configuré']);
 
 function preview() {
-    flow.preview(() => http.post(`/devices/${props.device.id}/snmp`, { dry_run: true }));
+    flow.preview((dry) => http.post(`/devices/${props.device.id}/snmp`, { dry_run: dry }));
 }
 </script>
 
@@ -34,16 +34,10 @@ function preview() {
     <div class="space-y-3">
         <div class="flex flex-wrap items-center gap-2">
             <Activity class="size-4 text-muted" />
-            <span class="font-medium">Supervision temps réel (SNMP)</span>
-            <Badge :tone="state[0]">{{ state[1] }}</Badge>
+            <span class="font-medium" title="État des ports, vitesse, trafic, PoE et table MAC relus toutes les quelques secondes en SNMP ; les traps (port connecté / déconnecté, redémarrage) déclenchent une mise à jour immédiate. La configuration reste lue par la collecte complète, moins fréquente.">Supervision temps réel (SNMP)</span>
+            <Badge :tone="state[0]" :title="device.snmp_state === 'error' ? device.snmp_error : null">{{ state[1] }}</Badge>
             <span v-if="device.snmp_polled_at" class="text-xs text-muted">dernier sondage {{ ago(device.snmp_polled_at) }}</span>
         </div>
-        <p class="text-xs text-muted">
-            État des ports, vitesse, trafic, PoE et table MAC relus toutes les quelques secondes en SNMP ; les traps
-            (port connecté / déconnecté, redémarrage) déclenchent une mise à jour immédiate. La configuration reste lue
-            par la collecte complète, moins fréquente.
-        </p>
-        <p v-if="device.snmp_state === 'error' && device.snmp_error" class="rounded-lg bg-warn/10 px-3 py-2 text-xs text-warn">{{ device.snmp_error }}</p>
 
         <template v-if="configurable && canOperate">
             <div v-if="flow.state.value === 'error'" class="flex gap-2 rounded-lg bg-bad/10 p-3 text-sm text-bad"><AlertTriangle class="size-4 shrink-0" />{{ flow.error.value }}</div>

@@ -11,7 +11,7 @@ import SwitchPanel from './SwitchPanel.vue';
 import PortEditor from './PortEditor.vue';
 import ClientDetail from './ClientDetail.vue';
 import NeighborAddForm from './NeighborAddForm.vue';
-import { ago, ifaceShort, ROLE_LABELS, uptime } from '../lib/format';
+import { ago, clientPort, portNum, portNumber, ROLE_LABELS, uptime } from '../lib/format';
 import { http } from '../lib/api';
 import { runJob } from '../lib/useJobFlow';
 
@@ -92,7 +92,7 @@ function adopt() {
                 </button>
                 <DeviceIcon v-else :role="d.role" />
                 <div class="min-w-0">
-                    <h2 class="truncate text-base font-semibold">{{ selectedClient ? `${d.name} · ${clientName(selectedClient)}` : selectedPort ? `${d.name} · ${selectedPort.name}` : d.name }}</h2>
+                    <h2 class="truncate text-base font-semibold">{{ selectedClient ? `${d.name} · ${clientName(selectedClient)}` : selectedPort ? `${d.name} · port ${portNum(selectedPort)}` : d.name }}</h2>
                     <p class="flex items-center gap-2 text-xs text-muted">
                         <StatusDot :status="d.status" :adoption="d.adoption_state" label />
                         <span>{{ d.model || ROLE_LABELS[d.role] }}</span>
@@ -148,7 +148,7 @@ function adopt() {
                     <li v-for="c in clients" :key="c.id" class="flex cursor-pointer items-center gap-3 px-3 py-2 hover:bg-hover" title="Fiche détail" @click="selectedClient = c"
                         :style="c.known ? { boxShadow: `inset 3px 0 0 ${c.known.color || 'var(--color-primary)'}` } : null">
                         <span class="nm-mono w-20 shrink-0 truncate" :title="c.connection === 'wifi' ? c.ssid : c.interface_name">
-                            {{ c.connection === 'wifi' ? (c.ssid || 'wifi') : ifaceShort(c.interface_name) || '—' }}
+                            {{ c.connection === 'wifi' ? (c.ssid || 'wifi') : clientPort(c) || '—' }}
                         </span>
                         <span class="min-w-0 flex-1 truncate" :class="c.known && 'font-medium'" :title="c.mac">{{ clientName(c) }}</span>
                         <span v-if="c.known?.group" class="inline-flex max-w-32 shrink-0 items-center gap-1.5 truncate text-xs">
@@ -167,7 +167,7 @@ function adopt() {
                 <ul class="divide-y divide-line rounded-lg border border-line text-sm">
                     <li v-for="(n, i) in data.neighbors" :key="i" class="flex items-center gap-3 px-3 py-2">
                         <Plug class="size-4 shrink-0 text-muted" />
-                        <span class="nm-mono w-20 shrink-0 truncate" :title="n.interface">{{ ifaceShort(n.interface) }}</span>
+                        <span class="nm-mono w-20 shrink-0 truncate" :title="n.interface">{{ portNumber(n.interface) }}</span>
                         <span class="min-w-0 flex-1 truncate" :title="n.identity || n.address || n.mac">{{ n.identity || n.address || n.mac }}</span>
                         <span class="max-w-28 shrink-0 truncate text-xs text-muted" :title="n.board">{{ n.board }}</span>
                         <button v-if="canOperate && !n.device" type="button" class="shrink-0 rounded p-1 text-muted hover:bg-hover hover:text-primary"

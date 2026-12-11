@@ -10,7 +10,7 @@
 - Une écriture sur un équipement réel (switch, routeur, borne) n'est lancée qu'avec une autorisation explicite de l'utilisateur pour cette opération précise.
 - La lecture (commandes d'affichage, sondage SNMP, collecte) est libre.
 - L'analyse d'un client (nmap, scripts « safe » en lecture seule) reste une action à la demande, client par client : pas de balayage automatique du réseau (voir [décision 0004](../decisions/0004-analyse-clients-nmap.md)).
-- Toute modification passe par une prévisualisation (`dry_run`) ; la configuration est sauvegardée avant application ; un échec déclenche le rollback.
+- Toute modification passe par une prévisualisation (`dry_run`), sauf si le réglage global **Appliquer sans prévisualisation** est activé (Paramètres → Général, `settings.skip_preview`). Les garde-fous restent actifs, les règles du pare-feu sont copiées avant application, et un échec déclenche le rollback. L'enregistrement de la configuration de démarrage après application peut aussi être désactivé (`settings.skip_config_save`) : la fiche signale alors la configuration non enregistrée.
 - Une opération interrompue doit être relancée par l'utilisateur, pas par l'assistant.
 
 ## Garde-fous de l'interface

@@ -14,7 +14,7 @@ Chaque appareil autorisé (adresse MAC) reçoit un VLAN attribué par **FreeRADI
 L'authentification MAC d'un port ne fonctionne que si le switch a aussi ses réglages globaux : activation globale (`mac-authentication`), schéma RADIUS `netmanager`, domaine `netmanager` (authentification et autorisation `lan-access`) et domaine par défaut de l'authentification MAC (`mac-authentication domain netmanager`). Sans eux, le switch n'envoie aucune requête RADIUS : les appareils restent dans le VLAN du port, sans erreur visible côté RADIUS.
 
 - netManager ajoute ces réglages à la première activation sur un port, puis enregistre la configuration.
-- À chaque collecte, le plug-in vérifie qu'ils sont présents dès qu'un port est en authentification MAC. S'il en manque, la fiche de l'équipement affiche un encadré d'alerte avec le bouton **Réparer…** (prévisualisation puis application, aucun port modifié), et le panneau des ports concernés le signale.
+- À chaque collecte, le plug-in vérifie qu'ils sont présents dès qu'un port est en authentification MAC. S'il en manque, la fiche de l'équipement affiche un bouton orange **Réparer l'auth. MAC** parmi ses boutons, avec le détail au survol. La prévisualisation s'ouvre dans une fenêtre, puis on applique ; aucun port n'est modifié. Le panneau des ports concernés affiche une icône ⚠ à côté de « Authentification MAC ».
 - Cas rencontré le 10/12 sur SW-MAIN-2 : redémarrage du switch alors que l'activation globale, faite hors de netManager, n'avait pas été enregistrée. Tous les ports restaient configurés, mais aucun ne s'authentifiait.
 - Après réparation, rebrancher les appareils (ou redémarrer leur port) pour qu'ils s'authentifient et rejoignent leur VLAN.
 

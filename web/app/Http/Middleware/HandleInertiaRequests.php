@@ -20,6 +20,8 @@ class HandleInertiaRequests extends Middleware
                 'version' => config('netmanager.version'),
                 'copyright' => config('netmanager.copyright'),
                 'year' => (int) date('Y'),
+                // Paramètres → Général : modifications appliquées sans étape de prévisualisation
+                'skipPreview' => fn () => (bool) \App\Models\Setting::read('skip_preview', false),
             ],
             'auth' => [
                 'user' => $user ? $user->only('id', 'name', 'email', 'role', 'theme') : null,

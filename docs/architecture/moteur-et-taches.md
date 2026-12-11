@@ -16,7 +16,11 @@ Mis à jour : 2026-12-10. Code : `engine/netmanager_engine/`.
 2. Le worker la prend (statut `running`) si l'équipement n'a pas déjà une tâche en cours.
 3. Le moteur charge le plug-in et exécute l'opération : prévisualisation (`dry_run`) ou application.
 4. Résultat écrit dans `result` (dont `changes` et `timings`), statut `done` ou `failed`. Un échec dû à un garde-fou du plug-in (`GuardrailError`) porte `result.guardrail = true` : l'interface propose alors la confirmation renforcée (`force`).
-5. Après une application réussie, une **synchronisation** relit l'équipement et met la base à jour : les pages se rafraîchissent d'elles-mêmes.
+5. Après une application réussie, la base est mise à jour et les pages se rafraîchissent d'elles-mêmes :
+   - **modification de port** (`port.set_access`, `port.set_trunk`, `port.set_admin`, `port.set_mac_auth`, `poe.set`, `port.set_description`, éventuellement avec `config.save`) : pas de relecture complète. L'effet des opérations est écrit directement dans `interfaces` (`sync.store_port_ops`), et le sondage SNMP est relancé aussitôt (`poll_requested_at`). Sur les plug-ins CLI, l'état du port vient d'être relu par l'étape « Vérification ». Voisins, clients et compteurs suivent par le sondage SNMP et la collecte périodique. Gain mesuré : environ 11 s sur un HP 5130 ;
+   - **relecture complète** (`plugin.collect` puis `store_state`) dans les autres cas : opération hors port (VLAN, SNMP, authentification MAC globale…), renommage d'un port MikroTik (l'interface change de nom), port rallumé sur un équipement sans sondage SNMP (l'état « connecté » ne serait connu qu'à la collecte).
+
+   L'étape « Enregistrement de la configuration » n'apparaît que si l'enregistrement a vraiment lieu (pas sur MikroTik, ni avec le réglage « Ne pas enregistrer automatiquement la configuration »).
 
 ### Avancement en direct (`net_job_events`)
 - Pendant une tâche lancée depuis l'interface, le worker installe un rapporteur (`sdk/progress.py`) : chaque `progress.step / info / detail / warn / error`
@@ -32,7 +36,7 @@ Mis à jour : 2026-12-10. Code : `engine/netmanager_engine/`.
 ### Temps mesurés pour une application
 Chaque tâche d'application enregistre dans `result.timings` :
 - `planification`, `envoi`, `verification`, `enregistrement` (sauvegarde HP) ;
-- `synchronisation` (relecture de l'équipement après application) ;
+- `synchronisation` (relecture complète de l'équipement après application, absente pour une modification de port) ;
 - `sessions` (nombre de sessions envoyées à l'équipement).
 
 Ces valeurs servent à repérer la lenteur : voir [../suivi/avancement.md](../suivi/avancement.md).
@@ -52,6 +56,9 @@ Ces valeurs servent à repérer la lenteur : voir [../suivi/avancement.md](../su
 
 ## Switch sans VLAN (`facts.flat_vlan`)
 À la collecte d'un switch, `sync.vlan_unaware` détecte un switch sans aucun port trunk (aucun VLAN taggé sur ses ports) ; `upstream_vlan` relève le VLAN natif (PVID) du port amont et l'enregistre dans `devices.facts.flat_vlan` (`vid`, `device_id`, `via`). Les clients vus non taggés (VLAN 1 ou inconnu) reçoivent ce VLAN, ceux vus avec un autre VLAN le gardent (`flat_client_vlan`), à la collecte comme au sondage SNMP (`poller.store_fdb`). `tagged` : VLAN taggés du port amont (switch transparent).
+
+## Renommage d'un port (`sync.follow_renames`)
+À la synchronisation, un port dont le nom d'usine (`interfaces.default_name`) est connu, mais qui porte un autre nom, a été renommé : par netManager ou à la main. `rename_interface` reporte le nouveau nom dans `interfaces` (même ligne, historique conservé), `neighbors` (port local, et port distant vu par les autres équipements), `clients`, `firewall_rules` (`in_interface`, `out_interface`) et `firewall_zones.interfaces`.
 
 ## Routeur isolé (`devices.isolated`)
 `sync.store_state` ne garde que les voisins de l'interface WAN (`wan_neighbors`), enregistre l'équipement et ses interfaces, puis s'arrête : ni VLAN, ni couche 3 (`vlans.l3` de ce routeur remis à vide), ni wifi, ni clients (ceux rattachés à ce routeur sont supprimés). `is_managed` le traite comme non adopté pour situer les clients (`InfraMacs.managed_ports`, voisins LLDP, `poller.store_fdb`). Le sondeur n'enregistre pas sa table MAC et ne lance pas de découverte au branchement d'un port. Côté web, `RouterIsolation::purge` nettoie à l'activation ; `VlanTopology::links` et la liste des routeurs maîtres l'excluent.

@@ -235,7 +235,6 @@ class DevicePlugin(ABC):
                     self.execute(change)
                     done.append(change)
             if done:
-                progress.step("Enregistrement de la configuration")
                 self.commit(done)
         except Exception as exc:  # noqa: BLE001 - on veut tout attraper pour annuler
             progress.error(f"Erreur : {exc}")

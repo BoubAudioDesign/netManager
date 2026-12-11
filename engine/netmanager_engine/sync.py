@@ -450,6 +450,96 @@ def is_managed(device: dict[str, Any] | None) -> bool:
     return bool(device) and device.get("adoption_state") == "managed" and not device.get("isolated")
 
 
+# opérations limitées à un port : leur effet est connu (et relu par la vérification des plug-ins CLI), la base est
+# mise à jour sans relecture complète de l'équipement ; config.save ne change rien à l'état
+PORT_OPS = frozenset({"port.set_access", "port.set_trunk", "port.set_admin", "port.set_mac_auth", "poe.set",
+                      "port.set_description"})
+NO_STATE_OPS = frozenset({"config.save"})
+
+
+def store_port_ops(db: Database, device: dict[str, Any], ops: list[dict[str, Any]], now: datetime | None = None) -> bool:
+    """Reporte dans `interfaces` l'effet d'opérations de port appliquées. Faux (rien n'est écrit) si une opération
+    demande une relecture complète : opération hors port, ou nom d'un port renommable (MikroTik : l'interface
+    change de nom, suivi par follow_renames à la collecte)."""
+    if not ops or any(op.get("op") not in PORT_OPS | NO_STATE_OPS for op in ops):
+        return False
+    did = device["id"]
+    facts = jload(device.get("facts"), {}) or {}
+    # liste des VLAN d'un trunk telle que la collecte l'enregistre : PVID compris (Comware « permit », Netgear
+    # natif taggé), sinon VLAN taggés sans le natif
+    keeps_native = bool(facts.get("trunk_permit_list") or facts.get("trunk_tagged_pvid"))
+    updates: list[tuple[str, dict[str, Any]]] = []
+    for op in ops:
+        kind, iface = op.get("op"), op.get("interface")
+        if kind in NO_STATE_OPS:
+            continue
+        if kind == "port.set_description":
+            row = db.one("SELECT default_name FROM interfaces WHERE device_id=%s AND name=%s", (did, iface))
+            if row is None or row.get("default_name"):
+                return False
+            updates.append((iface, {"comment": str(op.get("description") or "").strip() or None}))
+        elif kind == "port.set_access":
+            updates.append((iface, {"mode": "access", "pvid": int(op.get("vlan") or 1), "tagged_vlans": jdump([])}))
+        elif kind == "port.set_trunk":
+            native = op.get("native")
+            vlans = sorted({int(v) for v in op.get("vlans") or []})
+            if not keeps_native:
+                vlans = [v for v in vlans if v != native]
+            updates.append((iface, {"mode": "trunk", "pvid": native, "tagged_vlans": jdump(vlans)}))
+        elif kind == "port.set_admin":
+            enabled = bool(op.get("enabled"))
+            if enabled and device.get("snmp_state") != "ok":
+                return False  # sans sondage SNMP, l'état « connecté » du port rallumé ne serait connu qu'à la collecte
+            updates.append((iface, {"admin_up": enabled, **({} if enabled else {"oper_up": False})}))
+        elif kind == "port.set_mac_auth":
+            enabled = bool(op.get("enabled"))
+            updates.append((iface, {"mac_auth": enabled, "mac_auth_multi_vlan": enabled and bool(op.get("multi_vlan"))}))
+        elif kind == "poe.set":
+            fields = {k: op[src] for k, src in (("poe_mode", "mode"), ("poe_priority", "priority"), ("poe_max_w", "max_power_w"))
+                      if op.get(src) is not None}
+            if fields:
+                updates.append((iface, fields))
+    now = now or utcnow()
+    for iface, fields in updates:
+        cols = ", ".join(f"{k}=%s" for k in fields)
+        db.run(f"UPDATE interfaces SET {cols}, updated_at=%s WHERE device_id=%s AND name=%s",
+               (*fields.values(), now, did, iface))
+    # état de fonctionnement (port actif, vitesse, MAC apprises) relu par le sondeur SNMP dans la foulée
+    db.run("UPDATE devices SET poll_requested_at=%s WHERE id=%s", (now, did))
+    return True
+
+
+def follow_renames(db: Database, did: int, state: DeviceState) -> list[tuple[str, str]]:
+    """Port renommé sur l'équipement (même nom d'usine, autre nom : par netManager ou à la main) : le nouveau nom
+    est reporté partout où netManager le garde, au lieu de créer un nouveau port et de perdre l'historique."""
+    current = {i.default_name: i.name for i in state.interfaces if i.default_name}
+    if not current:
+        return []
+    done = []
+    for r in db.all("SELECT name, default_name FROM interfaces WHERE device_id=%s AND default_name IS NOT NULL", (did,)):
+        new = current.get(r["default_name"])
+        if new and new != r["name"]:
+            rename_interface(db, did, r["name"], new)
+            done.append((r["name"], new))
+    return done
+
+
+def rename_interface(db: Database, did: int, old: str, new: str) -> None:
+    db.run("DELETE FROM interfaces WHERE device_id=%s AND name=%s", (did, new))  # ligne créée entre-temps sous le nouveau nom
+    db.run("UPDATE interfaces SET name=%s WHERE device_id=%s AND name=%s", (new, did, old))
+    db.run("UPDATE neighbors SET interface_name=%s WHERE device_id=%s AND interface_name=%s", (new, did, old))
+    db.run("UPDATE neighbors SET remote_interface=%s WHERE remote_device_id=%s AND remote_interface=%s", (new, did, old))
+    db.run("UPDATE clients SET interface_name=%s WHERE device_id=%s AND interface_name=%s", (new, did, old))
+    db.run("UPDATE firewall_rules SET in_interface=%s WHERE device_id=%s AND in_interface=%s", (new, did, old))
+    db.run("UPDATE firewall_rules SET out_interface=%s WHERE device_id=%s AND out_interface=%s", (new, did, old))
+    for z in db.all("SELECT id, interfaces FROM firewall_zones WHERE device_id=%s", (did,)):
+        names = jload(z["interfaces"], []) or []
+        if old in names:
+            db.run("UPDATE firewall_zones SET interfaces=%s WHERE id=%s",
+                   (jdump([new if n == old else n for n in names]), z["id"]))
+    log.info("device %s : interface %s renommée %s", did, old, new)
+
+
 def store_state(db: Database, device: dict[str, Any], state: DeviceState, now: datetime | None = None) -> dict[str, Any]:
     now = now or utcnow()
     summary: dict[str, Any] = {"created_devices": [], "interfaces": 0, "clients": 0, "aps": 0}
@@ -461,6 +551,8 @@ def store_state(db: Database, device: dict[str, Any], state: DeviceState, now: d
     isolated = bool(device.get("isolated"))
     if isolated:
         state.neighbors = wan_neighbors(state)
+
+    summary["renamed"] = follow_renames(db, did, state)
 
     # --- 1. équipement ---------------------------------------------------
     old_facts = jload(device.get("facts"), {}) or {}
@@ -560,11 +652,11 @@ def store_state(db: Database, device: dict[str, Any], state: DeviceState, now: d
         if o and rx_bps is not None and tx_bps is not None and (itf.physical or itf.name == state.wan_interface):
             stats.append((itf.name, rx_bps, tx_bps))
         db.run(
-            "INSERT INTO interfaces (device_id, name, type, mac, position, physical, admin_up, oper_up, speed_mbps, mtu, "
+            "INSERT INTO interfaces (device_id, name, default_name, type, mac, position, physical, admin_up, oper_up, speed_mbps, mtu, "
             "comment, mode, pvid, tagged_vlans, is_uplink, mac_auth, mac_auth_multi_vlan, active_vlans, poe_supported, poe_mode, poe_status, poe_power_w, "
             "poe_priority, poe_max_w, rx_bytes, tx_bytes, rx_bps, tx_bps, neighbor_name, created_at, updated_at) VALUES "
-            "(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
-            "ON DUPLICATE KEY UPDATE type=VALUES(type), mac=VALUES(mac), position=VALUES(position), "
+            "(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+            "ON DUPLICATE KEY UPDATE default_name=VALUES(default_name), type=VALUES(type), mac=VALUES(mac), position=VALUES(position), "
             "physical=VALUES(physical), admin_up=VALUES(admin_up), oper_up=VALUES(oper_up), "
             "speed_mbps=VALUES(speed_mbps), mtu=VALUES(mtu), comment=VALUES(comment), mode=VALUES(mode), "
             "pvid=VALUES(pvid), tagged_vlans=VALUES(tagged_vlans), is_uplink=VALUES(is_uplink), mac_auth=VALUES(mac_auth), mac_auth_multi_vlan=VALUES(mac_auth_multi_vlan), "
@@ -574,7 +666,7 @@ def store_state(db: Database, device: dict[str, Any], state: DeviceState, now: d
             "rx_bytes=VALUES(rx_bytes), tx_bytes=VALUES(tx_bytes), "
             "rx_bps=VALUES(rx_bps), tx_bps=VALUES(tx_bps), neighbor_name=VALUES(neighbor_name), "
             "updated_at=VALUES(updated_at)",
-            (did, itf.name, itf.type, itf.mac, itf.position, itf.physical, itf.admin_up, itf.oper_up,
+            (did, itf.name, itf.default_name, itf.type, itf.mac, itf.position, itf.physical, itf.admin_up, itf.oper_up,
              itf.speed_mbps, itf.mtu, itf.comment, itf.mode, itf.pvid, jdump(itf.tagged_vlans), is_uplink,
              itf.mac_auth, itf.mac_auth_multi_vlan, None if itf.active_vlans is None else jdump(itf.active_vlans),
              itf.poe_supported, itf.poe_mode, itf.poe_status, itf.poe_power_w,

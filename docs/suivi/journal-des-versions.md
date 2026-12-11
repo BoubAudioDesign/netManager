@@ -4,6 +4,33 @@ Format : `0.2.MMDD`, suivi d'un numéro de publication du jour si besoin (voir [
 
 ## Non publié
 
+## 0.2.12112 — 11 décembre 2026
+- Moins de bandeaux d'explication dans les pages (règle « Messages dans les pages » des conventions web) : indicateur discret et explication au survol.
+  - Panneau d'un port : sablier à côté de l'état, badge « Montant », icône ⚠ pour l'authentification MAC.
+  - Page Clients : badges « Montant » et « modifications en attente ».
+  - PoE : carte « Ports PoE actifs » en orange.
+  - Supervision SNMP : explication au survol du titre, erreur au survol du badge.
+  - VLAN : légende d'une ligne, et bouton « Déployer » expliqué au survol.
+  - Pare-feu : aides au survol.
+  - Paramètres et modification groupée : aides raccourcies.
+  - Réparation de l'authentification MAC : bouton orange « Réparer l'auth. MAC » parmi les boutons de la fiche, prévisualisation dans une fenêtre.
+- Fiche d'un équipement : plus de bandeau « Configuration non enregistrée ». Le bouton **Enregistrer la config** mis en avant suffit, avec l'explication au survol.
+- Port montant ou trunk **déconnecté** : plus de confirmation renforcée, ni côté site ni côté équipement, puisque rien ne peut être coupé (`PortOps::fromForm`, `force` d'office). Cas d'origine : SW-Main Ten-GigabitEthernet1/0/51, trunk sans câble.
+- Port montant ou trunk : confirmation demandée aussitôt dans une fenêtre (« Appliquer quand même ? »), qui relance la modification confirmée. Avant, une case apparaissait en bas du panneau du port, invisible derrière la fenêtre de suivi (`useJobFlow`, option `forceable`). Panneau d'un port, modification groupée, page Clients. Cas d'origine : SW-Main Ten-GigabitEthernet1/0/51.
+- Correctif : sur les switches en ligne de commande (Comware, ProCurve, Netgear), un garde-fou du switch rencontré pendant une application ne proposait pas la case de confirmation renforcée. C'est le cas d'un trunk existant que netManager ne voit pas comme port montant (`CliPlugin.apply` : drapeau `guardrail`). Le cas se présentait surtout avec « Appliquer sans prévisualisation ». Cas d'origine : SW-Main Ten-GigabitEthernet1/0/51, refusé deux fois sans solution, alors que le port 52, connu comme montant, passait après confirmation.
+- Application plus rapide d'une modification de port : plus de relecture complète de l'équipement en fin de tâche (environ 11 s sur un HP 5130). L'effet est écrit directement dans `interfaces` (`sync.store_port_ops`) et le sondage SNMP est relancé. La relecture complète est gardée pour les autres opérations, le renommage d'un port MikroTik et un port rallumé sans SNMP. L'étape « Enregistrement de la configuration » n'est plus affichée quand l'enregistrement n'a pas lieu.
+- Correctif : l'indicateur « Configuration non enregistrée » utilisait `CAST(... AS JSON)`, refusé par MariaDB. Une modification réellement appliquée (SW-MAIN-3 GigabitEthernet1/0/48) apparaissait donc en échec. Remplacé par `JSON_EXTRACT(valeur, '$')` ; l'indicateur ne peut plus faire échouer une tâche (`jobs.mark_config_saved`).
+- Réglage global **Ne pas enregistrer automatiquement la configuration** (Paramètres → Général, `settings.skip_config_save`) : plus de `save` / `write memory` après une modification (option `save` des plug-ins, `jobs.open_plugin`). Bouton « Enregistrer la config » mis en avant sur la fiche (`facts.config_unsaved`, `jobs.mark_config_saved`) jusqu’à l’enregistrement.
+- Réglage global **Appliquer sans prévisualisation** (Paramètres → Général, `settings.skip_preview`, partagé en `app.skipPreview`). Il s'applique à toutes les modifications :
+  - ports et modification groupée, PoE, propagation et déploiement des VLAN, SNMP, authentification MAC : envoi direct en `dry_run: false` ;
+  - pare-feu : prévisualisation confirmée aussitôt.
+
+  Bouton « Appliquer » au lieu de « Prévisualiser » (`useJobFlow` : `useSkipPreview`, `label`, `direct`). Garde-fous, sauvegarde et annulation conservés.
+- Ports : clonage de la configuration d'un trunk (VLAN natif et VLAN taggés) depuis un port de n'importe quel équipement géré, dans le panneau d'un port et la modification groupée. VLAN adaptés à l'équipement cible (liste `permit` Comware). Route `GET /interfaces/trunks`, composant `TrunkClone`.
+- Ports : seul le numéro du port est affiché (face avant, liste des ports, panneau, voisins, clients, tableau de bord, page Routeur, ports des clients sur la carte). Le nom complet et la description sont dans l'infobulle (`PortName::number`, `portNum`, `clientPort`).
+- MikroTik : le nom d'un port est porté par le nom de l'interface (`ether8-<nom>`) et non plus par le commentaire (`port.set_description`, `port_name`). Le nom d'usine est relevé (`interfaces.default_name`, migration `2026_12_11_000003_add_default_name_to_interfaces`). Un renommage, par netManager ou dans Winbox, est reporté dans la base sans perte d'historique (`sync.follow_renames`). Les opérations de nom passent en dernier dans une tâche.
+- Page Routeur : bloc « Configuration du routeur — avancement » retiré ; l'avancement du projet n'est plus affiché dans l'interface, seulement dans `docs/suivi/` (règle ajoutée aux conventions web).
+
 ## 0.2.12111 — 11 décembre 2026
 - Carte : toutes les informations d'une liaison au centre, ports dans l'ordre de lecture à l'écran (équipement de gauche d'abord, recalculé au déplacement) ; flèches de charge de part et d'autre du libellé, débits « ◂ » / « ▸ » dans le même ordre (liaison superposée raccourcie, `decorate`).
 - Carte : nom de chaque port affiché à son extrémité de la liaison (près de son équipement), charge et remarques au milieu ; noms de ports des voisins LLDP enregistrés sous le nom de l'interface (« 48 Interface » → « GigabitEthernet1/0/48 », « g7 » → « GigabitEthernet7 » ; `sync.resolve_port`, local et distant). Nom de port physique extrait par `App\Support\PortName::physical` : « bridge-MAIN/ether6 » → « ether6 », mais « GigabitEthernet1/0/48 » reste entier (il devenait « 48 » sur la carte et dans « derrière … »). Cas d'origine : MainGW → SW-Main, où « 48 Interface » semblait côté MainGW.

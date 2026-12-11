@@ -317,13 +317,12 @@ const tabs = computed(() => [
                 <div class="flex-1" />
                 <Button v-if="canOperate" :icon="RefreshCw" :loading="reading" @click="readRouter">Lire le routeur</Button>
                 <Button v-if="canOperate && flow.state.value !== 'preview'" variant="primary" :icon="Eye"
-                    :loading="flow.state.value === 'previewing'" @click="preview">Prévisualiser l'application</Button>
+                    title="Seules les règles netManager sont modifiées ; les règles par défaut, du hotspot et manuelles restent intactes. Les règles en place sont sauvegardées juste avant."
+                    :loading="flow.state.value === 'previewing'" @click="preview">{{ flow.skip.value ? 'Appliquer' : 'Prévisualiser l\'application' }}</Button>
             </div>
             <div v-if="canOperate && ['preview', 'applying', 'error'].includes(flow.state.value)" class="mt-4 space-y-3 border-t border-line pt-4">
                 <div v-if="flow.state.value === 'error'" class="flex gap-2 rounded-lg bg-bad/10 p-3 text-sm text-bad"><AlertTriangle class="size-4 shrink-0" />{{ flow.error.value }}</div>
                 <template v-else>
-                    <p class="text-xs text-muted">Seules les règles netManager sont modifiées ; les règles par défaut, du hotspot et manuelles restent intactes.
-                        Une sauvegarde des règles en place est faite juste avant l'application.</p>
                     <ChangeList v-if="flow.changes.value.length" :changes="flow.changes.value" />
                     <p v-else class="flex items-center gap-2 text-sm text-ok"><CheckCircle2 class="size-4" /> Le routeur est déjà à jour.</p>
                 </template>
@@ -381,7 +380,7 @@ const tabs = computed(() => [
 
                 <div v-if="customZones.length">
                     <div class="mb-2 flex flex-wrap items-center gap-3">
-                        <span class="font-medium">Matrice des flux</span>
+                        <span class="font-medium" title="Ordre d'évaluation : règles d'état du routeur (connexions établies), puis règles spécifiques (onglet « Règles netManager »), puis la politique de la case. « Par défaut » laisse les règles existantes du routeur décider.">Matrice des flux</span>
                         <span class="text-xs text-muted">Cliquez une case pour choisir la politique et ajouter des règles entre deux zones.</span>
                         <div class="flex-1" />
                         <span v-for="(p, k) in POLICIES" :key="k" :class="['rounded-md px-2 py-0.5 text-xs font-medium', p.cell]">{{ p.label }}</span>
@@ -422,10 +421,6 @@ const tabs = computed(() => [
                             </tbody>
                         </table>
                     </div>
-                    <p class="mt-2 text-xs text-muted">
-                        Ordre d'évaluation : règles d'état du routeur (connexions établies), puis règles spécifiques (onglet « Règles netManager »),
-                        puis la politique de la case. « Par défaut » laisse les règles existantes du routeur décider.
-                    </p>
                 </div>
                 <EmptyState v-else :icon="Layers" title="Aucune zone"
                     text="Créez des zones (ex. « Administration », « Élèves », « Invités », « Internet ») en y rangeant les VLAN et ports du routeur." />
@@ -524,7 +519,7 @@ const tabs = computed(() => [
             <!-- règles en place sur le routeur -->
             <div v-else-if="tab === 'router'" class="p-4">
                 <p class="mb-3 text-xs text-muted">
-                    <template v-if="snapshot">Lues {{ ago(snapshot.read_at) }}.</template> Lecture seule : netManager ne modifie que ses propres règles (badge « netManager »).
+                    <span title="Lecture seule : netManager ne modifie que ses propres règles (badge « netManager »)"><template v-if="snapshot">Lues {{ ago(snapshot.read_at) }} · </template>lecture seule</span>
                     <button v-if="canOperate" type="button" class="text-primary hover:underline" @click="readRouter">Relire</button>
                 </p>
                 <EmptyState v-if="!snapshot" title="Règles non lues" text="« Lire le routeur » affiche les règles en place." />
@@ -574,8 +569,7 @@ const tabs = computed(() => [
 
             <!-- sauvegardes -->
             <div v-else class="p-4">
-                <p class="mb-3 text-xs text-muted">Export « /ip firewall » du routeur, fait automatiquement avant chaque application.</p>
-                <ul class="divide-y divide-line rounded-lg border border-line text-sm">
+                <ul title="Export « /ip firewall » du routeur, fait automatiquement avant chaque application" class="divide-y divide-line rounded-lg border border-line text-sm">
                     <li v-for="b in backups" :key="b.id" class="flex items-center gap-4 px-3 py-2">
                         <span class="tabular-nums">{{ dateTime(b.created_at) }}</span>
                         <span class="text-xs text-muted">{{ (b.size / 1024).toFixed(1) }} Ko</span>
@@ -779,7 +773,7 @@ const tabs = computed(() => [
                         :style="{ background: c }" :title="c" @click="zf.color = c" />
                 </div>
             </Field>
-            <Field label="Interfaces de la zone" hint="VLAN, bridge ou port du routeur ; une interface n'appartient qu'à une zone" :error="zf.errors.interfaces">
+            <Field label="Interfaces de la zone" hint="VLAN, bridge ou port du routeur ; une interface n'appartient qu'à une zone. Port membre d'un bridge : choisir son bridge ou son VLAN" :error="zf.errors.interfaces">
                 <div class="flex flex-wrap gap-1.5">
                     <button v-for="i in interfaces" :key="i.name" type="button"
                         :disabled="ifaceZone[i.name] && ifaceZone[i.name].id !== zoneEditing?.id"
@@ -791,7 +785,6 @@ const tabs = computed(() => [
                     </button>
                 </div>
             </Field>
-            <p class="text-xs text-muted">Un port membre d'un bridge est vu par le pare-feu à travers son bridge ou son VLAN : choisissez plutôt ceux-ci.</p>
         </form>
         <template #footer>
             <Button @click="zoneModal = false">Annuler</Button>

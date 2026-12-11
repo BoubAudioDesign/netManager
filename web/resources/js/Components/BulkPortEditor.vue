@@ -1,4 +1,6 @@
 <script setup>
+import { portNum, portTitle } from '../lib/format';
+import TrunkClone from './TrunkClone.vue';
 import { computed, reactive, ref, watch } from 'vue';
 import { AlertTriangle, CheckCircle2, Eye, Zap } from 'lucide-vue-next';
 import Button from './ui/Button.vue';
@@ -33,7 +35,7 @@ const form = reactive({
 });
 const skipped = ref([]);
 
-const flow = useJobFlow({ successMessage: `${props.ports.length} port(s) mis à jour.`, onApplied: () => emit('applied') });
+const flow = useJobFlow({ forceable: true, successMessage: `${props.ports.length} port(s) mis à jour.`, onApplied: () => emit('applied') });
 watch(form, () => { if (flow.state.value === 'preview') flow.reset(); }, { deep: true });
 watch(() => props.ports.map((p) => p.id).join(), () => flow.reset());
 
@@ -77,6 +79,14 @@ const payload = computed(() => {
 });
 const dirty = computed(() => Object.keys(payload.value).length > 2);
 
+// clonage d'un trunk d'un autre port, appliqué à tous les ports sélectionnés
+const cloned = ref(null);
+function cloneTrunk(c) {
+    Object.assign(form, { mode: 'trunk', pvid: c.pvid, tagged_vlans: c.tagged_vlans });
+    cloned.value = c;
+}
+watch(() => form.mode, (m) => { if (m !== 'trunk') cloned.value = null; });
+
 function toggleVlan(vid) {
     const i = form.tagged_vlans.indexOf(vid);
     i >= 0 ? form.tagged_vlans.splice(i, 1) : form.tagged_vlans.push(vid);
@@ -84,8 +94,8 @@ function toggleVlan(vid) {
 
 function preview() {
     skipped.value = [];
-    flow.preview(async () => {
-        const res = await http.put(`/devices/${props.device.id}/interfaces/bulk`, { ...payload.value, dry_run: true });
+    flow.preview(async (dry, forced) => {
+        const res = await http.put(`/devices/${props.device.id}/interfaces/bulk`, { ...payload.value, force: payload.value.force || forced, dry_run: dry });
         skipped.value = res.data.skipped || [];
         return res;
     });
@@ -97,12 +107,11 @@ const UNCHANGED = '— Ne pas modifier —';
 <template>
     <div class="space-y-5">
         <div class="flex flex-wrap gap-1.5">
-            <span v-for="p in ports" :key="p.id" class="nm-mono rounded-md bg-hover px-2 py-0.5 text-xs">{{ p.name }}</span>
+            <span v-for="p in ports" :key="p.id" :title="portTitle(p)" class="nm-mono rounded-md bg-hover px-2 py-0.5 text-xs">{{ portNum(p) }}</span>
         </div>
-        <p class="text-xs text-muted">Seuls les champs renseignés sont modifiés ; les ports déjà dans l'état demandé sont ignorés.</p>
 
         <div class="space-y-3">
-            <Field label="Nom des ports" hint="Enregistré sur l'équipement (description du port)">
+            <Field label="Nom des ports" hint="Enregistré sur l'équipement : description du port, ou nom de l'interface sur MikroTik (ether8-<nom>)">
                 <select v-model="form.naming" class="nm-input">
                     <option value="">{{ UNCHANGED }}</option>
                     <option value="pattern">Nommer avec un compteur</option>
@@ -117,7 +126,7 @@ const UNCHANGED = '— Ne pas modifier —';
             </div>
             <div v-if="form.naming" class="flex flex-wrap gap-1.5 text-xs">
                 <span v-for="x in names" :key="x.port.id" class="rounded-md border border-line px-2 py-0.5">
-                    <span class="nm-mono text-muted">{{ x.port.name }}</span> → {{ x.name || '(sans nom)' }}
+                    <span class="nm-mono text-muted" :title="x.port.name">{{ portNum(x.port) }}</span> → {{ x.name || '(sans nom)' }}
                 </span>
             </div>
         </div>
@@ -141,6 +150,12 @@ const UNCHANGED = '— Ne pas modifier —';
         </div>
 
         <div v-if="vlanCapable" class="space-y-3">
+            <TrunkClone :device="device" :exclude="ports.map((p) => p.id)" :vlans="vlans" @pick="cloneTrunk" />
+            <p v-if="cloned" class="text-xs text-muted">
+                Configuration copiée depuis <b class="text-fg">{{ cloned.source }}</b> : natif {{ cloned.pvid }}, VLAN {{ cloned.tagged_vlans.join(', ') || '—' }}.
+                Prévisualisez pour vérifier les commandes avant d'appliquer.
+                <span v-if="cloned.missing.length" class="block text-warn">VLAN inconnus de netManager pour cet équipement : {{ cloned.missing.join(', ') }}. Ils ne sont pas cochables ci-dessous ; vérifiez la prévisualisation.</span>
+            </p>
             <Field label="VLAN">
                 <select v-model="form.mode" class="nm-input">
                     <option value="">{{ UNCHANGED }}</option>
@@ -198,13 +213,13 @@ const UNCHANGED = '— Ne pas modifier —';
 
         <div class="space-y-3 border-t border-line pt-4">
             <p v-if="uplinks.length" class="text-xs text-primary">
-                Sélection avec {{ uplinks.length }} port(s) montant(s) : {{ uplinks.map((p) => p.name).join(', ') }}.
+                Sélection avec {{ uplinks.length }} port(s) montant(s) : {{ uplinks.map((p) => portNum(p)).join(', ') }}.
             </p>
             <div v-if="flow.state.value === 'error'" class="space-y-2 rounded-lg bg-bad/10 p-3 text-sm text-bad">
                 <div class="flex gap-2"><AlertTriangle class="mt-0.5 size-4 shrink-0" />{{ flow.error.value }}</div>
                 <label v-if="flow.needsForce.value" class="flex items-center gap-2 text-fg">
                     <input v-model="form.force" type="checkbox" class="accent-[var(--nm-primary)]" />
-                    Je confirme la modification des ports montants, puis « Prévisualiser » à nouveau
+                    Je confirme la modification des ports montants, puis « {{ flow.label.value }} » à nouveau
                 </label>
             </div>
             <p v-if="skipped.length" class="text-xs text-warn">
@@ -216,7 +231,7 @@ const UNCHANGED = '— Ne pas modifier —';
             </p>
             <div class="flex justify-end gap-2">
                 <Button v-if="flow.state.value !== 'preview'" variant="primary" :icon="Eye" :disabled="!dirty"
-                    :loading="flow.state.value === 'previewing'" @click="preview">Prévisualiser</Button>
+                    :loading="flow.state.value === 'previewing'" @click="preview">{{ flow.label.value }}</Button>
                 <template v-else>
                     <Button @click="flow.reset()">Modifier</Button>
                     <Button variant="primary" :disabled="!flow.changes.value.length" :loading="flow.state.value === 'applying'" @click="flow.apply()">

@@ -3,7 +3,7 @@
 Application web d'administration réseau (Laravel / MariaDB / Python) : découverte, cartographie,
 configuration unifiée des équipements via un système de plug-ins.
 
-> **Version 0.2.12111 — état au 11/12/2026.** Phases 0 à 6 réalisées, phase 7 (routeur) en cours.
+> **Version 0.2.12112 — état au 11/12/2026.** Phases 0 à 6 réalisées, phase 7 (routeur) en cours.
 > Point d'avancement détaillé : [docs/suivi/avancement.md](docs/suivi/avancement.md).
 
 ## Vision

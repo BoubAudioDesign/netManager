@@ -25,7 +25,7 @@ import SortTh from '../../Components/ui/SortTh.vue';
 import { hasLiveLog, openDeviceLog } from '../../lib/deviceLog';
 import { useSort } from '../../lib/useSort';
 import { isAsleep, linkIssueInfo, linkIssueText } from '../../lib/linkIssue';
-import { ago, bps, dateTime, ROLE_LABELS, speed, uptime } from '../../lib/format';
+import { ago, bps, clientPort, clientPortTitle, dateTime, portNum, portNumber, portTitle, ROLE_LABELS, speed, uptime } from '../../lib/format';
 import { http, JOB_LABELS } from '../../lib/api';
 import { runJob } from '../../lib/useJobFlow';
 
@@ -191,11 +191,14 @@ function remove() {
                         <button v-else-if="canOperate && device.facts.snmp_configurable && !device.snmp_state" type="button" class="inline-flex items-center gap-1 text-primary hover:underline" @click="tab = 'info'"><Activity class="size-3.5" /> Activer le temps réel</button>
                     </div>
                     <p v-if="device.last_error" class="mt-2 rounded-lg bg-bad/10 px-3 py-2 text-xs text-bad">{{ device.last_error }}</p>
-                    <MacAuthRepair v-if="device.facts.mac_auth_issue" :device="device" class="mt-2" />
                 </div>
                 <div class="flex flex-wrap gap-2">
+                    <MacAuthRepair v-if="device.facts.mac_auth_issue" :device="device" />
                     <Button v-if="canOperate && device.facts.config_save" :icon="Save" :loading="busy" @click="saveConfig"
-                        title="Enregistrer la configuration courante (save / write memory)">Enregistrer la config</Button>
+                        :variant="device.facts.config_unsaved ? 'primary' : undefined"
+                        :title="device.facts.config_unsaved
+                            ? 'Configuration non enregistrée : les dernières modifications seront perdues au redémarrage. Enregistrer (save / write memory)'
+                            : 'Enregistrer la configuration courante (save / write memory)'">Enregistrer la config</Button>
                     <Button v-if="canOperate && device.plugin && device.host" :icon="Download" :loading="exporting" @click="exportConfig"
                         title="Exporter la configuration et la télécharger (conservée dans netManager)">Exporter la config</Button>
                     <Button v-if="canOperate && hasLiveLog(device)" :icon="ScrollText" title="Journal de l'équipement en temps réel, dans une nouvelle fenêtre"
@@ -256,8 +259,8 @@ function remove() {
                             <td v-if="canOperate" @click.stop="toggleCheck(p, idx, $event)">
                                 <input type="checkbox" class="pointer-events-none accent-[var(--nm-primary)]" :checked="checked.includes(p.id)" />
                             </td>
-                            <td><span class="nm-mono">{{ p.name }}</span> <Loader2 v-if="busyPorts[p.name]" :class="['inline size-3.5 text-warn', busyPorts[p.name] === 'running' && 'animate-spin']"
-                                :title="busyPorts[p.name] === 'running' ? 'Mise à jour en cours…' : 'Mise à jour en attente…'" /> <ArrowUp v-if="p.is_uplink" class="inline size-3.5 text-primary" /> <span v-if="p.comment" class="text-xs text-muted">{{ p.comment }}</span></td>
+                            <td><span class="nm-mono" :title="portTitle(p)">{{ portNum(p) }}</span> <Loader2 v-if="busyPorts[p.name]" :class="['inline size-3.5 text-warn', busyPorts[p.name] === 'running' && 'animate-spin']"
+                                :title="busyPorts[p.name] === 'running' ? 'Mise à jour en cours…' : 'Mise à jour en attente…'" /> <ArrowUp v-if="p.is_uplink" class="inline size-3.5 text-primary" /></td>
                             <td class="whitespace-nowrap"><Badge :tone="!p.admin_up ? 'gray' : p.oper_up ? 'green' : 'amber'">{{ !p.admin_up ? 'Désactivé' : p.oper_up ? 'Connecté' : 'Déconnecté' }}</Badge>
                                 <Badge v-if="p.link_issue" :tone="isAsleep(p) ? 'amber' : 'red'" class="ml-1" :title="linkIssueText(p)"><AlertTriangle class="mr-0.5 inline size-3" />{{ linkIssueInfo(p)?.short }}</Badge></td>
                             <td>{{ p.oper_up ? speed(p.speed_mbps) : '—' }}</td>
@@ -326,7 +329,7 @@ function remove() {
                                 </td>
                                 <td class="nm-mono">{{ c.ip || '—' }}</td>
                                 <td class="nm-mono">{{ c.mac }}</td>
-                                <td>{{ c.connection === 'wifi' ? c.ssid : c.interface_name }}<span v-if="c.via_uplink" class="text-xs text-muted" title="Vu derrière un port montant (équipement non géré entre les deux)"> · derrière</span></td>
+                                <td :title="clientPortTitle(c)">{{ clientPort(c) }}<span v-if="c.via_uplink" class="text-xs text-muted" title="Vu derrière un port montant (équipement non géré entre les deux)"> · derrière</span></td>
                                 <td>{{ c.vlan || '—' }}</td>
                                 <td>{{ c.signal ? c.signal + ' dBm' : '—' }}</td>
                             </tr>
@@ -342,11 +345,11 @@ function remove() {
                             <SortTh :sort="neighborSort" k="remote_interface">Port distant</SortTh><th v-if="canOperate" /></tr></thead>
                         <tbody>
                             <tr v-for="(n, i) in neighborSort.rows.value" :key="i" :class="n.device && 'clickable'" @click="n.device && router.visit(`/devices/${n.device.id}`)">
-                                <td class="nm-mono">{{ n.interface }}</td>
+                                <td class="nm-mono" :title="n.interface">{{ portNumber(n.interface) }}</td>
                                 <td>{{ n.identity || '—' }}</td>
                                 <td class="nm-mono">{{ n.address || n.mac }}</td>
                                 <td>{{ n.board || n.platform || '—' }}</td>
-                                <td class="nm-mono">{{ n.remote_interface || '—' }}</td>
+                                <td class="nm-mono" :title="n.remote_interface">{{ n.remote_interface ? portNumber(n.remote_interface) : '—' }}</td>
                                 <td v-if="canOperate" class="text-right">
                                     <Button v-if="!n.device" size="sm" variant="ghost" :icon="Plus" title="Ajouter cet équipement à l'inventaire"
                                         @click.stop="addingNeighbor = n">Ajouter</Button>
@@ -439,7 +442,7 @@ function remove() {
         </Card>
     </div>
 
-    <Drawer :open="!!selectedPort" :title="selectedPort ? `Port ${selectedPort.name}` : ''" :subtitle="device.name" @close="selected = null">
+    <Drawer :open="!!selectedPort" :title="selectedPort ? `Port ${portNum(selectedPort)}` : ''" :subtitle="device.name" @close="selected = null">
         <div v-if="selectedPort" class="p-5">
             <PortEditor :device="device" :port="selectedPort" :vlans="vlans" :busy="busyPorts[selectedPort.name] || null" />
         </div>

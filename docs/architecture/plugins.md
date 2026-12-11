@@ -48,6 +48,10 @@ sur l'équipement ; l'interface affiche alors une alerte et propose l'opération
 ## Opérations
 Une opération est un dictionnaire `{"op": "domaine.action", ...}`. Liste et règles : [../conventions/code-python.md](../conventions/code-python.md).
 
+Option `save` (`DevicePlugin.options`, vrai par défaut) : enregistrement de la configuration de démarrage dans `commit` (plug-ins CLI : Comware, ProCurve, Netgear). `jobs.open_plugin` la met à faux quand le réglage `skip_config_save` est actif ; `jobs.mark_config_saved` tient alors `facts.config_unsaved` à jour. Une opération `config.save` (bouton « Enregistrer la config ») enregistre toujours.
+
+`port.set_description` (nom du port) : description du port sur la plupart des plug-ins. Sur `mikrotik`, renommage de l'interface (`/interface/ethernet set name=<nom d'usine>-<nom>`, fonction `port_name`). Le plug-in renseigne `Interface.default_name` (nom d'usine, `default-name`), qui sert au numéro affiché et au suivi du renommage. Dans une tâche, les opérations `port.set_description` passent en dernier (`jobs.handle_apply`) : les autres visent encore l'ancien nom.
+
 ## Cycle dry-run / apply
 - `plan(ops)` renvoie les changements (diff) sans rien modifier.
 - `apply(ops)` envoie les changements, relit les opérations vérifiées (`VERIFIED_OPS`), et lève `PluginError` si un changement n'a pas pris effet : rollback.

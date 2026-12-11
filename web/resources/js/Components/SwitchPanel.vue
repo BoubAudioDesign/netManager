@@ -1,7 +1,7 @@
 <script setup>
 import { computed } from 'vue';
 import { AlertTriangle, ArrowUp, Loader2, Zap } from 'lucide-vue-next';
-import { portNumber, speed } from '../lib/format';
+import { portNum, speed } from '../lib/format';
 import { isAsleep, linkIssueInfo } from '../lib/linkIssue';
 
 /** Vue « face avant » : ports colorés selon l'état et la vitesse, comme sur l'équipement. */
@@ -74,7 +74,7 @@ function tooltip(p) {
                         ]"
                         @click="emit('select', p)"
                     >
-                        {{ portNumber(p.name) }}
+                        {{ portNum(p) }}
                         <span v-if="isFiber(p) && !fiber.includes(p)" class="absolute -bottom-1.5 rounded bg-surface px-0.5 text-[7px] leading-tight text-muted"
                             title="Port combo : module SFP inséré">SFP</span>
                         <Zap v-if="p.poe_power_w > 0" class="absolute -right-1 -top-1 size-3.5 rounded-full bg-surface p-0.5 text-warn" />

@@ -11,13 +11,15 @@ class PortOps
 {
     public static function fromForm(NetInterface $if, array $data): array
     {
-        $force = (bool) ($data['force'] ?? false);
+        // port déconnecté au moment de la modification : rien n'est branché derrière, rien ne peut être coupé ;
+        // pas de confirmation renforcée, ni côté site ni côté équipement (garde-fou des plug-ins levé par force)
+        $force = (bool) ($data['force'] ?? false) || ! $if->oper_up;
         $ops = [];
 
         // nom du port : poussé sur l'équipement (description), relu à la synchronisation
         if (array_key_exists('description', $data)) {
             $name = trim((string) $data['description']);
-            if ($name !== trim((string) $if->comment)) {
+            if ($name !== PortName::label($if->name, $if->default_name, $if->comment)) {
                 $ops[] = ['op' => 'port.set_description', 'interface' => $if->name, 'description' => $name];
             }
         }

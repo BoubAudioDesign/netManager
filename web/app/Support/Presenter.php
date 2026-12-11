@@ -59,8 +59,12 @@ class Presenter
             : collect();
 
         $subnets = self::vlanSubnets();
+        // nom d'usine des ports (MikroTik) : numéro affiché du port d'un client
+        $deviceIds = $clients->pluck('device_id')->filter()->unique()->values()->all();
+        $defaults = $deviceIds ? NetInterface::whereIn('device_id', $deviceIds)->whereNotNull('default_name')->get(['device_id', 'name', 'default_name'])
+            ->mapWithKeys(fn ($i) => ["{$i->device_id}|{$i->name}" => $i->default_name])->all() : [];
 
-        return $clients->map(function ($c) use ($known, $subnets) {
+        return $clients->map(function ($c) use ($known, $subnets, $defaults) {
             $e = $known[Endpoint::normalizeMac($c->mac)] ?? null;
             // adresse IP hors du sous-réseau du VLAN où le client est vu : sans doute une ancienne adresse
             $net = $c->vlan !== null ? ($subnets[(int) $c->vlan] ?? null) : null;
@@ -68,7 +72,9 @@ class Presenter
 
             return $c->toArray() + ['known' => $e ? [
                 'id' => $e->id, 'name' => $e->name, 'group_id' => $e->group_id, 'group' => $e->group?->name, 'color' => $e->group?->color,
-            ] : null, 'ip_mismatch' => $mismatch];
+            ] : null, 'ip_mismatch' => $mismatch,
+                'port_number' => $c->connection === 'wifi' || ! $c->interface_name ? null
+                    : PortName::number($c->interface_name, $defaults["{$c->device_id}|".PortName::physical($c->interface_name)] ?? null)];
         })->values()->all();
     }
 
@@ -109,6 +115,9 @@ class Presenter
         return [
             'id' => $i->id,
             'name' => $i->name,
+            'default_name' => $i->default_name,
+            'number' => PortName::number($i->name, $i->default_name),
+            'label' => PortName::label($i->name, $i->default_name, $i->comment),
             'type' => $i->type,
             'mac' => $i->mac,
             'position' => $i->position,

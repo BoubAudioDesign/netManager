@@ -33,6 +33,9 @@ class Interface:
     speed_mbps: int | None = None
     mtu: int | None = None
     comment: str | None = None
+    # nom d'usine du port quand l'équipement permet de renommer l'interface (MikroTik : default-name) ;
+    # sert au numéro affiché et à retrouver le nom choisi (« ether8-SW-MAIN » → « SW-MAIN »)
+    default_name: str | None = None
     mode: str = "none"  # access | trunk | routed | none
     pvid: int | None = None
     tagged_vlans: list[int] = field(default_factory=list)

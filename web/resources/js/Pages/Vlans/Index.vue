@@ -15,7 +15,7 @@ import SortTh from '../../Components/ui/SortTh.vue';
 import { useSort } from '../../lib/useSort';
 import ChangeList from '../../Components/ChangeList.vue';
 import { errorMessage, http, pollJob } from '../../lib/api';
-import { useJobFlow } from '../../lib/useJobFlow';
+import { useJobFlow, useSkipPreview } from '../../lib/useJobFlow';
 import { toastError, toastSuccess } from '../../lib/toasts';
 
 const props = defineProps({
@@ -137,6 +137,7 @@ watch(() => [tab.value, net.router_id, dep.redundant, [...dep.devices].join()], 
     planTimer = setTimeout(loadPlan, 250);
 });
 const withL3 = computed(() => !!parsed.value);
+const skipPreview = useSkipPreview();
 async function previewDeploy() {
     dep.state = 'previewing';
     dep.error = null;
@@ -155,6 +156,8 @@ async function previewDeploy() {
         }));
         dep.state = dep.items.some((i) => i.status === 'error') ? 'error' : 'preview';
         if (dep.state === 'error') dep.error = 'La prévisualisation a échoué sur au moins un équipement : rien ne sera appliqué.';
+        // réglage « Appliquer sans prévisualisation » : tous les équipements ont été validés, déploiement enchaîné
+        else if (skipPreview.value && (pending.value.length || zoneWanted.value)) await applyDeploy();
     } catch (e) {
         dep.state = 'error';
         dep.error = errorMessage(e);
@@ -208,7 +211,7 @@ function openPropagate() {
     showPropagate.value = true;
 }
 function preview() {
-    flow.preview(() => http.post('/vlans/propagate', { device_id: target.value, vids: selectedVids.value, dry_run: true }));
+    flow.preview((dry) => http.post('/vlans/propagate', { device_id: target.value, vids: selectedVids.value, dry_run: dry }));
 }
 const STATUS = { previewing: ['gray', 'Prévisualisation…'], preview: ['blue', 'Prêt'], applying: ['amber', 'Application…'], done: ['green', 'Appliqué'], error: ['red', 'Échec'] };
 </script>
@@ -279,12 +282,12 @@ const STATUS = { previewing: ['gray', 'Prévisualisation…'], preview: ['blue',
 
         <!-- Réseau & DHCP -->
         <div v-if="editing" v-show="tab === 'network'" class="space-y-4">
-            <p class="flex items-start gap-2 rounded-lg bg-surface-2 p-3 text-xs text-muted">
-                <Server class="mt-0.5 size-4 shrink-0" />
-                <span v-if="editing.l3">Valeurs lues sur {{ routerName(editing.l3_device_id) }} (interface <b class="nm-mono">{{ editing.l3.interface }}</b>).
-                    Les modifier puis déployer : seules les différences sont appliquées, rien n'est supprimé.</span>
-                <span v-else>Pas encore d'interface routée pour ce VLAN. Renseigner la passerelle pour créer l'interface VLAN, l'adresse et,
-                    au besoin, le serveur DHCP sur le routeur. Laisser vide pour un VLAN de niveau 2 seulement.</span>
+            <p class="flex items-center gap-1.5 text-xs text-muted"
+                :title="editing.l3 ? 'Les modifier puis déployer : seules les différences sont appliquées, rien n\'est supprimé.'
+                    : 'Renseigner la passerelle pour créer l\'interface VLAN, l\'adresse et, au besoin, le serveur DHCP sur le routeur. Laisser vide pour un VLAN de niveau 2 seulement.'">
+                <Server class="size-3.5 shrink-0" />
+                <span v-if="editing.l3">Lu sur {{ routerName(editing.l3_device_id) }} · <b class="nm-mono">{{ editing.l3.interface }}</b></span>
+                <span v-else>Pas encore d'interface routée</span>
             </p>
             <div class="grid gap-4 sm:grid-cols-2">
                 <Field label="Routeur maître">
@@ -313,18 +316,12 @@ const STATUS = { previewing: ['gray', 'Prévisualisation…'], preview: ['blue',
                 </div>
                 <p v-else-if="editing.l3?.dhcp" class="text-xs text-warn">Le serveur DHCP existant sera désactivé (pas supprimé).</p>
             </fieldset>
-            <p class="text-xs text-muted">
-                Routage : les VLAN d'un même routeur se joignent par leurs routes connectées, aucune route statique n'est nécessaire.
-                Le filtrage entre VLAN se fait avec les zones du pare-feu (onglet Déploiement).
-            </p>
-            <div class="flex justify-end"><Button variant="primary" :icon="Rocket" @click="tab = 'deploy'">Continuer vers le déploiement</Button></div>
+            <div class="flex justify-end"><Button variant="primary" :icon="Rocket" @click="tab = 'deploy'"
+                title="Routage : les VLAN d'un même routeur se joignent par leurs routes connectées, aucune route statique n'est nécessaire. Le filtrage entre VLAN se fait avec les zones du pare-feu (onglet Déploiement).">Continuer vers le déploiement</Button></div>
         </div>
 
         <!-- Déploiement -->
         <div v-if="editing" v-show="tab === 'deploy'" class="space-y-4">
-            <p v-if="form.isDirty" class="flex gap-2 rounded-lg bg-warn/10 p-3 text-sm text-warn">
-                <AlertTriangle class="size-4 shrink-0" />Nom modifié non enregistré : enregistrer d'abord (onglet Général).
-            </p>
             <div class="grid gap-4 lg:grid-cols-[1fr_1.3fr]">
                 <div class="space-y-3">
                     <div class="nm-label">Disponible sur</div>
@@ -396,7 +393,8 @@ const STATUS = { previewing: ['gray', 'Prévisualisation…'], preview: ['blue',
             </Button>
             <template v-if="tab === 'deploy'">
                 <Button v-if="dep.state !== 'preview' && dep.state !== 'applying'" variant="primary" :icon="Eye" :disabled="form.isDirty || !net.router_id"
-                    :loading="dep.state === 'previewing'" @click="previewDeploy">Prévisualiser</Button>
+                    :title="form.isDirty ? 'Nom modifié non enregistré : enregistrer d\'abord (onglet Général)' : null"
+                    :loading="dep.state === 'previewing'" @click="previewDeploy">{{ skipPreview ? 'Déployer' : 'Prévisualiser' }}</Button>
                 <Button v-else variant="primary" :icon="Rocket" :disabled="!pending.length && !zoneWanted" :loading="dep.state === 'applying'" @click="applyDeploy">
                     Appliquer {{ pending.length }} équipement(s)
                 </Button>
@@ -427,7 +425,7 @@ const STATUS = { previewing: ['gray', 'Prévisualisation…'], preview: ['blue',
         </div>
         <template #footer>
             <Button @click="showPropagate = false">Fermer</Button>
-            <Button v-if="flow.state.value !== 'preview'" variant="primary" :icon="Eye" :disabled="!target || !selectedVids.length" :loading="flow.state.value === 'previewing'" @click="preview">Prévisualiser</Button>
+            <Button v-if="flow.state.value !== 'preview'" variant="primary" :icon="Eye" :disabled="!target || !selectedVids.length" :loading="flow.state.value === 'previewing'" @click="preview">{{ flow.label.value }}</Button>
             <Button v-else variant="primary" :disabled="!flow.changes.value.length" :loading="flow.state.value === 'applying'" @click="flow.apply()">Appliquer</Button>
         </template>
     </Modal>

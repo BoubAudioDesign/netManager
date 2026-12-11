@@ -47,6 +47,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/access', [AccessController::class, 'index']);
     Route::get('/firewall', [FirewallController::class, 'index']);
     Route::get('/jobs/{job}', [JobController::class, 'show']);
+    Route::get('/interfaces/trunks', [InterfaceController::class, 'trunks']);
 
     // ---- Exploitation
     Route::middleware(['role:operator', 'scope'])->group(function () {

@@ -359,11 +359,40 @@ def test_multi_bridge_router_uses_bridge_of_ports(make_plugin):
         p.plan([{"op": "vlan.propagate", "vlans": [{"vid": 8}], "ports": ["ether3", "ether4"]}])
 
 
-def test_port_description(make_plugin):
+def test_port_description_renames_interface(make_plugin):
+    """Nom du port porté par le nom de l'interface (« ether4-Bureau-4 »), plus par le commentaire."""
     t = rb4011()
-    t["/interface"][3][".id"] = "*4"
+    for r in t["/interface/ethernet"]:
+        r["default-name"] = r["name"]
     p, fake = make_plugin(t)
-    [ch] = p.plan([{"op": "port.set_description", "interface": "ether4", "description": "Bureau 4"}])
-    assert ch.path == "/interface" and ch.params == {"comment": "Bureau 4"}
-    assert p.apply([{"op": "port.set_description", "interface": "ether4", "description": "Bureau 4"}]).applied
-    assert p.plan([{"op": "port.set_description", "interface": "ether4", "description": "Bureau 4"}]) == []
+    op = {"op": "port.set_description", "interface": "ether4", "description": "Bureau 4"}
+    [ch] = p.plan([op])
+    assert ch.path == "/interface/ethernet" and ch.params == {"name": "ether4-Bureau-4"} and "comment" not in ch.params
+    assert p.apply([op]).applied
+    assert fake.row("/interface/ethernet", **{"default-name": "ether4"})["name"] == "ether4-Bureau-4"
+    # déjà nommé ainsi (préfixe compris) : rien à faire ; vide : retour au nom d'usine
+    fake.tables["/interface"][3]["name"] = "ether4-Bureau-4"
+    assert p.plan([{**op, "interface": "ether4-Bureau-4", "description": "ether4-Bureau-4"}]) == []
+    [back] = p.plan([{**op, "interface": "ether4-Bureau-4", "description": ""}])
+    assert back.params == {"name": "ether4"}
+    # nom déjà pris par une autre interface
+    fake.tables["/interface"][4]["name"] = "ether4-Imprimante"
+    with pytest.raises(PluginError):
+        p.plan([{**op, "interface": "ether4-Bureau-4", "description": "Imprimante"}])
+
+
+def test_port_name():
+    from plugins.mikrotik.drivers.base import port_name
+    assert port_name("ether8", "SW MAIN") == "ether8-SW-MAIN"
+    assert port_name("ether8", "ether8-SW-MAIN") == "ether8-SW-MAIN"
+    assert port_name("ether8", "") == "ether8"
+    assert port_name("sfp-sfpplus1", "Lien/SW04") == "sfp-sfpplus1-Lien-SW04"
+
+
+def test_default_name_collected(make_plugin):
+    t = rb4011()
+    for r in t["/interface/ethernet"]:
+        r["default-name"] = r["name"]
+    p, _ = make_plugin(t)
+    by = {i.name: i for i in p.collect().interfaces}
+    assert by["ether4"].default_name == "ether4" and by["bridge"].default_name is None

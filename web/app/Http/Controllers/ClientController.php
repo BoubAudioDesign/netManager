@@ -12,6 +12,7 @@ use App\Models\Vlan;
 use Illuminate\Support\Facades\DB;
 use App\Support\Jobs;
 use App\Support\Oui;
+use App\Support\PortName;
 use App\Support\Presenter;
 use Inertia\Inertia;
 
@@ -35,7 +36,7 @@ class ClientController extends Controller
             ->whereIn('n.device_id', $uplinkDevices)->get(['n.device_id', 'n.interface_name', 'r.name'])
             // MikroTik : « bridge-MAIN/ether3-DMZ » pour le port « ether3-DMZ »
             ->each(function ($n) use (&$behind) {
-                $behind["{$n->device_id}|".\App\Support\PortName::physical($n->interface_name)] = $n->name;
+                $behind["{$n->device_id}|".PortName::physical($n->interface_name)] = $n->name;
             });
         $clients->each(fn ($c) => $c->setAttribute('behind', $c->via_uplink ? $behind["{$c->device_id}|{$c->interface_name}"] ?? null : null));
 
@@ -121,7 +122,7 @@ class ClientController extends Controller
         if ($client?->device_id && $client->interface_name && $client->connection === 'wired') {
             $i = NetInterface::where('device_id', $client->device_id)->where('name', $client->interface_name)->first();
             if ($i) {
-                $port = ['id' => $i->id, 'name' => $i->name, 'comment' => $i->comment, 'admin_up' => $i->admin_up, 'oper_up' => $i->oper_up,
+                $port = ['id' => $i->id, 'name' => $i->name, 'number' => PortName::number($i->name, $i->default_name), 'comment' => $i->comment, 'admin_up' => $i->admin_up, 'oper_up' => $i->oper_up,
                     'speed_mbps' => $i->speed_mbps, 'mode' => $i->mode, 'pvid' => $i->pvid, 'poe_power_w' => $i->poe_power_w,
                     'is_uplink' => $i->is_uplink, 'mac_auth' => (bool) $i->mac_auth];
                 $behind = $client->via_uplink ? $i->neighbor_name : null;

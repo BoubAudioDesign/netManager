@@ -53,7 +53,7 @@ class DashboardController extends Controller
             ->limit(6)
             ->get()
             ->map(fn ($i) => [
-                'id' => $i->id, 'name' => $i->name, 'device' => $i->device?->name, 'device_id' => $i->device_id,
+                'id' => $i->id, 'name' => $i->name, 'number' => \App\Support\PortName::number($i->name, $i->default_name), 'device' => $i->device?->name, 'device_id' => $i->device_id,
                 'rx_bps' => $i->rx_bps, 'tx_bps' => $i->tx_bps, 'speed_mbps' => $i->speed_mbps,
             ]);
 

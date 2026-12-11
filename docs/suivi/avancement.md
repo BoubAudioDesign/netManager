@@ -1,6 +1,6 @@
 # Avancement
 
-Point d'avancement. Mis à jour : 2026-12-11. Version : **0.2.12111** (`VERSION`), publiée le 11/12.
+Point d'avancement. Mis à jour : 2026-12-11. Version : **0.2.12112** (`VERSION`), publiée le 11/12.
 
 ## Réalisé
 
@@ -47,6 +47,12 @@ Point d'avancement. Mis à jour : 2026-12-11. Version : **0.2.12111** (`VERSION`
 
 ### Interface
 - Tri de toutes les listes, thème clair / sombre, version et copyright en pied de page, rafraîchissement automatique des pages concernées.
+- **11/12** : l'avancement du projet n'est plus affiché dans l'interface (bloc retiré de la page Routeur) ; il n'apparaît que dans cette page.
+- **11/12** : ports affichés par leur numéro (nom complet au survol). Sur MikroTik, le nom d'un port est porté par le nom de l'interface (`ether8-<nom>`), et un renommage est suivi dans la base.
+- **11/12** : clonage de la configuration d'un trunk sur un autre port (un ou plusieurs ports, tout équipement géré).
+- **11/12** : réglage global « Appliquer sans prévisualisation », actif sur toutes les modifications.
+- **11/12** : réglage global « Ne pas enregistrer automatiquement la configuration » (switches HP et Netgear), avec le bouton « Enregistrer la config » mis en avant tant que la configuration n’est pas enregistrée.
+- **11/12** : modification de port sans relecture complète de l'équipement en fin de tâche (environ 11 s de moins sur un HP 5130).
 
 ## En cours
 - **Mesure de la lenteur des applications** : les temps (planification, envoi, vérification, enregistrement, synchronisation) sont enregistrés. Reste à mesurer sur la prochaine application réelle pour savoir si l'enregistrement ou la synchronisation dominent.

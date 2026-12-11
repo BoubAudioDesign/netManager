@@ -7,7 +7,7 @@ from typing import Any, Callable, Protocol
 
 from . import progress
 from .models import Neighbor
-from .plugin import report_change, ApplyResult, Change, ConnectionInfo, DevicePlugin, DeviceUnreachable, PluginError, UnsupportedOperation
+from .plugin import report_change, ApplyResult, Change, ConnectionInfo, DevicePlugin, DeviceUnreachable, GuardrailError, PluginError, UnsupportedOperation
 
 # Messages d'erreur des CLI ProCurve / Comware / 3Com
 ERROR_RE = re.compile(
@@ -292,7 +292,9 @@ class CliPlugin(DevicePlugin):
 
     def commit(self, changes: list[Change]) -> None:
         # (une opération « config.save » vient d'enregistrer : pas de second enregistrement)
-        if self.options.get("save", True) and any(c.action == "cli" for c in changes)                 and not any(c.action == "save" for c in changes):
+        if self.options.get("save", True) and any(c.action == "cli" for c in changes) \
+                and not any(c.action == "save" for c in changes):
+            progress.step("Enregistrement de la configuration")
             self.cli.save()
 
     # ------------------------------------------------------- application groupée
@@ -376,12 +378,13 @@ class CliPlugin(DevicePlugin):
                 progress.step("Vérification : relecture de la configuration")
                 timed("verification", lambda: self._verify(ops))
             if done:
-                progress.step("Enregistrement de la configuration")
                 timed("enregistrement", lambda: self.commit(done))
         except Exception as exc:  # noqa: BLE001 - on veut tout attraper pour annuler
             progress.error(f"Erreur : {exc}")
             rolled_back = self._rollback(done) if done else False
+            # garde-fou (port montant / trunk vu par l'équipement) : signalé à l'interface, qui propose la confirmation
             return ApplyResult(changes=planned, applied=False, rolled_back=rolled_back, error=str(exc),
+                               guardrail=isinstance(exc, GuardrailError),
                                timings={**timings, "sessions": flushes})
         return ApplyResult(changes=planned, applied=True, timings={**timings, "sessions": flushes})
 

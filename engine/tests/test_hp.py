@@ -412,6 +412,9 @@ def test_comware_trunk(registry):
     assert "PVID 1 non autorisé" in ch.description
     with pytest.raises(GuardrailError):
         p.plan([{"op": "port.set_trunk", "interface": "GigabitEthernet1/0/3", "vlans": [1, 10, 30], "native": 1}])
+    # en application aussi (sans prévisualisation) : le résultat porte le drapeau, l'interface propose la confirmation
+    res = p.apply([{"op": "port.set_trunk", "interface": "GigabitEthernet1/0/3", "vlans": [1, 10, 30], "native": 1}])
+    assert res.error and res.to_dict().get("guardrail") is True
     [ch] = p.plan([{"op": "port.set_trunk", "interface": "GigabitEthernet1/0/3", "vlans": [1, 10, 30], "native": 1, "force": True}])
     assert ch.params["commands"] == ["vlan 30", "quit", "interface GigabitEthernet1/0/3", "port trunk permit vlan 30",
                                      "undo port trunk permit vlan 20", "quit"]

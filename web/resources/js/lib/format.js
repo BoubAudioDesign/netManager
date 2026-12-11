@@ -61,10 +61,26 @@ export function isoToLocal(iso) {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-export function portNumber(name) {
-    const m = String(name).match(/(\d+)$/);
-    return m ? m[1] : name;
+/**
+ * Numéro affiché d'un port (le nom complet reste au survol), comme PortName::number côté serveur :
+ * « GigabitEthernet1/0/48 » → « 48 », MikroTik d'après le nom d'usine : « ether8-SW-MAIN » (ether8) → « 8 »,
+ * « sfp-sfpplus1 » → « SFP1 ». Préférer `number` / `port_number` fourni par le serveur.
+ */
+export function portNumber(name, defaultName = null) {
+    let n = String(defaultName || name || '');
+    if (n.includes('/') && !/^[^/]*\d+(\/\d+)+$/.test(n)) n = n.slice(n.lastIndexOf('/') + 1);
+    let m = n.match(/^(?:sfp|qsfp)[a-z+-]*?(\d+)(?:-|$)/i);
+    if (m) return `SFP${m[1]}`;
+    m = n.match(/^(?:ether|combo)(\d+)(?:-|$)/i) || n.match(/(\d+)$/);
+    return m ? m[1] : n;
 }
+
+/** Numéro d'un port (objet interface) et infobulle avec son nom complet et sa description. */
+export const portNum = (p) => p?.number ?? portNumber(p?.name, p?.default_name);
+export const portTitle = (p) => [p?.name, p?.comment].filter(Boolean).join(' · ');
+/** Port d'un client : numéro (nom complet au survol, via clientPortTitle). */
+export const clientPort = (c) => (c.connection === 'wifi' ? c.ssid : c.port_number ?? (c.interface_name ? portNumber(c.interface_name) : null));
+export const clientPortTitle = (c) => (c.connection === 'wifi' ? null : c.interface_name);
 
 export const ROLE_LABELS = { router: 'Routeur', switch: 'Switch', ap: 'Borne wifi', other: 'Autre' };
 export const ADOPTION_LABELS = {

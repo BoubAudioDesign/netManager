@@ -440,3 +440,35 @@ def test_resolve_port():
     assert resolve_port(netgear, "gigabitethernet4") == "GigabitEthernet4"
     assert resolve_port(["ether1", "ether2"], "Port #1") is None          # inconnu : nom annoncé gardé
     assert resolve_port(["1/1", "2/1"], "1") is None                    # ambigu : rien
+
+
+def test_follow_renames_moves_references_to_new_name():
+    """Port renommé (même nom d'usine) : nouveau nom reporté (port, voisins, clients, pare-feu) au lieu d'un nouveau port."""
+    from types import SimpleNamespace
+
+    from netmanager_engine.sdk import Interface
+    from netmanager_engine.sync import follow_renames
+
+    class Db:
+        def __init__(self):
+            self.runs = []
+
+        def all(self, sql, args=()):
+            if "FROM interfaces" in sql:
+                return [{"name": "ether8", "default_name": "ether8"}, {"name": "ether2", "default_name": "ether2"}]
+            if "FROM firewall_zones" in sql:
+                return [{"id": 3, "interfaces": '["ether8", "ether3"]'}]
+            return []
+
+        def run(self, sql, args=()):
+            self.runs.append((sql, args))
+
+    db = Db()
+    state = SimpleNamespace(interfaces=[Interface(name="ether8-SW-MAIN", default_name="ether8"),
+                                    Interface(name="ether2", default_name="ether2")])
+    assert follow_renames(db, 7, state) == [("ether8", "ether8-SW-MAIN")]
+    tables = {sql.split()[1] if sql.startswith("UPDATE") else "delete" for sql, _ in db.runs}
+    assert {"interfaces", "neighbors", "clients", "firewall_rules", "firewall_zones"} <= tables
+    import json
+    [zone] = [a for sql, a in db.runs if sql.startswith("UPDATE firewall_zones")]
+    assert json.loads(zone[0]) == ["ether8-SW-MAIN", "ether3"] and zone[1] == 3

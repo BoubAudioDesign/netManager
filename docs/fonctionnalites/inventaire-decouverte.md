@@ -31,6 +31,23 @@ Un routeur qui fait du NAT vers un réseau distinct (ex. GW-BAD-1) peut être **
 
 Étape suivante : des zones de routage distinctes, où chaque réseau aura ses propres VLAN, clients et carte ([feuille de route](../suivi/feuille-de-route.md#zones-de-routage-distinctes-étape-future), [décision 0007](../decisions/0007-routeur-isole-avant-zones-de-routage.md)).
 
+## Appliquer sans prévisualisation
+Réglage global (**Paramètres → Général**, administrateurs), désactivé par défaut. Une fois activé, toutes les modifications partent dès le clic, pour tous les utilisateurs, sans liste de commandes à valider :
+- ports et modification groupée ;
+- PoE ;
+- VLAN : propagation, et déploiement après validation de tous les équipements ;
+- supervision SNMP et réparation de l'authentification MAC ;
+- pare-feu : la prévisualisation est confirmée automatiquement.
+
+Le bouton « Prévisualiser » devient « Appliquer ». La copie des règles du pare-feu avant application, l'annulation en cas d'échec et les confirmations des ports montants restent actives.
+
+## Ne pas enregistrer automatiquement la configuration
+Réglage global (**Paramètres → Général**), désactivé par défaut. Normalement, après chaque modification, les switches HP (Comware, ProCurve) et Netgear enregistrent leur configuration de démarrage (`save` / `write memory`), l'étape la plus lente d'une application. Avec ce réglage, cet enregistrement n'est plus fait :
+- le bouton **Enregistrer la config** de la fiche de l'équipement est mis en avant (en couleur), avec « Configuration non enregistrée » au survol ;
+- tant qu'on ne clique pas, les changements sont perdus au redémarrage du switch.
+
+Un enregistrement depuis la fiche remet le bouton à l'état normal. Sans effet sur MikroTik, qui enregistre de lui-même chaque modification.
+
 ## Où
 - Menu **Équipements** : liste, bouton **Découvrir**.
 - Un équipement découvert mais non géré est « En attente d'adoption » ; **Adopter** le fait passer en gestion.

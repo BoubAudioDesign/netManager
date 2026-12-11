@@ -52,8 +52,8 @@ function setAll(on) {
 }
 
 function preview() {
-    flow.preview(() => http.put(`/devices/${props.device.id}/poe`, {
-        settings: changed.value.settings, enable_all: form.enable_all, disable_all: form.disable_all, dry_run: true,
+    flow.preview((dry) => http.put(`/devices/${props.device.id}/poe`, {
+        settings: changed.value.settings, enable_all: form.enable_all, disable_all: form.disable_all, dry_run: dry,
     }));
 }
 </script>
@@ -61,8 +61,9 @@ function preview() {
 <template>
     <div class="space-y-6 p-4">
         <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <div class="rounded-lg border border-line p-3">
-                <div class="nm-label">Ports PoE actifs</div>
+            <div :class="['rounded-lg border p-3', poe.enabled_ports === 0 ? 'border-warn/60' : 'border-line']"
+                :title="poe.enabled_ports === 0 ? 'Le PoE n\'est activé sur aucun port : sur ce modèle il s\'active port par port. Utilisez « Activer sur tous les ports » ou la fiche de chaque port.' : null">
+                <div class="nm-label">Ports PoE actifs <Zap v-if="poe.enabled_ports === 0" class="inline size-3.5 text-warn" /></div>
                 <div class="text-lg font-semibold tabular-nums">{{ poe.enabled_ports ?? ports.filter((p) => p.poe_mode !== 'off').length }} / {{ poe.ports ?? ports.length }}</div>
             </div>
             <div class="rounded-lg border border-line p-3">
@@ -78,11 +79,6 @@ function preview() {
                 <div class="text-lg font-semibold tabular-nums">{{ poe.budget_w ? poe.budget_w + ' W' : '—' }}</div>
             </div>
         </div>
-
-        <p v-if="!poe.enabled_ports" class="flex items-start gap-2 rounded-lg bg-warn/10 p-3 text-sm text-warn">
-            <Zap class="mt-0.5 size-4 shrink-0" />
-            Le PoE n'est activé sur aucun port : sur ce modèle il s'active port par port. Utilisez « Activer sur tous les ports » ou la fiche de chaque port.
-        </p>
 
         <fieldset :disabled="!canEdit" class="grid gap-5 lg:grid-cols-2">
             <template v-for="opt in poe.options || []" :key="opt.key">
@@ -107,7 +103,7 @@ function preview() {
             <p v-if="flow.state.value === 'preview' && !flow.changes.value.length" class="flex items-center gap-2 text-sm text-ok"><CheckCircle2 class="size-4" /> Rien à modifier.</p>
             <div class="flex justify-end gap-2">
                 <Button v-if="flow.state.value !== 'preview'" variant="primary" :icon="Eye" :disabled="!changed.dirty"
-                    :loading="flow.state.value === 'previewing'" @click="preview">Prévisualiser</Button>
+                    :loading="flow.state.value === 'previewing'" @click="preview">{{ flow.label.value }}</Button>
                 <template v-else>
                     <Button @click="flow.reset()">Modifier</Button>
                     <Button variant="primary" :disabled="!flow.changes.value.length" :loading="flow.state.value === 'applying'" @click="flow.apply()">Appliquer</Button>

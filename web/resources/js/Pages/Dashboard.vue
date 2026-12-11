@@ -9,7 +9,7 @@ import EmptyState from '../Components/ui/EmptyState.vue';
 import JobStatus from '../Components/JobStatus.vue';
 import TrafficChart from '../Components/TrafficChart.vue';
 import DeviceDrawer from '../Components/DeviceDrawer.vue';
-import { ago, bps } from '../lib/format';
+import { ago, bps, portNum } from '../lib/format';
 import { JOB_LABELS } from '../lib/api';
 import { useAutoRefresh } from '../lib/useAutoRefresh';
 import SortTh from '../Components/ui/SortTh.vue';
@@ -67,7 +67,7 @@ const drawer = ref(null);
                         <SortTh :sort="busySort" k="rx_bps" align="right">Réception</SortTh><SortTh :sort="busySort" k="tx_bps" align="right">Émission</SortTh></tr></thead>
                     <tbody>
                         <tr v-for="p in busySort.rows.value" :key="p.id" class="clickable" @click="drawer = p.device_id">
-                            <td class="nm-mono">{{ p.name }}</td>
+                            <td class="nm-mono" :title="p.name">{{ portNum(p) }}</td>
                             <td>{{ p.device }}</td>
                             <td class="text-right tabular-nums">{{ bps(p.rx_bps) }}</td>
                             <td class="text-right tabular-nums">{{ bps(p.tx_bps) }}</td>

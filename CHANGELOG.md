@@ -2,7 +2,19 @@
 
 Une entrée par commit, la plus récente en haut, ajoutée **dans le commit lui-même** : date, version (`VERSION`) et résumé de ce que le commit apporte. Le détail de chaque version (cas d'origine, tables, opérations) se trouve dans le [journal des versions](docs/suivi/journal-des-versions.md). Règle : [conventions générales](docs/conventions/general.md#commits).
 
-## 2026-12-11 — 0.2.12111
+## 2026-12-11 — 0.2.12112
+- Ports :
+  - seul le numéro du port est affiché (nom complet au survol) ;
+  - clonage de la configuration d'un trunk sur un ou plusieurs ports ;
+  - pas de confirmation renforcée pour un port déconnecté ;
+  - confirmation demandée aussitôt dans une fenêtre quand le switch l'exige.
+- MikroTik : nom du port porté par le nom de l'interface (`ether8-<nom>`), renommage suivi dans la base (`interfaces.default_name`).
+- Réglages globaux « Appliquer sans prévisualisation » et « Ne pas enregistrer automatiquement la configuration ».
+- Application plus rapide d'une modification de port : plus de relecture complète de l'équipement en fin de tâche.
+- Page Routeur sans informations d'avancement ; moins de bandeaux dans les pages (indicateurs et infobulles).
+- Correctifs : indicateur de configuration non enregistrée (SQL MariaDB), garde-fou des switches en ligne de commande signalé à l'interface.
+
+## 2026-12-11 — 0.2.12111 (commit `a98f88a`)
 - Ajout de ce changelog, à mettre à jour à chaque commit.
 
 ## 2026-12-11 — 0.2.12111 (commit `7dd8e47`)

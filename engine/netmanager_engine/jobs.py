@@ -12,7 +12,7 @@ import hashlib
 import time
 
 from .sdk import ConnectionInfo, DevicePlugin, DeviceUnreachable, GuardrailError, PluginError, UnsupportedOperation, progress
-from .sync import discover_infra_clients, merge_duplicates, store_state
+from .sync import discover_infra_clients, merge_duplicates, store_port_ops, store_state
 
 log = logging.getLogger(__name__)
 
@@ -72,6 +72,10 @@ def open_plugin(ctx: Context, device: dict[str, Any], credential: dict[str, Any]
         options=credential_options(cred),
     )
     options = {"driver": device["driver"]} if device.get("driver") else {}
+    if ctx.db.setting("skip_config_save", False):
+        # Paramètres → Général : pas d'enregistrement de la configuration de démarrage après une modification
+        # (save / write memory) ; l'opérateur enregistre depuis la fiche (« Enregistrer la config »)
+        options["save"] = False
     progress.step(f"Connexion à {device.get('name') or device['host']} ({device['host']}, plug-in {name})")
     return info.cls(conn, options=options)
 
@@ -195,6 +199,8 @@ def handle_apply(ctx: Context, job: dict, payload: dict, device: dict | None) ->
     if not ops:
         raise JobError("Aucune opération à appliquer")
     ops = _inject_snmp(ctx, _inject_radius(ctx, ops))
+    # nom de port en dernier : sur MikroTik il renomme l'interface, les autres opérations visent encore l'ancien nom
+    ops = sorted(ops, key=lambda o: o.get("op") == "port.set_description")
     with open_plugin(ctx, device) as plugin:
         try:
             result = plugin.apply(ops, dry_run=dry_run)
@@ -211,12 +217,35 @@ def handle_apply(ctx: Context, job: dict, payload: dict, device: dict | None) ->
             ctx.db.run("UPDATE devices SET snmp_state='configured', snmp_error=NULL, poll_requested_at=%s "
                        "WHERE id=%s", (utcnow(), device["id"]))
         if not dry_run and result.changes:
-            # synchronisation en fin de tâche : les pages ouvertes reflètent aussitôt l'état réel de l'équipement
-            progress.step("Synchronisation : relecture de l'état de l'équipement")
-            t = time.monotonic()
-            store_state(ctx.db, _reload(ctx, device["id"]), plugin.collect())
-            out.setdefault("timings", {})["synchronisation"] = round(time.monotonic() - t, 1)
+            mark_config_saved(ctx, device, plugin, ops)
+            if store_port_ops(ctx.db, _reload(ctx, device["id"]), ops):
+                # modification de port : état du port déjà relu par la vérification, base mise à jour directement ;
+                # voisins, clients et compteurs suivent par le sondage SNMP et la collecte périodique
+                progress.info("Base mise à jour (relecture complète inutile pour une modification de port)")
+            else:
+                # synchronisation en fin de tâche : les pages ouvertes reflètent aussitôt l'état réel de l'équipement
+                progress.step("Synchronisation : relecture de l'état de l'équipement")
+                t = time.monotonic()
+                store_state(ctx.db, _reload(ctx, device["id"]), plugin.collect())
+                out.setdefault("timings", {})["synchronisation"] = round(time.monotonic() - t, 1)
     return out
+
+
+def mark_config_saved(ctx: Context, device: dict, plugin: DevicePlugin, ops: list[dict]) -> None:
+    """Configuration de démarrage à jour ou non (`facts.config_unsaved`) : modification appliquée sans
+    enregistrement (réglage « ne pas enregistrer ») → non enregistrée ; enregistrement explicite → à jour."""
+    if any(op.get("op") == "config.save" for op in ops):
+        unsaved = False
+    elif plugin.options.get("save", True) is False and (jload(device.get("facts"), {}) or {}).get("config_save"):
+        unsaved = True
+    else:
+        return
+    try:
+        # MariaDB : pas de CAST(... AS JSON) ; JSON_EXTRACT(valeur, '$') insère un vrai booléen
+        ctx.db.run("UPDATE devices SET facts=JSON_SET(COALESCE(facts, JSON_OBJECT()), '$.config_unsaved', JSON_EXTRACT(%s, '$')) "
+                   "WHERE id=%s", (jdump(unsaved), device["id"]))
+    except Exception:  # noqa: BLE001 - indicateur seulement : ne fait pas échouer une modification déjà appliquée
+        log.exception("device %s : indicateur config_unsaved non mis à jour", device["id"])
 
 
 def handle_wifi_apply(ctx: Context, job: dict, payload: dict, device: dict | None) -> dict:

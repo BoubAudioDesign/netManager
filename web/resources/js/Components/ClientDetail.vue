@@ -8,7 +8,7 @@ import EndpointForm from './EndpointForm.vue';
 import { runJob } from '../lib/useJobFlow';
 import { errorMessage, http, pollJob } from '../lib/api';
 import { toastError, toastSuccess } from '../lib/toasts';
-import { ago, dateTime, speed, uptime } from '../lib/format';
+import { ago, clientPort, clientPortTitle, dateTime, portNum, speed, uptime } from '../lib/format';
 
 /** Fiche détail d'un device client (identifiant ou adresse MAC) : identité, emplacement, accès, analyse réseau. */
 const props = defineProps({ clientKey: { type: [Number, String], required: true } });
@@ -178,7 +178,7 @@ const checks = computed(() => {
             + (data.value.port && !data.value.port.mac_auth ? ' (son port ne contrôle pas les MAC).' : '.') });
     }
     if (data.value.port && !data.value.port.mac_auth && c.value.connection === 'wired') {
-        out.push({ tone: 'info', text: `Le port ${data.value.port.name} n'utilise pas l'authentification MAC : l'enregistrement n'y a pas d'effet.` });
+        out.push({ tone: 'info', text: `Le port ${portNum(data.value.port)} n'utilise pas l'authentification MAC : l'enregistrement n'y a pas d'effet.` });
     }
     const sug = suggestedName.value;
     if (sug.value && sug.source !== 'type et fabricant' && sug.value.toLowerCase() !== e.name.toLowerCase()) {
@@ -263,7 +263,7 @@ defineExpose({ name, reload: load });
                     <span v-else>—</span>
                 </div>
                 <div><div class="nm-label">{{ c.connection === 'wifi' ? 'SSID' : 'Port' }}</div>
-                    {{ (c.connection === 'wifi' ? c.ssid : c.interface_name) || '—' }}
+                    <span :title="clientPortTitle(c)">{{ clientPort(c) || '—' }}</span>
                     <div v-if="data.behind" class="text-xs text-muted">derrière {{ data.behind }}</div>
                     <div v-else-if="c.via_uplink" class="text-xs text-muted">derrière un port montant</div>
                 </div>
@@ -304,7 +304,7 @@ defineExpose({ name, reload: load });
 
         <!-- port d'accès -->
         <section v-if="data.port">
-            <div class="nm-label mb-1.5">Port {{ data.port.name }}</div>
+            <div class="nm-label mb-1.5" :title="data.port.name">Port {{ portNum(data.port) }}</div>
             <div class="flex flex-wrap items-center gap-2 rounded-lg border border-line p-3">
                 <Badge :tone="!data.port.admin_up ? 'red' : data.port.oper_up ? 'green' : 'gray'">
                     {{ !data.port.admin_up ? 'Désactivé' : data.port.oper_up ? 'Actif' : 'Sans lien' }}

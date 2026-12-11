@@ -133,7 +133,7 @@ function elements() {
                 id: `c${c.id}`, clientId: c.id, parentDevice: c.device_id, label: c.alias || c.known?.name || c.hostname || c.ip || c.mac, role: 'client', status: 'client',
                 img: icon('client', color || muted), ...(color ? { color } : {}),
             } });
-            edges.push({ data: { id: `cl${c.id}`, source: `d${c.device_id}`, target: `c${c.id}`, label: c.connection === 'wifi' ? (c.ssid || 'wifi') : c.interface_name, client: 1 } });
+            edges.push({ data: { id: `cl${c.id}`, source: `d${c.device_id}`, target: `c${c.id}`, label: c.connection === 'wifi' ? (c.ssid || 'wifi') : (c.port_number ?? c.interface_name), client: 1 } });
         }
     }
     return [...nodes, ...edges];

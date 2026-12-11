@@ -4,7 +4,7 @@ $versionFile = dirname(__DIR__, 2).'/VERSION';
 
 return [
     // Version de l'application : fichier VERSION à la racine du projet (partagé avec le moteur Python).
-    'version' => is_file($versionFile) ? trim((string) file_get_contents($versionFile)) : '0.2.12111',
+    'version' => is_file($versionFile) ? trim((string) file_get_contents($versionFile)) : '0.2.12112',
 
     // Fuseau horaire d'affichage (noms des fichiers d'export…) ; les dates sont stockées en UTC.
     'timezone' => env('NM_TIMEZONE', 'Europe/Paris'),

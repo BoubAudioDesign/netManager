@@ -35,6 +35,8 @@ class SettingsController extends Controller
                 'discovery_interval' => (int) Setting::read('discovery_interval', 3600),
                 'client_offline_minutes' => (int) Setting::read('client_offline_minutes', 10),
                 'client_retention_days' => (int) Setting::read('client_retention_days', 7),
+                'skip_preview' => (bool) Setting::read('skip_preview', false),
+                'skip_config_save' => (bool) Setting::read('skip_config_save', false),
             ],
             'snmp' => [
                 'snmp_community' => (string) Setting::read('snmp_community', ''),
@@ -72,14 +74,18 @@ class SettingsController extends Controller
             'discovery_interval' => ['required', 'integer', 'min:0', 'max:604800'],
             'client_offline_minutes' => ['required', 'integer', 'min:2', 'max:1440'],
             'client_retention_days' => ['required', 'integer', 'min:0', 'max:3650'],
+            'skip_preview' => ['boolean'],
+            'skip_config_save' => ['boolean'],
         ]);
+        $data['skip_preview'] = (bool) ($data['skip_preview'] ?? false);
+        $data['skip_config_save'] = (bool) ($data['skip_config_save'] ?? false);
 
         Device::where('is_seed', true)->update(['is_seed' => false]);
         if ($data['seed_device_id']) {
             Device::whereKey($data['seed_device_id'])->update(['is_seed' => true]);
         }
         foreach (['default_credential_id', 'ap_default_credential_id', 'poll_interval', 'discovery_interval',
-            'client_offline_minutes', 'client_retention_days'] as $key) {
+            'client_offline_minutes', 'client_retention_days', 'skip_preview', 'skip_config_save'] as $key) {
             Setting::put($key, $data[$key]);
         }
         Jobs::audit('settings.update', null, $data);

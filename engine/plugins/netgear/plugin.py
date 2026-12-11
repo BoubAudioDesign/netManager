@@ -465,6 +465,7 @@ class NetgearS350Plugin(SnmpSwitchPlugin):
         # configuration modifiée en CLI : enregistrée (sauf si l'opération était déjà un enregistrement)
         if (self.cli is not None and self.options.get("save", True) and any(c.action == "cli" for c in changes)
                 and not any(c.action == "save" for c in changes)):
+            progress.step("Enregistrement de la configuration")
             self.cli.save()
 
     # -- helpers

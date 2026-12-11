@@ -18,7 +18,7 @@ import SortTh from '../../Components/ui/SortTh.vue';
 import SectionRow from '../../Components/ui/SectionRow.vue';
 import { useCollapse } from '../../lib/useCollapse';
 import { useSort } from '../../lib/useSort';
-import { ago } from '../../lib/format';
+import { ago, clientPort, clientPortTitle, portNum } from '../../lib/format';
 import { useAutoRefresh } from '../../lib/useAutoRefresh';
 
 const props = defineProps({ clients: Array, firewalls: { type: Array, default: () => [] }, groups: { type: Array, default: () => [] } });
@@ -36,7 +36,7 @@ const sel = computed(() => props.clients.find((c) => c.id === selectedId.value) 
 const displayName = (c) => c.alias || c.known?.name || c.hostname || 'Inconnu';
 const block = reactive({ device: null, action: 'drop', input: true, busy: false });
 const portForce = ref(false);
-const portFlow = useJobFlow({ successMessage: 'Port modifié.', reloadOnly: ['clients'] });
+const portFlow = useJobFlow({ forceable: true, successMessage: 'Port modifié.', reloadOnly: ['clients'] });
 function openClient(c) {
     if (!canOperate.value) return;
     selectedId.value = c.id;
@@ -48,7 +48,7 @@ function openClient(c) {
 }
 function previewPort(up) {
     const c = sel.value;
-    portFlow.preview(() => http.put(`/devices/${c.device_id}/interfaces/${c.port.id}`, { admin_up: up, force: portForce.value, dry_run: true }));
+    portFlow.preview((dry, forced) => http.put(`/devices/${c.device_id}/interfaces/${c.port.id}`, { admin_up: up, force: portForce.value || forced, dry_run: dry }));
 }
 function unauthorize(c) {
     if (confirm(`Retirer l'autorisation de « ${c.known.name} » (${c.mac}) ?`)) router.delete(`/access/endpoints/${c.known.id}`, { preserveScroll: true });
@@ -200,7 +200,7 @@ function signalTone(s) {
                         <td class="nm-mono">{{ c.mac }}</td>
                         <td @click.stop>
                             <Link v-if="c.device" :href="`/devices/${c.device.id}`" class="hover:text-primary">{{ c.device.name }}</Link>
-                            <span class="text-muted"> · {{ c.connection === 'wifi' ? c.ssid : c.interface_name }}</span>
+                            <span class="text-muted" :title="clientPortTitle(c)"> · {{ clientPort(c) }}</span>
                             <span v-if="c.via_uplink" class="block text-xs text-muted"
                                 title="Vu sur un port montant : le client est derrière un équipement non adopté (emplacement approximatif)">
                                 derrière {{ c.behind || 'un équipement non géré' }}
@@ -226,7 +226,7 @@ function signalTone(s) {
         <div v-if="sel" class="space-y-5 text-sm">
             <p class="text-muted">
                 <span class="nm-mono">{{ sel.mac }}</span><span v-if="sel.ip"> · <span class="nm-mono">{{ sel.ip }}</span></span>
-                <span v-if="sel.device"> · {{ sel.device.name }} · {{ sel.connection === 'wifi' ? sel.ssid : sel.interface_name }}</span>
+                <span v-if="sel.device"> · {{ sel.device.name }} · <span :title="clientPortTitle(sel)">{{ clientPort(sel) }}</span></span>
             </p>
 
             <!-- Authentification réseau -->
@@ -255,8 +255,10 @@ function signalTone(s) {
                 <template v-if="sel.port">
                     <div class="flex flex-wrap items-center gap-2">
                         <Cable class="size-4 text-muted" />
-                        <span>Port <b>{{ sel.port.name }}</b> de {{ sel.device.name }}</span>
+                        <span>Port <b :title="sel.port.name">{{ portNum(sel.port) }}</b> de {{ sel.device.name }}</span>
                         <span class="text-xs text-muted">· {{ !sel.port.admin_up ? 'désactivé' : sel.port.oper_up ? 'connecté' : 'déconnecté' }}</span>
+                        <span v-if="sel.port.is_uplink" class="inline-flex items-center gap-0.5 rounded-full bg-warn/15 px-1.5 text-[11px] text-warn"
+                            title="Port montant : d'autres équipements peuvent être coupés en même temps"><AlertTriangle class="size-3" />Montant</span>
                         <div class="flex-1" />
                         <Button v-if="portFlow.state.value !== 'preview'" size="sm" :icon="sel.port.admin_up ? Power : Eye"
                             :variant="sel.port.admin_up ? 'danger' : 'primary'" :loading="portFlow.state.value === 'previewing'"
@@ -264,9 +266,6 @@ function signalTone(s) {
                             {{ sel.port.admin_up ? 'Couper le port' : 'Réactiver le port' }}
                         </Button>
                     </div>
-                    <p v-if="sel.port.is_uplink" class="flex gap-2 rounded-lg bg-warn/10 p-2 text-xs text-warn">
-                        <AlertTriangle class="size-4 shrink-0" />Port montant : d'autres équipements peuvent être coupés en même temps.
-                    </p>
                     <div v-if="portFlow.state.value === 'error'" class="space-y-2 rounded-lg bg-bad/10 p-3 text-bad">
                         <div class="flex gap-2"><AlertTriangle class="mt-0.5 size-4 shrink-0" />{{ portFlow.error.value }}</div>
                         <label v-if="portFlow.needsForce.value" class="flex items-center gap-2 text-fg">
@@ -327,18 +326,12 @@ function signalTone(s) {
                         <input v-model="block.input" type="checkbox" class="accent-[var(--nm-primary)]" />
                         Bloquer aussi l'accès au routeur lui-même (DNS, administration…)
                     </label>
-                    <p class="text-xs text-muted">
-                        La règle est ajoutée en tête des règles netManager et <strong>appliquée aussitôt</strong> sur le routeur
-                        (sauvegarde des règles avant, annulation automatique en cas d'erreur). Elle vise l'adresse IP : réservez-la
-                        (bail DHCP statique) pour qu'elle ne change pas. Règles :
-                        <Link :href="`/firewall?device=${block.device}&tab=rules`" class="text-primary hover:underline">Pare-feu</Link>.
-                    </p>
-                    <p v-if="firewalls.find((f) => f.id === block.device)?.pending" class="flex items-start gap-1.5 rounded-lg bg-warn/10 p-2 text-xs text-warn">
-                        <AlertTriangle class="mt-0.5 size-3.5 shrink-0" />
-                        D'autres modifications du pare-feu de {{ firewalls.find((f) => f.id === block.device)?.name }} sont en attente :
-                        elles seront appliquées en même temps que ce blocage.
-                    </p>
-                    <div class="flex justify-end">
+                    <div class="flex items-center justify-end gap-2">
+                        <span v-if="firewalls.find((f) => f.id === block.device)?.pending" class="inline-flex items-center gap-0.5 rounded-full bg-warn/15 px-1.5 text-[11px] text-warn"
+                            :title="`D'autres modifications du pare-feu de ${firewalls.find((f) => f.id === block.device)?.name} sont en attente : elles seront appliquées en même temps que ce blocage.`">
+                            <AlertTriangle class="size-3" />modifications en attente</span>
+                        <Link :href="`/firewall?device=${block.device}&tab=rules`" class="text-xs text-primary hover:underline"
+                            title="Règle ajoutée en tête des règles netManager et appliquée aussitôt sur le routeur (règles sauvegardées avant, annulation en cas d'erreur). Elle vise l'adresse IP : réservez-la (bail DHCP statique).">Règles du pare-feu</Link>
                         <Button size="sm" variant="danger" :icon="Ban" :loading="block.busy" :disabled="!block.device || blockedOn(sel).has(block.device)" @click="blockClient(sel)">
                             Bloquer maintenant
                         </Button>

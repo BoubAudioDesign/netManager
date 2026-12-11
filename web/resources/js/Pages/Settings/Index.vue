@@ -221,14 +221,20 @@ function deleteUser(u) {
                 :error="general.errors.client_retention_days">
                 <input v-model.number="general.client_retention_days" type="number" min="0" class="nm-input" />
             </Field>
+            <div class="sm:col-span-2">
+                <Toggle v-model="general.skip_preview" label="Appliquer sans prévisualisation"
+                    description="Pour tous les utilisateurs et partout : ports, modification groupée, PoE, VLAN, SNMP, authentification MAC, pare-feu. Les modifications partent dès le clic sur « Appliquer », sans liste des commandes à valider. Les garde-fous (port montant…) restent actifs, et les règles du pare-feu sont toujours copiées avant application." />
+            </div>
+            <div class="sm:col-span-2">
+                <Toggle v-model="general.skip_config_save" label="Ne pas enregistrer automatiquement la configuration"
+                    description="Après une modification, les switches HP (Comware, ProCurve) et Netgear n'enregistrent plus leur configuration de démarrage (save / write memory), étape la plus lente. La fiche de l'équipement signale alors « Configuration non enregistrée » : cliquez sur « Enregistrer la config », sinon les changements sont perdus au redémarrage. Sans effet sur MikroTik, qui enregistre de lui-même." />
+            </div>
             <div class="sm:col-span-2"><Button type="submit" variant="primary" :loading="general.processing">Enregistrer</Button></div>
         </form>
 
         <div v-else-if="tab === 'realtime'" class="space-y-6 p-5">
-            <p class="max-w-3xl text-sm text-muted">
-                Les équipements configurés sont interrogés en SNMP toutes les quelques secondes (état et vitesse des ports,
-                trafic, PoE, table MAC, disponibilité). Leurs traps (port connecté / déconnecté, redémarrage) déclenchent
-                une mise à jour immédiate. La collecte complète (configuration, VLAN, voisins…) devient alors moins fréquente.
+            <p class="max-w-3xl text-sm text-muted" title="État et vitesse des ports, trafic, PoE, table MAC, disponibilité ; traps (port connecté / déconnecté, redémarrage) traités aussitôt. La collecte complète (configuration, VLAN, voisins…) devient alors moins fréquente.">
+                Sondage SNMP toutes les quelques secondes et traps des équipements configurés.
             </p>
             <form class="grid max-w-3xl gap-5 sm:grid-cols-2" @submit.prevent="saveSnmp">
                 <Field label="Communauté SNMP (lecture seule)" hint="Propre à netManager ; à reconfigurer sur les équipements si elle change" :error="snmp.errors.snmp_community">
@@ -393,7 +399,7 @@ function deleteUser(u) {
     <Modal :open="credModal" :title="credEditing ? `Identifiant « ${credEditing.name} »` : 'Nouvel identifiant'" @close="credModal = false">
         <form id="cred-form" class="grid gap-4 sm:grid-cols-2" @submit.prevent="saveCred">
             <Field label="Nom" :error="cred.errors.name" class="sm:col-span-2"><input v-model="cred.name" class="nm-input" required /></Field>
-            <Field label="Utilisateur" :error="cred.errors.username"><input v-model="cred.username" class="nm-input" autocomplete="off" /></Field>
+            <Field label="Utilisateur" hint="Vide pour un équipement SNMP seul (communauté dans « Mot de passe »)" :error="cred.errors.username"><input v-model="cred.username" class="nm-input" autocomplete="off" /></Field>
             <Field label="Mot de passe" :hint="credEditing ? 'Vide : inchangé' : ''"><input v-model="cred.secret" type="password" class="nm-input" autocomplete="new-password" /></Field>
             <Field label="Communauté SNMP (facultatif)" class="sm:col-span-2"
                 :hint="credEditing?.has_snmp_community ? 'Définie — vide : inchangée' : 'Netgear S350 : utilisateur / mot de passe = compte SSH (configuration), communauté = lecture SNMP (temps réel)'">
@@ -404,7 +410,6 @@ function deleteUser(u) {
                     </label>
                 </div>
             </Field>
-            <p class="text-xs text-muted sm:col-span-2">Équipement SNMP seul (sans compte SSH) : laisser « Utilisateur » vide et mettre la communauté dans « Mot de passe » ; port vide = 161.</p>
             <Field label="Port" hint="Vide : MikroTik 8728/8729, HP 22 (SSH), SNMP 161. 23 = Telnet."><input v-model.number="cred.port" type="number" class="nm-input" /></Field>
             <div class="flex items-end pb-2"><Toggle v-model="cred.use_tls" label="TLS (API-SSL MikroTik)" /></div>
         </form>
@@ -451,9 +456,7 @@ function deleteUser(u) {
                 </div>
             </Field>
             <Field label="Description" class="sm:col-span-2"><input v-model="grp.description" class="nm-input" maxlength="255" /></Field>
-            <p class="text-xs text-muted sm:col-span-2">
-                Valeurs par défaut : pré-remplies à la création d'un membre du groupe (modifiables). Les membres existants ne sont jamais modifiés.
-            </p>
+            <div class="nm-label sm:col-span-2" title="Pré-remplies à la création d'un membre du groupe (modifiables). Les membres existants ne sont jamais modifiés.">Valeurs par défaut des nouveaux membres</div>
             <Field label="VLAN (utilisateurs et devices RADIUS)" :error="grp.errors.default_vlan_vid" class="sm:col-span-2">
                 <VlanSelect v-model="grp.default_vlan_vid" :vlans="vlans" />
             </Field>
@@ -493,7 +496,7 @@ function deleteUser(u) {
                 </button>
             </div>
             <input v-model="membersSearch" class="nm-input" placeholder="Rechercher…" />
-            <ul class="max-h-80 divide-y divide-line overflow-y-auto rounded-lg border border-line text-sm">
+            <ul title="Cocher un élément d'un autre groupe le déplace dans celui-ci. Seule l'appartenance change : VLAN, rôle, validité… restent inchangés." class="max-h-80 divide-y divide-line overflow-y-auto rounded-lg border border-line text-sm">
                 <li v-for="x in memberRows" :key="x.id">
                     <label class="flex cursor-pointer items-center gap-3 px-3 py-1.5 hover:bg-hover">
                         <input type="checkbox" class="accent-[var(--nm-primary)]" :checked="members[membersKind].includes(x.id)" @change="toggleMember(x.id)" />
@@ -505,7 +508,6 @@ function deleteUser(u) {
                 </li>
                 <li v-if="!memberRows.length" class="px-3 py-2 text-xs text-muted">Aucun élément.</li>
             </ul>
-            <p class="text-xs text-muted">Cocher un élément d'un autre groupe le déplace dans celui-ci. Seule l'appartenance change : VLAN, rôle, validité… restent inchangés.</p>
         </div>
         <template #footer>
             <Button @click="membersGroup = null">Annuler</Button>
