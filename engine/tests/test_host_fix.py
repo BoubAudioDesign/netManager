@@ -245,11 +245,12 @@ class Rec:
     """Base minimale : VLAN 2 (192.168.2.0/24) et VLAN 10 (192.168.0.0/24) routés ; clients et leur VLAN."""
     def __init__(self, vlans=None):
         self.rows, self.vlans = [], vlans or {}
+        self.subnets = {2: "192.168.2.1/24", 10: "192.168.0.1/24"}
 
     def all(self, sql, args=None):
         if "FROM vlans" in sql:
             assert "vid <> 1" in sql  # VLAN par défaut exclu
-            return [{"vid": 2, "l3": '{"address": "192.168.2.1/24"}'}, {"vid": 10, "l3": '{"address": "192.168.0.1/24"}'}]
+            return [{"vid": v, "l3": f'{{"address": "{a}"}}'} for v, a in self.subnets.items()]
         return [{"mac": m, "vlan": v} for m, v in self.vlans.items()]
 
     def run(self, sql, args=None):
@@ -352,6 +353,27 @@ def test_address_of_client_moved_to_another_vlan():
     store_addresses(db, NS(leases=[], arp=[NS(mac=mac, ip="192.168.0.21", active=True),
                                            NS(mac=mac, ip="192.168.2.17", active=True)]), NoInfra(), now)
     assert db.rows[0][1][1] == "192.168.2.17" and "online=1" in db.rows[0][0]
+
+
+def test_lease_shown_is_the_one_of_the_chosen_address():
+    """A510-IP passé du VLAN 130 au VLAN 5 : MainGW garde deux baux « bound » (dhcp-130 et dhcp-50 VOIP). La fiche
+    affiche celui de l'adresse retenue, quel que soit l'ordre des baux."""
+    from datetime import datetime
+    from types import SimpleNamespace as NS
+    from netmanager_engine.sync import lease_for, store_addresses
+    mac = "7C:2F:80:A4:C8:9C"
+    old = NS(mac=mac, ip="192.168.130.100", status="bound", hostname=None, server="dhcp-130")
+    new = NS(mac=mac, ip="192.168.50.95", status="bound", hostname=None, server="dhcp-50 VOIP")
+    for leases in ([old, new], [new, old]):
+        db = Rec({mac: 5})
+        db.subnets = {5: "192.168.50.1/24", 130: "192.168.130.1/24"}
+        chosen = store_addresses(db, NS(leases=leases, arp=[]), NoInfra(), datetime(2026, 12, 12, 0, 18))
+        assert chosen == {mac: "192.168.50.95"}
+        assert lease_for(leases, chosen[mac]) is new
+    # adresse connue gardée (aucune retenue) : un bail actif plutôt qu'un bail expiré
+    expired = NS(mac=mac, ip="192.168.130.100", status="waiting")
+    assert lease_for([expired, new], None) is new
+    assert lease_for([expired], None) is expired
 
 
 # ------------------------------------------------------------------ routeur isolé (NAT)

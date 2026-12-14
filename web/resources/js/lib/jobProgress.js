@@ -55,7 +55,7 @@ export function trackJob(id, { title } = {}) {
     let entry = entries.get(id);
     if (!entry) {
         entry = reactive({
-            id, title: title || null, type: null, device: null, dryRun: false, status: 'queued', error: null,
+            id, title: title || null, type: null, device: null, dryRun: false, status: 'queued', error: null, progress: null,
             events: [], after: 0, pinned: false, startedAt: Date.now(), finishedAt: null, closeTimer: null,
         });
         entries.set(id, entry);
@@ -72,6 +72,7 @@ export function trackJob(id, { title } = {}) {
             entry.device = job.device_name || null;
             entry.dryRun = !!job.payload?.dry_run;
             entry.status = job.status;
+            entry.progress = job.progress || null; // jauge de l'étape en cours (transfert, installation…)
             if (events.length) {
                 entry.events.push(...events);
                 if (entry.events.length > MAX_EVENTS) entry.events.splice(0, entry.events.length - MAX_EVENTS);

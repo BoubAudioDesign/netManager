@@ -9,7 +9,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
-from netmanager_engine.sdk import Change, PluginError, WifiAp, WifiClient, WifiSsid
+from netmanager_engine.sdk import Change, PluginError, WifiAccessRule, WifiAp, WifiClient, WifiSsid
 
 from .util import join_list, ros_bool, ros_quote, safe, split_list, to_int
 
@@ -68,6 +68,53 @@ def parse_gmt_offset(value: Any) -> int:
         return 0
     seconds = int(m.group(2)) * 3600 + int(m.group(3)) * 60
     return -seconds if m.group(1) == "-" else seconds
+
+
+REGEX_SPECIAL = set(".^$*+?()[]{}|\\")
+# critères d'une règle de liste d'accès autres que MAC / SSID, avec leurs valeurs par défaut (sans effet)
+ACL_DEFAULTS = {
+    "interface": {"", "any", "all"},
+    "signal-range": {"", "-120..120"},
+    "mac-address-mask": {"", "FF:FF:FF:FF:FF:FF"},
+    "time": {"", "0s-1d,sun,mon,tue,wed,thu,fri,sat"},
+}
+NO_MAC = {"", "00:00:00:00:00:00"}
+
+
+def acl_ssid(regexp: Any) -> str | None:
+    """SSID visé par une expression « ssid-regexp » : vide → None (tous les SSID) ; « MJC_TV », « ^MJC_TV$ »
+    ou « ^MJC\\_TV$ » → « MJC_TV ». Une vraie expression (joker, alternative…) est rendue telle quelle."""
+    rx = str(regexp or "")
+    if not rx:
+        return None
+    core = rx[1:] if rx.startswith("^") else rx
+    core = core[:-1] if core.endswith("$") and not core.endswith("\\$") else core
+    out, i = "", 0
+    while i < len(core):
+        ch = core[i]
+        if ch == "\\" and i + 1 < len(core):
+            out += core[i + 1]
+            i += 2
+            continue
+        if ch in REGEX_SPECIAL:
+            return rx
+        out += ch
+        i += 1
+    return out
+
+
+def acl_regexp(ssid: str) -> str:
+    return "^" + "".join("\\" + c if c in REGEX_SPECIAL else c for c in ssid) + "$"
+
+
+def acl_conditions(row: dict[str, Any]) -> dict[str, Any]:
+    return {k: row[k] for k, defaults in ACL_DEFAULTS.items()
+            if k in row and str(row[k]).upper() not in {d.upper() for d in defaults}}
+
+
+def acl_mac(row: dict[str, Any]) -> str | None:
+    mac = str(row.get("mac-address") or "").upper()
+    return None if mac in NO_MAC else mac
 
 
 def _txt(value: Any) -> str | None:
@@ -307,6 +354,95 @@ class Capsman:
             return [Change(label, SCHED, "set", diff, target_id=existing[".id"],
                            before={k: existing.get(k, "") for k in diff})]
         return [Change(label, SCHED, "add", {"name": tag, "comment": "netManager", **params})]
+
+    # ------------------------------------------------------------ liste d'accès (listes blanches / noires)
+    def acl(self) -> list[WifiAccessRule]:
+        return [WifiAccessRule(
+            remote_id=str(r.get(".id")), position=i, action=str(r.get("action") or "accept"), mac=acl_mac(r),
+            ssid=acl_ssid(r.get("ssid-regexp")), ssid_regexp=_txt(r.get("ssid-regexp")), comment=_txt(r.get("comment")),
+            disabled=ros_bool(r.get("disabled")), conditions=acl_conditions(r),
+        ) for i, r in enumerate(safe(lambda: self.ros.print(ACL), []))]
+
+    def op_acl_set(self, op: dict[str, Any]) -> list[Change]:
+        """Liste d'un SSID (ou de tous les SSID : ssid absent) amenée à l'état voulu.
+
+        default « reject » : liste blanche — les MAC listées sont autorisées, une règle générale rejette les autres
+        (placée en fin de liste). default « accept » : liste noire ou simple liste — seules les MAC listées en
+        « reject » sont refusées. Les règles portant d'autres critères (interface, horaire, signal) et le blocage
+        d'expiration d'un SSID temporaire ne sont jamais modifiés. Nouvelles règles MAC : en tête de liste (ou juste
+        avant la règle générale de la liste blanche), car la première règle qui s'applique l'emporte."""
+        ssid = op.get("ssid") or None
+        whitelist = ssid is not None and op.get("default") == "reject"
+        label = f"Liste d'accès « {ssid} »" if ssid else "Liste d'accès (tous les SSID)"
+        wanted: dict[str, dict[str, Any]] = {}
+        for e in op.get("entries") or []:
+            mac = str(e.get("mac") or "").strip().upper().replace("-", ":")
+            if not MAC_RE.fullmatch(mac):
+                raise PluginError(f"Adresse MAC invalide : {e.get('mac')}")
+            wanted[mac] = {"action": e.get("action") or ("accept" if whitelist else "reject"),
+                           "comment": str(e.get("comment") or "").strip(), "disabled": not e.get("enabled", True)}
+
+        rows = self.ros.print(ACL)
+        index = {r.get(".id"): i for i, r in enumerate(rows)}
+        scope = [r for r in rows if acl_ssid(r.get("ssid-regexp")) == ssid and not acl_conditions(r)
+                 and not str(r.get("comment") or "").startswith("nm-expire-")]
+        rx = next((r.get("ssid-regexp") for r in scope if r.get("ssid-regexp")), None) or (acl_regexp(ssid) if ssid else None)
+        catch_alls = [r for r in scope if ssid and acl_mac(r) is None and r.get("action") == "reject"]
+        removes: list[Change] = []
+        updates: list[Change] = []
+        removed: set[str] = set()
+
+        def drop(r: dict[str, Any], why: str) -> None:
+            removed.add(r[".id"])
+            removes.append(Change(f"{label} : {why}", ACL, "remove", {}, target_id=r[".id"],
+                                  before={k: v for k, v in r.items() if not k.startswith(".")}))
+
+        catch = catch_alls[0] if whitelist and catch_alls else None
+        for r in catch_alls:
+            if r is not catch:
+                drop(r, "retrait du rejet des appareils non listés")
+
+        kept: dict[str, dict[str, Any]] = {}
+        for r in scope:
+            mac = acl_mac(r)
+            if not mac:
+                continue
+            if mac not in wanted or mac in kept:
+                drop(r, f"retrait de {mac}")
+                continue
+            kept[mac] = r
+            w = wanted[mac]
+            cur = {"action": r.get("action"), "comment": str(r.get("comment") or ""), "disabled": ros_bool(r.get("disabled"))}
+            diff = {k: v for k, v in w.items() if cur[k] != v}
+            if diff:
+                what = {"accept": "autorisé", "reject": "refusé"}.get(w["action"], w["action"])
+                updates.append(Change(f"{label} : {mac} {what}" + (" (désactivé)" if w["disabled"] else ""), ACL, "set",
+                                      diff, target_id=r[".id"], before={k: cur[k] for k in diff}))
+            if catch and w["action"] == "accept" and index[r[".id"]] > index[catch[".id"]]:
+                # autorisation placée après le rejet général : sans effet tant qu'elle n'est pas remontée
+                updates.append(Change(f"{label} : {mac} remonté avant le rejet des appareils non listés", ACL, "call",
+                                      {"numbers": r[".id"], "destination": catch[".id"]}, command="move"))
+
+        anchor = catch[".id"] if catch else next((r[".id"] for r in rows if r[".id"] not in removed), None)
+        adds: list[Change] = []
+        for mac, w in wanted.items():
+            if mac in kept:
+                continue
+            params: dict[str, Any] = {"mac-address": mac, "action": w["action"]}
+            if rx:
+                params["ssid-regexp"] = rx
+            if w["comment"]:
+                params["comment"] = w["comment"]
+            if w["disabled"]:
+                params["disabled"] = True
+            if anchor:
+                params["place-before"] = anchor
+            what = {"accept": "autoriser", "reject": "refuser"}.get(w["action"], w["action"])
+            adds.append(Change(f"{label} : {what} {mac}" + (f" ({w['comment']})" if w["comment"] else ""), ACL, "add", params))
+        if whitelist and not catch:
+            adds.append(Change(f"{label} : rejet des appareils non listés (liste blanche)", ACL, "add",
+                               {"ssid-regexp": rx, "action": "reject", "comment": f"netManager : liste blanche {ssid}"}))
+        return removes + updates + adds
 
     def op_manager_enable(self, op: dict[str, Any]) -> list[Change]:
         rows = self.ros.print(MGR)

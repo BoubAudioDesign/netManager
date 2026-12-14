@@ -131,7 +131,7 @@ class DeviceController extends Controller
     {
         $busy = [];
         $jobs = NetJob::where('device_id', $device->id)->whereIn('status', ['queued', 'running'])
-            ->whereIn('type', ['apply', 'port_bounce'])->get(['id', 'type', 'status', 'payload']);
+            ->whereIn('type', ['apply', 'port_bounce', ...\App\Support\Jobs::FIRMWARE])->get(['id', 'type', 'status', 'payload']);
         foreach ($jobs as $job) {
             if ($job->payload['dry_run'] ?? false) {
                 continue;
@@ -388,8 +388,20 @@ class DeviceController extends Controller
 
     public function position(Request $request, Device $device)
     {
-        $data = $request->validate(['x' => ['required', 'numeric'], 'y' => ['required', 'numeric']]);
-        $device->update(['map_x' => $data['x'], 'map_y' => $data['y']]);
+        // parent_id : position relative à l'équipement amont (décalage), sinon absolue (équipement racine)
+        $data = $request->validate([
+            'x' => ['required', 'numeric'], 'y' => ['required', 'numeric'],
+            'parent_id' => ['nullable', 'integer', 'exists:devices,id', 'not_in:'.$device->id],
+        ]);
+        $device->update(['map_x' => $data['x'], 'map_y' => $data['y'], 'map_parent_id' => $data['parent_id'] ?? null]);
+
+        return response()->noContent();
+    }
+
+    /** Position figée à la main oubliée : l'équipement reprend sa place automatique sous son équipement amont. */
+    public function resetPosition(Device $device)
+    {
+        $device->update(['map_x' => null, 'map_y' => null, 'map_parent_id' => null]);
 
         return response()->noContent();
     }

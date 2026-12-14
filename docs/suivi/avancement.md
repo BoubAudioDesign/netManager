@@ -1,6 +1,6 @@
 # Avancement
 
-Point d'avancement. Mis à jour : 2026-12-11. Version : **0.2.12112** (`VERSION`), publiée le 11/12.
+Point d'avancement. Mis à jour : 2026-12-14. Version : **0.2.12141** (`VERSION`), publiée le 14/12.
 
 ## Réalisé
 
@@ -11,11 +11,30 @@ Point d'avancement. Mis à jour : 2026-12-11. Version : **0.2.12112** (`VERSION`
 ### Topologie
 - Carte routeur → switches → bornes, positions mémorisées, disposition automatique, liens borne ↔ borne masqués, piles de switches.
 - **09/12** : couleur des équipements connus selon leur groupe ; liste des clients dans le panneau d'un switch, avec le port quand il est connu.
+- **14/12** : positions figées relatives à l'équipement amont, sous-arbre entraîné au déplacement, retour au placement automatique depuis le panneau de l'équipement.
 
 ### Ports et PoE
 - Face avant, ports combo SFP, VLAN par défaut et VLAN actif (authentification MAC), PoE, voisins, configuration de plusieurs ports, rebond de port.
 - **09/12** : renommage du port (équipement et netManager), compteur dans les lots, indicateur « mise à jour en cours », rafraîchissement automatique à la fin d'une tâche, regroupement des commandes indépendantes sur un même port, ordre VLAN / authentification MAC corrigé, vérification après application (un refus silencieux est détecté).
 - **10/12** : contrôle de liaison (port qui ne reçoit ou n'émet rien, câble suspect) pour tous les plug-ins ; MAC distante des ports connectés ; section *Connexion* du panneau de port avec autorisation RADIUS. Authentification MAC Comware : détection et réparation des réglages globaux manquants (activation, domaine, schéma RADIUS).
+- **14/12** : cages SFP des Netgear S350 reconnues (description matérielle SNMP).
+
+### Firmware
+- **14/12** : mise à jour du firmware des HP 5130 (Comware 7) :
+  - bibliothèque d'images `.ipe` ;
+  - file dédiée du worker ;
+  - serveur TFTP intégré avec jauge ;
+  - sauvegarde préalable ;
+  - verrou de configuration ;
+  - redémarrage proposé à la fin et suivi.
+  
+  Validé sur SW-MAIN-5 : R3506P06 → R3507P18. Le transfert TFTP a été validé avec un fichier de test ; l'image était déjà sur la flash.
+- **14/12** : mise à jour des MikroTik (RouterOS 6 / 7) :
+  - téléchargement direct par l'équipement (canal au choix) ou paquets `.npk` de la bibliothèque en TFTP, paquets complémentaires compris ;
+  - sauvegarde `.backup` et copie de la configuration, rétrogradation, RouterBOOT (second redémarrage) ;
+  - recherche de mise à jour sans modification (`firmware_check`), « À jour » / « … disponible ».
+  
+  Validé sur AP Salle BLP (cAP ac) en téléchargement direct : RouterOS 7.23.2 → 7.25.3 (retour en 175 s), puis RouterBOOT 6.48.7 → 7.25.3 (second redémarrage, 43 s). Reste à essayer sur un équipement réel : la méthode manuelle (paquets de la bibliothèque en TFTP) et la rétrogradation.
 
 ### Plug-ins
 - `mikrotik` (bridge ROS 7, CRS1xx, CAPsMAN), `comware` (HP 5130), `procurve` (HP 2510G), `netgear` (S350 : SNMP en lecture, SSH en écriture), `snmp` générique.
@@ -34,6 +53,7 @@ Point d'avancement. Mis à jour : 2026-12-11. Version : **0.2.12112** (`VERSION`
 
 ### Wifi
 - SSID dédoublonnés, SSID temporaires, adoption des bornes, QR code de connexion.
+- **14/12** : listes blanches / noires par SSID et règles communes à tous les SSID (liste d'accès CAPsMAN) ; SSID classés par routeur contrôleur, sections repliables mémorisées.
 
 ### Authentification réseau
 - Endpoints, utilisateurs réseau, groupes d'accès avec couleur et périmètre.
@@ -55,6 +75,7 @@ Point d'avancement. Mis à jour : 2026-12-11. Version : **0.2.12112** (`VERSION`
 - **11/12** : modification de port sans relecture complète de l'équipement en fin de tâche (environ 11 s de moins sur un HP 5130).
 
 ## En cours
+- **Guide utilisateur** : chapitres 0 à 15 rédigés ([docs/utilisateur](../utilisateur/README.md)), PDF généré. Reste les captures d'écran signalées dans chaque chapitre.
 - **Mesure de la lenteur des applications** : les temps (planification, envoi, vérification, enregistrement, synchronisation) sont enregistrés. Reste à mesurer sur la prochaine application réelle pour savoir si l'enregistrement ou la synchronisation dominent.
 - **Phase 7 (routeur)** : NAT, restauration d'une sauvegarde du pare-feu, adresses IP, interfaces VLAN, routes, DHCP par VLAN, baux statiques, DNS local, QoS. Voir [feuille-de-route](feuille-de-route.md).
 

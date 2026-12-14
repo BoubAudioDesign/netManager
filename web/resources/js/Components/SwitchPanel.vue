@@ -57,7 +57,8 @@ function tooltip(p) {
 <template>
     <div class="overflow-x-auto">
         <div class="inline-flex items-center gap-4 rounded-xl border border-line bg-surface-2 p-3">
-            <div v-for="(group, gi) in [copper, fiber].filter((g) => g.length)" :key="gi" class="flex flex-col gap-1.5">
+            <div v-for="(group, gi) in [copper, fiber].filter((g) => g.length)" :key="gi" class="relative flex flex-col gap-1.5">
+                <span v-if="group === fiber && !compact" class="absolute -top-3 left-0 right-0 text-center text-[8px] font-semibold uppercase leading-none tracking-wider text-muted">SFP</span>
                 <div v-for="(row, ri) in rows(group)" :key="ri" class="flex gap-1.5">
                     <button
                         v-for="p in row"
@@ -65,15 +66,16 @@ function tooltip(p) {
                         type="button"
                         :title="tooltip(p)"
                         :class="[
-                            'relative grid place-items-center rounded-md border-2 text-[10px] font-semibold tabular-nums transition',
+                            'relative grid place-items-center border-2 text-[10px] font-semibold tabular-nums transition',
                             compact ? 'h-7 w-8' : 'h-9 w-10',
-                            ['sfp', 'sfp-plus'].includes(p.type) ? 'rounded-sm' : '',
+                            isFiber(p) ? 'rounded-none' : 'rounded-md',
                             color(p),
                             selected === p.name ? 'ring-2 ring-primary ring-offset-2 ring-offset-surface-2' : 'hover:brightness-110',
                             busy?.[p.name] && selected !== p.name ? 'ring-2 ring-warn ring-offset-1 ring-offset-surface-2 animate-pulse' : '',
                         ]"
                         @click="emit('select', p)"
                     >
+                        <span v-if="isFiber(p)" class="pointer-events-none absolute inset-1 border border-current opacity-40" />
                         {{ portNum(p) }}
                         <span v-if="isFiber(p) && !fiber.includes(p)" class="absolute -bottom-1.5 rounded bg-surface px-0.5 text-[7px] leading-tight text-muted"
                             title="Port combo : module SFP inséré">SFP</span>
@@ -91,6 +93,7 @@ function tooltip(p) {
             <span class="flex items-center gap-1"><i class="size-2.5 rounded-sm bg-[var(--nm-port-100)]" /> 10/100</span>
             <span class="flex items-center gap-1"><i class="size-2.5 rounded-sm bg-[var(--nm-port-off)]" /> Déconnecté</span>
             <span class="flex items-center gap-1"><i class="size-2.5 rounded-sm border border-dashed border-muted" /> Désactivé</span>
+            <span class="flex items-center gap-1"><i class="grid size-2.5 place-items-center border border-muted"><i class="size-1.5 border border-muted/60" /></i> SFP</span>
             <span class="flex items-center gap-1"><Zap class="size-3 text-warn" /> PoE</span>
             <span class="flex items-center gap-1"><ArrowUp class="size-3 text-primary" /> Montant</span>
         </div>

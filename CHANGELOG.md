@@ -2,6 +2,19 @@
 
 Une entrée par commit, la plus récente en haut, ajoutée **dans le commit lui-même** : date, version (`VERSION`) et résumé de ce que le commit apporte. Le détail de chaque version (cas d'origine, tables, opérations) se trouve dans le [journal des versions](docs/suivi/journal-des-versions.md). Règle : [conventions générales](docs/conventions/general.md#commits).
 
+## 2026-12-14 — 0.2.12141
+- Firmware (nouveau menu) :
+  - HP 5130 (Comware 7) : bibliothèque d'images `.ipe`, mise à jour dans une file dédiée du worker (save force, place sur la flash, transfert TFTP avec jauge, `boot-loader`), redémarrage proposé et suivi jusqu'au contrôle de la version ;
+  - MikroTik (RouterOS 6 / 7) : téléchargement direct sur un canal ou paquets `.npk` de la bibliothèque en TFTP (paquets complémentaires compris), rétrogradation, RouterBOOT, recherche de mise à jour ;
+  - serveur TFTP intégré au worker, verrou de configuration pendant la mise à jour, indication « À jour » / « … disponible » ;
+  - validé sur SW-MAIN-5 (R3506P06 → R3507P18) et AP Salle BLP (7.23.2 → 7.25.3, RouterBOOT 6.48.7 → 7.25.3).
+- Jauge d'avancement générique dans la fenêtre de suivi des tâches (`net_jobs.progress`).
+- Wifi : listes blanches / noires par SSID (liste d'accès CAPsMAN), SSID classés par contrôleur en sections repliables.
+- Carte : positions relatives à l'équipement amont, déplacement du sous-arbre, bouton « Position auto ».
+- Netgear S350 : cages SFP reconnues et dessinées à part sur la face avant.
+- Correctifs : redémarrage de port après changement de VLAN d'un appareil non situé (port RADIUS), bail affiché pour un client à deux baux.
+- Guide utilisateur (`docs/utilisateur/`, PDF compris).
+
 ## 2026-12-11 — 0.2.12112
 - Ports :
   - seul le numéro du port est affiché (nom complet au survol) ;

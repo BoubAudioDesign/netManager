@@ -145,6 +145,22 @@ class WifiSsid:
 
 
 @dataclass
+class WifiAccessRule:
+    """Règle de la liste d'accès wifi du contrôleur, dans l'ordre du routeur (la première qui s'applique gagne).
+    ssid : SSID visé (None : tous) ; mac : None pour une règle générale (rejet de tous les autres appareils) ;
+    conditions : critères supplémentaires (interface, horaire, signal…) — règle laissée telle quelle par netManager."""
+    remote_id: str
+    position: int
+    action: str
+    mac: str | None = None
+    ssid: str | None = None
+    ssid_regexp: str | None = None
+    comment: str | None = None
+    disabled: bool = False
+    conditions: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
 class DeviceState:
     facts: DeviceFacts
     interfaces: list[Interface] = field(default_factory=list)
@@ -159,6 +175,7 @@ class DeviceState:
     wifi_aps: list[WifiAp] = field(default_factory=list)
     wifi_clients: list[WifiClient] = field(default_factory=list)
     wifi_ssids: list[WifiSsid] = field(default_factory=list)
+    wifi_acl: list[WifiAccessRule] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

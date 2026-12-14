@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue';
 import { Head, Link, router, usePage } from '@inertiajs/vue3';
-import { Activity, AlertTriangle, ArrowUp, ChevronLeft, Loader2, Download, FileText, Pencil, PlugZap, Plus, RefreshCw, Save, ScrollText, ShieldCheck, SlidersHorizontal, Trash2, Zap } from 'lucide-vue-next';
+import { Activity, AlertTriangle, ArrowUp, ChevronLeft, HardDriveDownload, Loader2, Download, FileText, Pencil, PlugZap, Plus, RefreshCw, Save, ScrollText, ShieldCheck, SlidersHorizontal, Trash2, Zap } from 'lucide-vue-next';
 import Card from '../../Components/ui/Card.vue';
 import Button from '../../Components/ui/Button.vue';
 import Badge from '../../Components/ui/Badge.vue';
@@ -184,6 +184,9 @@ function remove() {
                         <span>{{ device.vendor }} {{ device.model || ROLE_LABELS[device.role] }}</span>
                         <span class="nm-mono">{{ device.host }}</span>
                         <span v-if="device.os_version">{{ device.plugin === 'mikrotik' ? 'RouterOS ' : 'Version ' }}{{ device.os_version }}</span>
+                        <Link v-if="device.facts.firmware_pending" href="/firmware" class="inline-flex items-center gap-1 text-warn hover:underline"
+                            :title="`${device.facts.firmware_pending.release} installée, active au prochain redémarrage (page Firmware)`">
+                            <HardDriveDownload class="size-3.5" /> Redémarrage requis ({{ device.facts.firmware_pending.release }})</Link>
                         <span>Uptime {{ uptime(device.uptime_seconds) }}</span>
                         <span>Synchro {{ ago(device.last_sync_at) }}</span>
                         <button v-if="device.snmp_state === 'ok'" type="button" class="inline-flex items-center gap-1 text-ok" :title="`Sondage SNMP ${ago(device.snmp_polled_at)}`" @click="tab = 'info'"><Activity class="size-3.5" /> Temps réel</button>
@@ -203,6 +206,8 @@ function remove() {
                         title="Exporter la configuration et la télécharger (conservée dans netManager)">Exporter la config</Button>
                     <Button v-if="canOperate && hasLiveLog(device)" :icon="ScrollText" title="Journal de l'équipement en temps réel, dans une nouvelle fenêtre"
                         @click="openDeviceLog(device)">Journal en direct</Button>
+                    <Link v-if="canOperate && device.facts.firmware_upgrade" :href="`/firmware?device=${device.id}`">
+                        <Button :icon="HardDriveDownload" title="Mettre à jour le firmware (page Firmware)">Firmware</Button></Link>
                     <Button v-if="canOperate && device.plugin" :icon="PlugZap" :loading="busy" @click="test">Tester</Button>
                     <Button v-if="canOperate && device.plugin" variant="primary" :icon="RefreshCw" :loading="busy" @click="sync">Synchroniser</Button>
                     <Button v-if="role === 'admin'" :icon="Pencil" @click="editing = true">Modifier</Button>

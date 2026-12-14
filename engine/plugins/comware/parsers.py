@@ -398,3 +398,58 @@ def parse_version(text: str) -> dict[str, Any]:
     low = (text or "").lower()
     info["vendor"] = "3Com" if "3com" in low else "HPE" if ("hpe" in low or "hewlett" in low or "hp " in low) else "H3C"
     return info
+
+
+# ------------------------------------------------------------------ firmware
+RELEASE_RE = re.compile(r"R(\d{4}(?:P\d{2})?)", re.I)
+DIR_ROW_RE = re.compile(r"^\s*\d+\s+([-drwx]{4})\s+(\d+|-)\s+\w{3}\s+\d{1,2}\s+\d{4}\s+[\d:]+\s+(\S+)\s*$", re.M)
+
+
+def release_of(text: str | None) -> str | None:
+    """« 7.1.070 R3507P18 », « 5130EI-CMW710-R3507P18.ipe », « …-system-r3507p18.bin » → « R3507P18 »."""
+    m = RELEASE_RE.search(text or "")
+    return f"R{m.group(1).upper()}" if m else None
+
+
+def ipe_info(filename: str) -> dict[str, Any]:
+    """Nom d'une image IPE HPE/H3C : « 5130EI-CMW710-R3507P18.ipe » → famille 5130EI, Comware 7, R3507P18."""
+    base = filename.rsplit("/", 1)[-1]
+    m = re.match(r"^(\w+?)-CMW(\d)", base, re.I)
+    return {"family": m.group(1).upper() if m else None, "comware": int(m.group(2)) if m else None,
+            "release": release_of(base)}
+
+
+def family_of_model(model: str | None) -> str | None:
+    """Modèle lu sur le switch → famille des images : « 5130 48G PoE+ 4SFP+ EI » → « 5130EI »."""
+    m = re.search(r"\b(\d{4})\b.*?\b(EI|HI|SI|LI)\b", model or "", re.I)
+    return (m.group(1) + m.group(2)).upper() if m else None
+
+
+def parse_dir(text: str) -> dict[str, Any]:
+    """`dir` : fichiers à la racine de la flash {nom: taille} (dossiers exclus) et place libre, en octets."""
+    files = {name: int(size) for perm, size, name in DIR_ROW_RE.findall(text or "") if not perm.startswith("d")}
+    out: dict[str, Any] = {"files": files, "total": None, "free": None}
+    if m := re.search(r"([\d,]+)\s*KB total\s*\(([\d,]+)\s*KB free\)", text or "", re.I):
+        out["total"] = int(m.group(1).replace(",", "")) * 1024
+        out["free"] = int(m.group(2).replace(",", "")) * 1024
+    return out
+
+
+def parse_boot_loader(text: str) -> dict[str, list[str]]:
+    """`display boot-loader` → images {current, main, backup} (noms de fichier sans « flash:/ », tous membres)."""
+    out: dict[str, list[str]] = {"current": [], "main": [], "backup": []}
+    section = None
+    for line in (text or "").splitlines():
+        low = line.strip().lower()
+        if low.startswith("current software images"):
+            section = "current"
+        elif low.startswith("main startup software images"):
+            section = "main"
+        elif low.startswith("backup startup software images"):
+            section = "backup"
+        elif low.startswith("software images on"):
+            section = None
+        elif section and (m := re.match(r"^\s*(?:slot\d+#)?\w+:/(\S+)\s*$", line, re.I)):
+            if m.group(1) not in out[section]:
+                out[section].append(m.group(1))
+    return out

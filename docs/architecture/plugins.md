@@ -23,7 +23,7 @@ Champs : `name`, `version`, `api_version`, `description`, `entrypoint`, `vendors
 | `mikrotik` | RB4011 (ROS 7), CRS118 (ROS 6), cAP via CAPsMAN | API RouterOS (8728 / 8729) | Pilotes bridge et CRS1xx ; pare-feu ; L3 et DHCP des VLAN ; CAPsMAN ; règles de NAT source relevées (`facts.extra.nat`) |
 | `comware` | HP 5130 (Comware 7), base commune avec 3Com 4500 | SSH (CLI) | Relecture après application ; authentification MAC incompatible avec un trunk ; `tagged_vlans` d'un trunk = liste `port trunk permit vlan` exacte, PVID compris s'il y figure (`facts.extra.trunk_permit_list`), appliquée telle quelle par `port.set_trunk` |
 | `procurve` | HP 2510G-24 | SSH, SNMP | Nom de port (`interface n name`) |
-| `netgear` | S350 | SSH CLI : configuration (VLAN, PVID, noms, PoE coupé, voisins LLDP), écriture relue avant enregistrement ; SNMP : état de fonctionnement, sondage, traps ([décision 0006](../decisions/0006-netgear-cli-reference.md)) | Voisins LLDP sans adresse IP ; trunk à PVID taggé possible (`trunk_tagged_pvid`) ; sans compte SSH, tout en SNMP et topologie par table MAC seulement |
+| `netgear` | S350 | SSH CLI : configuration (VLAN, PVID, noms, PoE coupé, voisins LLDP), écriture relue avant enregistrement ; SNMP : état de fonctionnement, sondage, traps ([décision 0006](../decisions/0006-netgear-cli-reference.md)) ; cages SFP déduites de la description matérielle ENTITY-MIB (« … with 2 SFP Ports » → derniers ports), le type de média n'étant exposé ni dans `ifDescr` ni en MAU-MIB | Voisins LLDP sans adresse IP ; trunk à PVID taggé possible (`trunk_tagged_pvid`) ; sans compte SSH, tout en SNMP et topologie par table MAC seulement |
 | `snmp` | Tout équipement SNMP | SNMP (lecture) | Repli pour les équipements inconnus |
 
 ## Capacités
@@ -40,8 +40,49 @@ Les messages s'affichent en direct dans la fenêtre de suivi de l'interface. Dé
 (description + commande), planification, vérification, enregistrement, annulation, et les transports (lectures RouterOS,
 commandes CLI, tables SNMP). Hors tâche (tests, API), les appels ne font rien.
 
+Jauge : `progress.gauge(libellé, fait, total, text=…)` met à jour la barre d'avancement de l'étape en cours (colonne
+`net_jobs.progress`, au plus une écriture par seconde) ; `total=None` pour une durée inconnue, `progress.gauge(None)` l'efface.
+
+## Mise à jour du firmware
+Méthodes facultatives d'un plug-in, appelées par `netmanager_engine/firmware.py` (tâches `firmware_upgrade` et
+`firmware_reboot`, [décision 0008](../decisions/0008-tftp-integre-file-firmware.md)) :
+
+| Méthode | Rôle |
+|---|---|
+| `firmware_status()` | `{version, release, family, model, boot: {current, main, backup}, files: {nom: taille}, free, total}` |
+| `firmware_save()` | Enregistrement de la configuration (Comware : `save force`) |
+| `firmware_fetch(serveur, nom, timeout, tick, on_output)` | L'équipement télécharge l'image depuis le serveur TFTP intégré |
+| `firmware_install(nom, timeout, tick, on_output)` | Image de démarrage principale (Comware : `boot-loader file flash:/X.ipe all main`) |
+| `firmware_delete(nom)` | Suppression d'un fichier de la flash |
+| `firmware_reboot()` | Redémarrage (la configuration vient d'être enregistrée) |
+
+Implémentées par `comware` (Comware 7, `facts.extra.firmware_upgrade`). Les commandes longues ou à confirmation
+passent par `NetmikoSession.interact(commande, réponses, timeout, on_output, tick, disconnect_ok)` : sortie lue au fil
+de l'eau, questions `[Y/N]` répondues d'après une liste d'expressions régulières, fin au retour de l'invite ou à la
+coupure de session (redémarrage).
+
+`mikrotik` (`plugins/mikrotik/upgrade.py`, classe `RouterOsFirmware`) déclare `firmware_kind = "routeros"` : le
+déroulé est alors celui de `netmanager_engine/firmware_routeros.py` (pas d'installation séparée, paquets installés au
+redémarrage). Méthodes propres :
+
+| Méthode | Rôle |
+|---|---|
+| `firmware_status()` | `{version, release, major, model, family (architecture des .npk), packages, extras, files, file_ids, ram_root, free, free_memory, channel, latest, routerboot: {current, upgrade}}` |
+| `firmware_save(nom)` | `/system backup save` |
+| `firmware_check(canal, tick)` | `/system package update check-for-updates` (le canal n'est changé que s'il est donné) |
+| `firmware_download(on_status, tick)` | `/system package update download`, pourcentage suivi |
+| `firmware_fetch(…)` | `/tool fetch mode=tftp` depuis le serveur TFTP intégré |
+| `firmware_reboot(downgrade=False)` | `/system reboot` ou `/system package downgrade` |
+| `routerboot_upgrade()` | `/system routerboard upgrade` |
+| `mgmt_port()` | Port API suivi pendant le redémarrage (8728 / 8729) |
+
+Les commandes longues passent par `LibrouterosClient.stream(chemin, commande, on_reply, tick, timeout)` : chaque
+réponse intermédiaire de l'API est transmise dès réception (librouteros ne les rend qu'à la fin).
+Nouveaux `facts.extra` du plug-in : `npk_arch`, `ros_packages` (paquets à mettre à jour avec routeros),
+`routerboot_upgrade`, `firmware_upgrade`.
+
 ## Informations de l'équipement (`facts.extra`)
-Indicateurs lus par l'interface : `mac_auth_supported`, `mac_auth_multi_vlan_supported`, `snmp_configurable`, `config_save`, `poe`…
+Indicateurs lus par l'interface : `mac_auth_supported`, `mac_auth_multi_vlan_supported`, `snmp_configurable`, `config_save`, `poe`, `firmware_upgrade`…
 `mac_auth_issue` : message (ou `None`) quand des ports sont en authentification MAC mais que des réglages globaux manquent
 sur l'équipement ; l'interface affiche alors une alerte et propose l'opération `mac_auth.ensure` (implémentée par `comware`).
 

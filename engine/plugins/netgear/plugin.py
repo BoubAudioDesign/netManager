@@ -27,8 +27,9 @@ from netmanager_engine.sdk import Change, ConnectionInfo, DeviceFacts, DeviceUnr
 from netmanager_engine.sdk import progress
 from netmanager_engine.sdk.cli import infra_vendor, norm_mac
 from netmanager_engine.sdk.models import Interface, Neighbor
-from netmanager_engine.sdk.snmp import PysnmpSession, SnmpSession, SnmpSwitchPlugin, SwitchModel, VlanRow
+from netmanager_engine.sdk.snmp import PysnmpSession, SnmpSession, SnmpSwitchPlugin, SwitchModel, VlanRow, text
 
+SFP_COUNT_RE = re.compile(r"\bwith (\d+) SFP\+? Ports?\b", re.I)
 MODEL_RE = re.compile(r"\b((?:GS|GC|MS|XS|JGS)\d{3}[A-Z]*(?:v\d)?)\b")
 PROMPT_RE = re.compile(r"(?:^|\n)[\w.\-]+(?:\([\w\-]+\))?# ?$")
 ERROR_RE = re.compile(r"^(Unknown command|Bad parameter.*|Invalid.*|Incomplete.*|Error.*|.*[Ff]ail(ed|ure).*|%.*)$", re.M)
@@ -356,9 +357,23 @@ class NetgearS350Plugin(SnmpSwitchPlugin):
         m = SwitchModel(names, bp_to_if, {}, {}, 0)
         return self.cli_config().port(self._key(m.bp_of(name), self._lag_bps(names, bp_to_if)))
 
+    def sfp_count(self) -> int:
+        """Nombre de cages SFP d'après la description matérielle (ENTITY-MIB), ex. « … Smart Managed Pro Switch
+        with 2 SFP Ports » (GS310TP) : ces firmwares ne donnent le type de port ni dans ifDescr ni en MAU-MIB."""
+        for v in self.w("entDescr").values():
+            if m := SFP_COUNT_RE.search(text(v)):
+                return int(m.group(1))
+        return 0
+
     def interfaces(self) -> list[Interface]:
-        """État de fonctionnement en SNMP ; nom, activation et PoE coupé d'après la configuration CLI."""
+        """État de fonctionnement en SNMP ; nom, activation et PoE coupé d'après la configuration CLI.
+        Les cages SFP (toujours les derniers ports de la façade sur ces modèles) sont typées « sfp »."""
         out = super().interfaces()
+        ports = [i for i in out if i.physical]
+        if n := min(self.sfp_count(), len(ports)):
+            for i in ports[-n:]:
+                if i.type == "ether":
+                    i.type = "sfp"
         if self.cli is None:
             return out
         for i in out:

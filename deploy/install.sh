@@ -17,6 +17,9 @@ step "Utilisateur système et répertoires"
 id netmanager >/dev/null 2>&1 || useradd --system --home-dir "$APP" --shell /usr/sbin/nologin netmanager
 mkdir -p "$APP"/web/storage/{app,logs} "$APP"/web/storage/framework/{cache/data,sessions,views} "$APP"/web/bootstrap/cache
 install -d -m 750 -o root -g netmanager "$ETC"
+# images de firmware : déposées par le site (www-data), lues par le worker (groupe netmanager)
+install -d -m 755 /var/lib/netmanager
+install -d -m 2750 -o www-data -g netmanager /var/lib/netmanager/firmware
 
 step "Secrets"
 if [ ! -f "$ETC/secrets" ]; then

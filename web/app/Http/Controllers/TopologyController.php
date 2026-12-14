@@ -14,7 +14,7 @@ class TopologyController extends Controller
     public function index()
     {
         $devices = Device::where('adoption_state', '!=', 'ignored')
-            ->get(['id', 'name', 'role', 'status', 'model', 'host', 'adoption_state', 'is_seed', 'map_x', 'map_y', 'managed_by_device_id']);
+            ->get(['id', 'name', 'role', 'status', 'model', 'host', 'adoption_state', 'is_seed', 'map_x', 'map_y', 'map_parent_id', 'managed_by_device_id']);
         $ids = $devices->pluck('id')->all();
 
         $links = $this->physicalLinks($devices, $ids);
@@ -325,17 +325,25 @@ class TopologyController extends Controller
         return null;
     }
 
-    /** Positions de la carte enregistrées en une fois (réorganisation automatique). */
+    /**
+     * Positions de la carte enregistrées en une fois (réorganisation automatique, conversion des anciennes
+     * positions absolues). x / y vides : placement automatique ; parent_id : position relative à cet équipement.
+     */
     public function positions(Request $request)
     {
         $data = $request->validate([
             'positions' => ['required', 'array', 'max:2000'],
             'positions.*.id' => ['required', 'integer'],
-            'positions.*.x' => ['required', 'numeric'],
-            'positions.*.y' => ['required', 'numeric'],
+            'positions.*.x' => ['nullable', 'numeric'],
+            'positions.*.y' => ['nullable', 'numeric'],
+            'positions.*.parent_id' => ['nullable', 'integer'],
         ]);
         foreach ($data['positions'] as $p) {
-            Device::whereKey($p['id'])->update(['map_x' => $p['x'], 'map_y' => $p['y']]);
+            $auto = ! isset($p['x'], $p['y']);
+            Device::whereKey($p['id'])->update([
+                'map_x' => $auto ? null : $p['x'], 'map_y' => $auto ? null : $p['y'],
+                'map_parent_id' => $auto || ($p['parent_id'] ?? null) === $p['id'] ? null : ($p['parent_id'] ?? null),
+            ]);
         }
 
         return response()->noContent();

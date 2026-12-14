@@ -98,6 +98,16 @@ def find_device(db: Database, *, mac: str | None = None, host: str | None = None
     return None
 
 
+def store_wifi_acl(db: Database, did: int, rules: list, now: datetime) -> None:
+    """Image de la liste d'accès wifi du contrôleur (listes blanches / noires), remplacée à chaque collecte."""
+    db.run("DELETE FROM wifi_access_rules WHERE controller_device_id=%s", (did,))
+    for r in rules:
+        db.run("INSERT INTO wifi_access_rules (controller_device_id, remote_id, position, action, mac, ssid, ssid_regexp, "
+               "comment, disabled, conditions, synced_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+               (did, r.remote_id, r.position, r.action, r.mac, r.ssid, r.ssid_regexp, r.comment, 1 if r.disabled else 0,
+                jdump(r.conditions) if r.conditions else None, now))
+
+
 def _is_local_cap(address: str | None) -> bool:
     try:
         ip = ipaddress.ip_address((address or "").split("%")[0].split("/")[0])
@@ -338,21 +348,23 @@ def _in_net(ip: str | None, net: Any) -> bool:
         return False
 
 
-def store_addresses(db: Database, state: DeviceState, infra: "InfraMacs", now: datetime) -> None:
+def store_addresses(db: Database, state: DeviceState, infra: "InfraMacs", now: datetime) -> dict[str, str]:
     """Adresses IP / noms : ARP et baux DHCP. Seule une entrée ARP active prouve la présence du client ; un bail
     DHCP reste valide des heures après son départ et ne le remet jamais « en ligne ».
     Plusieurs adresses pour une même MAC (appareil changé de VLAN, entrée ARP périmée de l'ancien) : ARP actif, puis
     bail actif, puis ARP périmé ; à rang égal, l'adresse du sous-réseau du VLAN où le client est vu. Une adresse non
-    prouvée (bail, ARP périmé) hors du sous-réseau de ce VLAN n'est pas retenue : c'est une ancienne adresse."""
+    prouvée (bail, ARP périmé) hors du sous-réseau de ce VLAN n'est pas retenue : c'est une ancienne adresse.
+    Renvoie l'adresse retenue pour chaque MAC (absente quand l'adresse connue est gardée)."""
     hostnames = {lease.mac: lease.hostname for lease in state.leases if lease.hostname}
     cands: dict[str, list[tuple[int, str]]] = {}
+    chosen: dict[str, str] = {}
     for lease in state.leases:
         if (lease.status or "bound") == "bound":
             cands.setdefault(lease.mac, []).append((2, lease.ip))
     for a in state.arp:
         cands.setdefault(a.mac, []).append((3 if a.active else 1, a.ip))
     if not cands:
-        return
+        return chosen
     subnets = vlan_subnets(db)
     vlans = {r["mac"]: r["vlan"] for r in db.all("SELECT mac, vlan FROM clients WHERE vlan IS NOT NULL")}
     for mac, found in cands.items():
@@ -361,6 +373,7 @@ def store_addresses(db: Database, state: DeviceState, infra: "InfraMacs", now: d
         net = subnets.get(vlans.get(mac))
         rank, ip = max(found, key=lambda c: (c[0], _in_net(c[1], net)))
         if rank == 3:
+            chosen[mac] = ip
             db.run(
                 "INSERT INTO clients (mac, ip, hostname, connection, online, first_seen_at, last_seen_at) "
                 "VALUES (%s,%s,%s,'unknown',1,%s,%s) ON DUPLICATE KEY UPDATE ip=VALUES(ip), "
@@ -372,12 +385,23 @@ def store_addresses(db: Database, state: DeviceState, infra: "InfraMacs", now: d
         # « vu le » reste vide (sinon la découverte le croirait présent et reproposerait un équipement retiré)
         keep = net is not None and not _in_net(ip, net)  # ancienne adresse d'un autre VLAN : ignorée
         update_ip = "ip=ip" if keep else ("ip=VALUES(ip)" if rank == 2 else "ip=COALESCE(ip, VALUES(ip))")
+        if not keep:
+            chosen[mac] = ip
         db.run(
             "INSERT INTO clients (mac, ip, hostname, connection, online, first_seen_at, last_seen_at) "
             f"VALUES (%s,%s,%s,'unknown',0,%s,NULL) ON DUPLICATE KEY UPDATE {update_ip}, "
             "hostname=COALESCE(VALUES(hostname), hostname)",
             (mac, ip, hostnames.get(mac), now),
         )
+    return chosen
+
+
+def lease_for(leases: list, ip: str | None):
+    """Bail affiché sur la fiche d'un client qui en a plusieurs (appareil changé de VLAN : l'ancien bail reste
+    « bound » jusqu'à son échéance) : celui de l'adresse retenue, sinon un bail actif, sinon le premier."""
+    return (next((lease for lease in leases if ip and lease.ip == ip), None)
+            or next((lease for lease in leases if (lease.status or "bound") == "bound"), None)
+            or leases[0])
 
 
 PORT_SHORT_RE = re.compile(r"^(?:g|gi|ge|port\s*)?(\d+)$", re.IGNORECASE)
@@ -562,6 +586,10 @@ def store_state(db: Database, device: dict[str, Any], state: DeviceState, now: d
                  "identity": facts.identity, "os_major": facts.os_major, "driver": facts.driver,
                  "wan_interface": state.wan_interface, "capsman": state.capsman,
                  "addresses": [a.address + (f" ({a.interface})" if a.interface else "") for a in state.addresses]}
+    pending = new_facts.get("firmware_pending")
+    if isinstance(pending, dict) and pending.get("release") and re.search(
+            rf"(?<![\w.]){re.escape(str(pending['release']))}(?![\w.])", facts.os_version or "", re.I):
+        new_facts["firmware_pending"] = None  # nouvelle version en service : plus de redémarrage requis
     name = device["name"]
     if (not name or name == device.get("host")) and facts.identity:
         name = facts.identity
@@ -793,6 +821,7 @@ def store_state(db: Database, device: dict[str, Any], state: DeviceState, now: d
                     "(%s,%s,%s,%s,%s,%s,1,%s,0,'active',%s,%s,%s)",
                     (s.name, s.ssid, s.security, secret, s.vlan, did, s.hidden, s.name, now, now),
                 )
+        store_wifi_acl(db, did, state.wifi_acl, now)
 
     # --- 6. clients ------------------------------------------------------------
     ssid_vlan = {s.ssid: s.vlan for s in state.wifi_ssids}
@@ -847,10 +876,15 @@ def store_state(db: Database, device: dict[str, Any], state: DeviceState, now: d
         if record_wired(db, m.mac, now, did, m.interface, vlan, via_uplink, m.interface in to_root):
             summary["clients"] += 1
 
-    store_addresses(db, state, infra, now)
+    chosen = store_addresses(db, state, infra, now)
 
-    # informations du bail DHCP (classe annoncée par le client, bail statique…) : fiche détail du client
+    # informations du bail DHCP (classe annoncée par le client, bail statique…) : fiche détail du client ;
+    # plusieurs baux pour une MAC : celui de l'adresse retenue (avant : le dernier listé par le routeur)
+    by_mac: dict[str, list] = {}
     for lease in state.leases:
+        by_mac.setdefault(lease.mac, []).append(lease)
+    for mac, leases in by_mac.items():
+        lease = lease_for(leases, chosen.get(mac))
         info = {k: v for k, v in {
             "ip": lease.ip, "status": lease.status, "class_id": lease.class_id, "client_id": lease.client_id,
             "server": lease.server, "static": None if lease.dynamic is None else not lease.dynamic,

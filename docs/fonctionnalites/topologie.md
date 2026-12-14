@@ -1,14 +1,21 @@
 # Topologie
 
-Pour les opérateurs. Mis à jour : 2026-12-10.
+Pour les opérateurs. Mis à jour : 2026-12-14.
 
 ## Ce que fait la fonction
 Carte interactive : routeur → switches → bornes → clients. Les liens sont déduits des voisins LLDP / MNDP. Un équipement sans aucun lien LLDP (switch muet, ou branché derrière un switch non adopté) est rattaché d'après la table MAC, en **pointillés**, avec la mention « table MAC ». On retient le port qui voit ses adresses MAC avec le moins d'autres équipements derrière lui, donc le plus proche. Si ce port mène par LLDP à un équipement qui ne voit pas lui-même ces adresses (non adopté, non collecté), l'équipement est placé derrière celui-ci. Exemple : BAD-8-01, vu par MainGW sur ether3-DMZ, est relié à SW-DMZ (« vu par MainGW ether3-DMZ ↔ GigabitEthernet4 · table MAC »). Le lien est en trait plein quand il est sûr : le port observateur ne voit que cet équipement et celui-ci voit l'observateur en retour.
 
 Les annonces LLDP / MNDP reçues ou émises par une interface logique (VLAN, bridge) ne créent pas de lien : elles ont traversé les switches et ne disent rien du câblage. Exemple : GW-BAD-1 était relié à SW-WiFi par « vlan130 » alors qu'il est branché sur SW04 - Salle BLP (GigabitEthernet9) ; il est désormais placé par la table MAC. Quand un port voit plusieurs voisins, ceux qui voient ce port en retour l'emportent ; les autres ont été vus à travers eux (ex. GW-BAD-1 vu par SW-2 sur son port montant vers MainGW). Un équipement non adopté, qui n'est pas collecté, n'est pas écarté pour cette raison.
 
-- Positions des équipements mémorisées ; disposition automatique possible (« Réorganiser »).
-- Déplacer un switch ou un routeur entraîne ses clients restés en position automatique (couronne autour de l'équipement). Un client déplacé à la main garde sa place : elle est mémorisée dans le navigateur (pas sur le serveur) et « Réorganiser » la remet en automatique.
+- Positions relatives à l'équipement amont (parent dans l'arbre de la carte, depuis le routeur principal) :
+  - équipement racine (routeur principal, groupe non relié) : position absolue ;
+  - équipement déplacé à la main : position **figée**, enregistrée comme un décalage par rapport à son amont (`devices.map_parent_id`, `map_x` / `map_y` = décalage) ;
+  - autre équipement : placement automatique, même décalage que dans l'arbre.
+- Déplacer un équipement entraîne tout ce qui est en aval : équipements figés ou automatiques, clients et nuage Internet. Seule la position de l'équipement déplacé est enregistrée, celles en aval étant relatives.
+- **Position auto** (panneau de l'équipement sur la carte) : oublie la position figée (`DELETE /devices/{id}/position`), l'équipement reprend sa place automatique sous son amont.
+- « Réorganiser » : disposition automatique ; seules les racines gardent une position, les positions figées sont oubliées.
+- Anciennes positions absolues (avant le 14/12) : converties au premier affichage de la carte par un opérateur, sans bouger à l'écran. Une position identique à l'arbre (issue d'une réorganisation) redevient automatique, les autres deviennent figées.
+- Un client déplacé à la main garde sa place par rapport à son équipement : décalage mémorisé dans le navigateur (pas sur le serveur) ; « Réorganiser » le remet en automatique.
 - Liens borne ↔ borne masqués.
 - Piles de switches (stack) regroupées.
 - Couleur de l'équipement = couleur de son groupe (voir [groupes-droits](groupes-droits.md)).

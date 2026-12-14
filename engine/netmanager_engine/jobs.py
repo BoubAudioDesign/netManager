@@ -511,8 +511,13 @@ def handle_export(ctx: Context, job: dict, payload: dict, device: dict | None) -
             exp = plugin.export_config()
         except UnsupportedOperation as exc:
             raise JobError(str(exc)) from exc
-    content = exp["content"]
     progress.step("Comparaison avec le dernier export")
+    return store_export(ctx, device, exp, job.get("user_id"))
+
+
+def store_export(ctx: Context, device: dict, exp: dict, user_id: int | None) -> dict:
+    """Conserve un export de configuration (sauf s'il est identique au dernier) ; EXPORTS_KEPT par équipement."""
+    content = exp["content"]
     digest = hashlib.sha256(content.encode()).hexdigest()
     size = len(content.encode())
     last = ctx.db.one("SELECT id, sha256 FROM config_exports WHERE device_id=%s AND kind='full' ORDER BY id DESC LIMIT 1",
@@ -526,7 +531,7 @@ def handle_export(ctx: Context, job: dict, payload: dict, device: dict | None) -
         "INSERT INTO config_exports (device_id, format, extension, content, size, sha256, user_id, created_at, checked_at) "
         "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (device["id"], exp.get("format", "text"), exp.get("extension", "cfg"), content, size, digest,
-         job.get("user_id"), now, now))
+         user_id, now, now))
     old = ctx.db.all("SELECT id FROM config_exports WHERE device_id=%s AND kind='full' ORDER BY id DESC LIMIT 1000 OFFSET %s",
                      (device["id"], EXPORTS_KEPT))
     for row in old:
@@ -575,6 +580,11 @@ def run_job(ctx: Context, job: dict[str, Any]) -> tuple[str, dict[str, Any] | No
     payload = jload(job.get("payload"), {}) or {}
     device = ctx.db.one("SELECT * FROM devices WHERE id=%s", (job["device_id"],)) if job.get("device_id") else None
     handler = HANDLERS.get(job["type"])
+    if handler is None and job["type"].startswith("firmware_"):
+        from . import firmware  # module séparé (importe jobs) : chargé à la première mise à jour
+        handler = {"firmware_upgrade": firmware.handle_firmware_upgrade,
+                   "firmware_reboot": firmware.handle_firmware_reboot,
+                   "firmware_check": firmware.handle_firmware_check}.get(job["type"])
     if handler is None:
         return "failed", None, f"Type de tâche inconnu : {job['type']}"
     status, result, error = _run_handler(ctx, job, handler, payload, device)

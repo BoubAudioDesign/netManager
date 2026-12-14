@@ -58,4 +58,7 @@ export const JOB_LABELS = {
     firewall_apply: 'Pare-feu',
     macvlan_sync: 'Synchronisation MAC / VLAN',
     client_scan: "Analyse d'un client",
+    firmware_upgrade: 'Mise à jour du firmware',
+    firmware_reboot: 'Redémarrage (firmware)',
+    firmware_check: 'Recherche de mise à jour',
 };

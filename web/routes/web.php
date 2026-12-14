@@ -5,6 +5,7 @@ use App\Http\Controllers\AuthController;
 use App\Http\Controllers\EndpointController;
 use App\Http\Controllers\ListOrderController;
 use App\Http\Controllers\FirewallController;
+use App\Http\Controllers\FirmwareController;
 use App\Http\Controllers\NetworkUserController;
 use App\Http\Controllers\ClientController;
 use App\Http\Controllers\ConfigExportController;
@@ -46,6 +47,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/journal', [JournalController::class, 'index']);
     Route::get('/access', [AccessController::class, 'index']);
     Route::get('/firewall', [FirewallController::class, 'index']);
+    Route::get('/firmware', [FirmwareController::class, 'index']);
     Route::get('/jobs/{job}', [JobController::class, 'show']);
     Route::get('/interfaces/trunks', [InterfaceController::class, 'trunks']);
 
@@ -65,6 +67,7 @@ Route::middleware('auth')->group(function () {
         Route::post('/devices/{device}/neighbors/add', [DeviceController::class, 'addNeighbor']);
         Route::post('/devices/{device}/restore', [DeviceController::class, 'restore']);
         Route::put('/devices/{device}/position', [DeviceController::class, 'position']);
+        Route::delete('/devices/{device}/position', [DeviceController::class, 'resetPosition']);
         Route::put('/topology/positions', [TopologyController::class, 'positions']);
         Route::put('/devices/{device}/interfaces/bulk', [InterfaceController::class, 'bulk']);
         Route::put('/devices/{device}/interfaces/{interface}',[InterfaceController::class, 'update'])->scopeBindings();
@@ -75,6 +78,7 @@ Route::middleware('auth')->group(function () {
         Route::post('/jobs/{job}/confirm', [JobController::class, 'confirm']);
 
         Route::post('/wifi/networks', [WifiController::class, 'store']);
+        Route::post('/wifi/access-list', [WifiController::class, 'accessList']);
         Route::get('/wifi/networks/{network}/qr', [WifiController::class, 'qr']);
         Route::put('/wifi/networks/{network}', [WifiController::class, 'update']);
         Route::delete('/wifi/networks/{network}', [WifiController::class, 'destroy']);
@@ -112,6 +116,13 @@ Route::middleware('auth')->group(function () {
         Route::delete('/journal/jobs', [JournalController::class, 'clear']);
         Route::post('/firewall/{device}/read', [FirewallController::class, 'read']);
         Route::post('/firewall/{device}/apply', [FirewallController::class, 'apply']);
+
+        // firmware : images et mises à jour (file dédiée du worker)
+        Route::post('/firmware/images', [FirmwareController::class, 'store']);
+        Route::delete('/firmware/images/{image}', [FirmwareController::class, 'destroy']);
+        Route::post('/devices/{device}/firmware/upgrade', [FirmwareController::class, 'upgrade']);
+        Route::post('/devices/{device}/firmware/reboot', [FirmwareController::class, 'reboot']);
+        Route::post('/devices/{device}/firmware/check', [FirmwareController::class, 'check']);
 
         Route::get('/access/options', [AccessController::class, 'options']);
         Route::post('/access/endpoints', [EndpointController::class, 'store']);

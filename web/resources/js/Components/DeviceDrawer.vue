@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { Link, router, usePage } from '@inertiajs/vue3';
-import { ArrowLeft, ExternalLink, Loader2, Plug, Plus, RefreshCw, ScrollText } from 'lucide-vue-next';
+import { ArrowLeft, ExternalLink, Loader2, LocateOff, Plug, Plus, RefreshCw, ScrollText } from 'lucide-vue-next';
 import { hasLiveLog, openDeviceLog } from '../lib/deviceLog';
 import Drawer from './ui/Drawer.vue';
 import Button from './ui/Button.vue';
@@ -14,9 +14,10 @@ import NeighborAddForm from './NeighborAddForm.vue';
 import { ago, clientPort, portNum, portNumber, ROLE_LABELS, uptime } from '../lib/format';
 import { http } from '../lib/api';
 import { runJob } from '../lib/useJobFlow';
+import { toastError, toastSuccess } from '../lib/toasts';
 
 const props = defineProps({ deviceId: { type: Number, default: null } });
-const emit = defineEmits(['close']);
+const emit = defineEmits(['close', 'position-reset']);
 
 const page = usePage();
 const canOperate = computed(() => ['operator', 'admin'].includes(page.props.auth?.user?.role));
@@ -74,6 +75,17 @@ function sync() {
     runJob(() => http.post(`/devices/${props.deviceId}/sync`), {
         success: 'Synchronisation terminée.', pending: () => { busy.value = false; load(); },
     });
+}
+// position figée à la main sur la carte (relative à l'équipement amont) : retour au placement automatique
+async function resetPosition() {
+    try {
+        await http.delete(`/devices/${props.deviceId}/position`);
+        data.value.device.map_parent_id = data.value.device.map_x = data.value.device.map_y = null;
+        toastSuccess('Position automatique rétablie sur la carte.');
+        emit('position-reset', props.deviceId);
+    } catch {
+        toastError('Position non réinitialisée.');
+    }
 }
 function adopt() {
     busy.value = true;
@@ -179,6 +191,7 @@ function adopt() {
 
         <template v-if="d && !selectedPort" #footer>
             <Button v-if="canOperate && d.adoption_state === 'pending'" variant="primary" :loading="busy" @click="adopt">Adopter</Button>
+            <Button v-if="canOperate && d.map_parent_id" :icon="LocateOff" title="Position figée à la main sur la carte, par rapport à l'équipement amont : revenir au placement automatique" @click="resetPosition">Position auto</Button>
             <Button v-if="canOperate && hasLiveLog(d)" :icon="ScrollText" title="Journal en temps réel (nouvelle fenêtre)" @click="openDeviceLog(d)">Journal</Button>
             <Button v-if="canOperate && d.adoption_state === 'managed' && d.plugin" :icon="RefreshCw" :loading="busy" @click="sync">Synchroniser</Button>
             <Link :href="`/devices/${d.id}`"><Button :icon="ExternalLink">Ouvrir</Button></Link>

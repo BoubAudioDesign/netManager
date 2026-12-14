@@ -2,7 +2,36 @@
 
 Format : `0.2.MMDD`, suivi d'un numéro de publication du jour si besoin (voir [conventions générales](../conventions/general.md)).
 
-## Non publié
+## 0.2.12141 — 14 décembre 2026
+- **Mise à jour du firmware des HP 5130** (menu Firmware, [fonctionnalité](../fonctionnalites/firmware.md), [décision 0008](../decisions/0008-tftp-integre-file-firmware.md)) :
+  - **Bibliothèque d'images** : dépôt de fichiers `.ipe` par glisser-déposer, avec une jauge par fichier. La famille, la version et la somme MD5 sont relevées (table `firmware_images`, dossier `/var/lib/netmanager/firmware`).
+  - **Mise à jour dans une file dédiée du worker** : save force et copie de la configuration, contrôle et libération de place sur la flash, transfert TFTP avec jauge, `boot-loader … all main`, puis vérification.
+  - **Redémarrage proposé à la fin**, suivi jusqu'au retour du switch, avec contrôle de la version.
+  - **Serveur TFTP intégré** au worker : n'écoute que pendant un transfert et ne sert qu'au switch concerné.
+  - **Verrou** : toute modification de configuration de l'équipement est refusée pendant la mise à jour.
+  - **Jauge générique** dans la fenêtre de suivi (`net_jobs.progress`).
+  - Testé sur SW-MAIN-5 : transfert TFTP réel de 2 Mo, puis suppression.
+  - Correctif du premier essai réel : après `save force`, netmiko laisse la session en vue système (`[SW-MAIN-5]`), où `boot-loader` est inconnu (« Unrecognized command »). Les commandes de firmware repassent d'abord en vue utilisateur (`return`). La sortie du switch garde son retrait, pour que le « ^ » reste sous le mot refusé.
+  - Validé sur SW-MAIN-5 : passage de R3506P06 à R3507P18 (installation en 1 min 42 s).
+  - Correctif du redémarrage : le switch redémarre sans fermer la session SSH. La tâche attendait 180 s puis échouait, alors que le redémarrage avait eu lieu. Le « Y » à « reboot the device. Continue? » termine maintenant la commande (`interact(final=…)`), et le suivi de l'arrêt tranche si la fin n'est pas confirmée.
+  - Page Firmware : « À jour » ou « R… disponible » pour chaque switch, d'après la plus récente image déposée de sa famille. Un échec démenti par la version en service n'est plus affiché.
+- **Mise à jour des MikroTik** (page Firmware, section *MikroTik (RouterOS)*) :
+  - **Téléchargement direct** depuis les serveurs MikroTik sur le canal choisi, avec jauge d'après le pourcentage de l'équipement ; rien n'est fait s'il est déjà à jour.
+  - **Paquets de la bibliothèque** (`.npk`, colonne `firmware_images.package`) servis en TFTP : le paquet `routeros` choisi et les paquets complémentaires installés sur l'équipement (`wireless`…), refus si l'un manque ; rétrogradation possible.
+  - Sauvegarde `.backup` sur l'équipement et copie de la configuration ; suppression des `.npk` restés d'une mise à jour précédente.
+  - Redémarrage commun avec les HP 5130 : installation au démarrage, contrôle de la version, mise à jour du **RouterBOOT** proposée (second redémarrage).
+  - **Recherche de mise à jour** sans modification (tâche `firmware_check`), par équipement ou pour tous.
+  - Correctif du premier essai réel (AP Salle BLP) : RouterOS 7 garde les paquets du téléchargement direct en interne, sans fichier `.npk` visible. Le redémarrage était refusé (« Aucun paquet .npk »), sans conséquence sur l'équipement. L'état « Downloaded, please reboot… » compte maintenant comme paquets prêts.
+  - Validé sur AP Salle BLP : 7.23.2 → 7.25.3 et RouterBOOT 6.48.7 → 7.25.3, en 4 min.
+  - Moteur : `LibrouterosClient.stream` lit les réponses intermédiaires de l'API RouterOS ; nouveaux `facts` `npk_arch`, `ros_packages`, `routerboot_upgrade`, `firmware_latest`.
+  - Correctif de l'indicateur : la synchronisation efface `facts.firmware_pending` (« Redémarrage requis ») dès que la version en service est celle attendue.
+- Netgear S350 : cages SFP reconnues (ports 9 et 10 d'un GS310TP), d'après la description matérielle SNMP « … with 2 SFP Ports ». Avant, elles s'affichaient comme des ports cuivre, le switch ne donnant pas le type de média dans le nom du port. Face avant : cages SFP dessinées à part (intitulé « SFP », forme carrée à cadre intérieur, entrée dans la légende).
+- Carte : position d'un équipement déplacé à la main figée par rapport à son équipement amont (`devices.map_parent_id`) ; déplacer un équipement entraîne tout ce qui est en aval ; bouton **Position auto** dans le panneau de l'équipement ; anciennes positions absolues converties sans bouger à l'écran. Clients placés à la main : décalage relatif à leur équipement.
+- Wifi : gestionnaire de listes blanches / noires par SSID et de règles communes à tous les SSID d'un routeur (liste d'accès CAPsMAN, opération `wifi.acl.set`, table `wifi_access_rules` relue à chaque collecte). Les listes existantes de MainGW (MJC_TV, MJC_DOMO) sont reconnues.
+- Wifi : SSID classés par routeur contrôleur, sections repliables mémorisées dans le navigateur ; la colonne « Contrôleur » devient « Liste d'accès ».
+- Changement de VLAN d'un device connecté (Authentification réseau) : le redémarrage du port est aussi proposé pour un appareil pas encore situé par la table MAC, d'après le port de sa dernière authentification RADIUS acceptée (`EndpointPorts::radiusPort`). Cas d'origine : A510-IP sur SW-MAIN-3 port 45, resté en VLAN 130 après son passage au VLAN 5.
+- Fiche client : avec deux baux DHCP actifs (appareil changé de VLAN), le bail affiché est celui de l'adresse retenue, et non le dernier listé par le routeur (`sync.lease_for`).
+- Documentation utilisateur : nouveau guide dans [docs/utilisateur/](../utilisateur/README.md) (introduction, premiers pas, un chapitre par menu, dépannage, glossaire) et script `genere-pdf.py` qui produit le PDF. Captures d'écran partielles : les emplacements à compléter sont signalés dans les chapitres.
 
 ## 0.2.12112 — 11 décembre 2026
 - Moins de bandeaux d'explication dans les pages (règle « Messages dans les pages » des conventions web) : indicateur discret et explication au survol.

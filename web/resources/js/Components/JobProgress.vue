@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, Loader2, X, XCircle } from 'lucide-vue-next';
 import { JOB_LABELS } from '../lib/api';
+import Gauge from './ui/Gauge.vue';
 import { dismissJob, jobProgress, pinJob, setDetailed } from '../lib/jobProgress';
 
 /**
@@ -78,6 +79,7 @@ watch(() => jobProgress.jobs.map((j) => j.events.length).join() + jobProgress.de
                         <X class="size-4" />
                     </button>
                 </header>
+                <Gauge v-if="j.progress && (j.status === 'running' || j.status === 'queued')" :progress="j.progress" class="border-b border-line px-3.5 py-2" />
                 <div v-if="!collapsed[j.id]" :ref="(el) => (boxes[j.id] = el)" class="nm-mono max-h-64 overflow-y-auto px-3.5 py-2 text-xs leading-relaxed"
                     @scroll="(e) => onScroll(j, e.target)">
                     <p v-if="!visibleEvents(j).length" class="text-muted">

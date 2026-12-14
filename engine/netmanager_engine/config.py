@@ -13,6 +13,7 @@ class Settings:
     db_password: str
     plugins_dir: str
     worker_id: str
+    firmware_dir: str = "/var/lib/netmanager/firmware"
 
 
 def get_settings() -> Settings:
@@ -26,4 +27,6 @@ def get_settings() -> Settings:
             "NM_PLUGINS_DIR", os.path.join(os.path.dirname(os.path.dirname(__file__)), "plugins")
         ),
         worker_id=os.environ.get("NM_WORKER_ID", os.environ.get("HOSTNAME", "worker")),
+        # images de firmware déposées depuis l'interface (écrites par le site web, lues par le worker)
+        firmware_dir=os.environ.get("NM_FIRMWARE_DIR", "/var/lib/netmanager/firmware"),
     )

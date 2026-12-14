@@ -1,12 +1,12 @@
 # Moteur et tâches
 
-Mis à jour : 2026-12-10. Code : `engine/netmanager_engine/`.
+Mis à jour : 2026-12-14. Code : `engine/netmanager_engine/`.
 
 ## Services
 | Service | Module | Rôle |
 |---|---|---|
 | `netmanager-api` | `api.py` | API interne FastAPI (127.0.0.1), appelée par Laravel : plug-ins, journal en temps réel des équipements (`GET /devices/{id}/log`) |
-| `netmanager-worker` | `worker.py`, `jobs.py` | Exécute les tâches `queued` ; 4 en parallèle, une par équipement |
+| `netmanager-worker` | `worker.py`, `jobs.py`, `firmware.py`, `tftp.py` | Exécute les tâches `queued` ; 4 en parallèle (`NM_WORKERS`), une par équipement. Mises à jour de firmware dans une file à part (`NM_FIRMWARE_WORKERS`, 2) |
 | `netmanager-scheduler` | `scheduler.py` | Collecte périodique, découverte, joignabilité, clients hors ligne, SSID temporaires |
 | `netmanager-poller` | `poller.py` | Sondage SNMP (≈ 10 s) : ports, débits, PoE, table MAC |
 | `netmanager-traps` | `traps.py` | Récepteur de traps SNMP (UDP 162) |
@@ -27,6 +27,17 @@ Mis à jour : 2026-12-10. Code : `engine/netmanager_engine/`.
   du moteur, du SDK ou du plug-in devient une ligne de `net_job_events`, écrite sur une connexion séparée (visible même pendant une transaction).
 - 3000 événements au plus par tâche (au-delà, les détails sont ignorés). Purge par le planificateur après 2 jours ; suppression avec la tâche.
 - Lecture : `GET /jobs/{id}?after=<dernier événement>` ; l'interface (`pollJob`) ouvre la fenêtre de suivi quand la tâche dure plus de 1,5 s.
+
+### Jauge (`net_jobs.progress`)
+- `progress.gauge(libellé, fait, total, text)` écrit l'avancement chiffré de l'étape en cours (au plus une fois par seconde) ; `total=None` : durée inconnue, barre animée. Effacée en fin de tâche.
+- Affichée au-dessus du journal dans la fenêtre de suivi, et sur la page Firmware.
+
+### Mises à jour de firmware (`firmware_upgrade`, `firmware_reboot`)
+- File dédiée : `worker.claim(db, firmware=True)` ne réserve que ces types, dans un fil à part ; les fils ordinaires ne les prennent jamais. La règle « une tâche à la fois par équipement » s'applique toujours.
+- Déroulé et serveur TFTP intégré : [fonctionnalité](../fonctionnalites/firmware.md), [décision 0008](../decisions/0008-tftp-integre-file-firmware.md).
+- Verrou : `Jobs::dispatch` refuse (HTTP 423) toute tâche autre qu'une lecture (`Jobs::READ_ONLY`) sur un équipement qui a une tâche de firmware en file ou en cours.
+- `firmware_check` (RouterOS : dernière version publiée) est une lecture : file ordinaire, permise pendant le verrou.
+- RouterOS : `firmware.handle_firmware_upgrade` passe la main à `firmware_routeros.upgrade` quand le plug-in déclare `firmware_kind = "routeros"` ; le redémarrage (`handle_firmware_reboot`) est commun, avec rétrogradation et mise à jour du RouterBOOT (second redémarrage) en plus.
 
 ### Journal en temps réel d'un équipement
 - `GET /devices/{device}/log` (fenêtre à part) et `GET /devices/{device}/log/feed?cursor=` (opérateurs) : Laravel relaie vers l'API du moteur.

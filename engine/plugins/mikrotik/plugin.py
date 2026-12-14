@@ -24,6 +24,7 @@ from .firewall import Firewall
 from .l3 import VlanL3
 from .client import LibrouterosClient, RosClient
 from .drivers import BaseDriver, BridgeDriver, Crs1xxDriver
+from .upgrade import RouterOsFirmware, arch_of, extra_packages
 from .util import guess_role, is_crs1xx, parse_uptime, ros_bool, safe, split_list, to_int
 
 READONLY_KEYS = {".id", ".nextid", "dynamic", "invalid", "running", "current-tagged", "current-untagged",
@@ -86,7 +87,7 @@ def parse_log(rows: list[dict[str, Any]], cursor: str | None, limit: int) -> dic
     return {"entries": entries, "cursor": str(last) if last is not None else cursor}
 
 
-class MikrotikPlugin(DevicePlugin):
+class MikrotikPlugin(RouterOsFirmware, DevicePlugin):
     name = "mikrotik"
     capabilities = frozenset({
         Capability.DISCOVERY, Capability.PORTS, Capability.VLANS, Capability.TRUNK,
@@ -123,6 +124,7 @@ class MikrotikPlugin(DevicePlugin):
         board = str(res.get("board-name") or rb.get("model") or "")
         driver = self.options.get("driver") or ("crs1xx" if is_crs1xx(board) else "bridge")
         major = to_int(version.split(".")[0]) if version else None
+        packages = safe(lambda: self.ros.print("/system/package"), [])
         self._facts = DeviceFacts(
             identity=identity,
             vendor="MikroTik",
@@ -140,6 +142,11 @@ class MikrotikPlugin(DevicePlugin):
                 "architecture": res.get("architecture-name"),
                 "board_name": board or None,
                 "firmware": rb.get("current-firmware"),
+                "routerboot_upgrade": rb.get("upgrade-firmware"),
+                # mise à jour de RouterOS : architecture des paquets .npk et paquets à mettre à jour avec routeros
+                "npk_arch": arch_of(res.get("architecture-name")),
+                "ros_packages": extra_packages(packages, major or 0),
+                "firmware_upgrade": (major or 0) >= 6,
                 "total_memory": to_int(res.get("total-memory")),
                 "free_memory": to_int(res.get("free-memory")),
                 # dot1x mac-auth (RouterOS 7) ou table MAC-based VLAN (CRS1xx)
@@ -244,6 +251,7 @@ class MikrotikPlugin(DevicePlugin):
         if capsman.enabled():
             state.capsman = True
             state.wifi_aps, state.wifi_clients, state.wifi_ssids = capsman.collect()
+            state.wifi_acl = capsman.acl()
         return state
 
     # ---------------------------------------------------------------- écriture
@@ -266,6 +274,7 @@ class MikrotikPlugin(DevicePlugin):
             "wifi.ssid.upsert": c.op_ssid_upsert,
             "wifi.ssid.delete": c.op_ssid_delete,
             "wifi.ssid.expiry": c.op_ssid_expiry,
+            "wifi.acl.set": c.op_acl_set,
             "capsman.enable": c.op_manager_enable,
             "cap.enable": c.op_cap_enable,
             "snmp.configure": self.op_snmp_configure,

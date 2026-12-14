@@ -2,6 +2,7 @@
 
 Plusieurs tâches tournent en parallèle (NM_WORKERS, 4 par défaut), jamais deux pour un même équipement :
 une longue modification sur un switch ne bloque plus la collecte ni les prévisualisations des autres.
+Les mises à jour de firmware ont leur propre file et leurs propres fils (NM_FIRMWARE_WORKERS, 2 par défaut).
 """
 from __future__ import annotations
 
@@ -23,13 +24,18 @@ log = logging.getLogger("netmanager.worker")
 
 CLAIM_SQL = """
 SELECT * FROM net_jobs
-WHERE status = 'queued'
+WHERE status = 'queued' AND type {kinds}
   AND (device_id IS NULL OR device_id NOT IN (
         SELECT device_id FROM (SELECT device_id FROM net_jobs WHERE status = 'running' AND device_id IS NOT NULL) AS busy))
 ORDER BY id
 LIMIT 1
 FOR UPDATE SKIP LOCKED
 """
+# Mises à jour de firmware : longues (transfert, extraction, redémarrage), exécutées par un fil dédié
+# (NM_FIRMWARE_WORKERS, 2 par défaut) pour ne jamais occuper les fils des tâches ordinaires.
+FIRMWARE_JOBS = ("firmware_upgrade", "firmware_reboot")
+_IN_FIRMWARE = "IN (" + ",".join(f"'{t}'" for t in FIRMWARE_JOBS) + ")"
+_NOT_FIRMWARE = "NOT " + _IN_FIRMWARE
 
 _running = True
 MAX_EVENTS = 3000  # par tâche : au-delà, les détails sont ignorés (étapes et erreurs toujours gardées)
@@ -41,10 +47,10 @@ def _stop(*_args: object) -> None:
     _running = False
 
 
-def claim(db: Database) -> dict | None:
+def claim(db: Database, firmware: bool = False) -> dict | None:
     with _claim_lock:
         with db.transaction() as cur:
-            cur.execute(CLAIM_SQL)
+            cur.execute(CLAIM_SQL.format(kinds=_IN_FIRMWARE if firmware else _NOT_FIRMWARE))
             job = cur.fetchone()
             if job:
                 cur.execute("UPDATE net_jobs SET status='running', started_at=%s WHERE id=%s", (utcnow(), job["id"]))
@@ -88,18 +94,33 @@ class Runner:
 
         return write
 
+    def gauge_writer(self, job_id: int) -> progress.GaugeWriter:
+        """Jauge de l'étape en cours (net_jobs.progress), lue par la fenêtre de suivi."""
+        db = self.events_db()
+
+        def write(value: dict | None) -> None:
+            try:
+                db.run("UPDATE net_jobs SET progress=%s WHERE id=%s", (jdump(value), job_id))
+            except Exception:  # noqa: BLE001 - colonne absente (migration à venir) ou coupure : jauge ignorée
+                db.conn = None
+
+        return write
+
     def run(self, job: dict) -> None:
         ctx = self.ctx()
         log.info("Tâche #%s %s (équipement %s)", job["id"], job["type"], job["device_id"])
         # avancement enregistré pour les tâches lancées depuis l'interface (suivies dans la fenêtre de suivi) ;
         # les collectes automatiques du planificateur n'ont personne pour les regarder
         progress.set_reporter(self.reporter(job["id"]) if job.get("user_id") else None)
+        progress.set_gauge_writer(self.gauge_writer(job["id"]) if job.get("user_id") else None)
         try:
             status, result, error = run_job(ctx, job)
         except Exception as exc:  # noqa: BLE001 - la tâche ne doit jamais rester « running »
             status, result, error = "failed", None, f"Erreur interne : {exc}"
         finally:
+            progress.gauge(None)
             progress.set_reporter(None)
+            progress.set_gauge_writer(None)
         try:
             ctx.db.run("UPDATE net_jobs SET status=%s, result=%s, error=%s, finished_at=%s WHERE id=%s",
                        (status, jdump(result), error, utcnow(), job["id"]))
@@ -110,31 +131,17 @@ class Runner:
         log.info("Tâche #%s → %s %s", job["id"], status, error or "")
 
 
-def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    signal.signal(signal.SIGTERM, _stop)
-    signal.signal(signal.SIGINT, _stop)
-    settings = get_settings()
-    db = Database(settings)
-    registry = Registry(settings.plugins_dir).load()
-    workers = max(1, int(os.environ.get("NM_WORKERS", "4")))
-    log.info("Plug-ins chargés : %s %s — %s tâche(s) en parallèle", list(registry.plugins), registry.errors or "", workers)
-    runner = Runner(settings, registry)
+def _loop(db: Database, runner: Runner, workers: int, firmware: bool, prefix: str) -> None:
+    """Réserve et exécute les tâches d'une file (ordinaire ou firmware) avec `workers` fils au plus."""
     active: set = set()
-    recovered = False
-
-    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="job") as pool:
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix=prefix) as pool:
         while _running:
             active = {f for f in active if not f.done()}
             if len(active) >= workers:
                 time.sleep(0.3)
                 continue
             try:
-                if not recovered:
-                    db.run("UPDATE net_jobs SET status='failed', error='Interrompue (redémarrage du worker)', "
-                           "finished_at=%s WHERE status='running'", (utcnow(),))
-                    recovered = True
-                job = claim(db)
+                job = claim(db, firmware)
             except Exception as exc:  # noqa: BLE001 - base pas encore prête, coupure...
                 log.warning("Base indisponible : %s", exc)
                 db.conn = None
@@ -144,6 +151,33 @@ def main() -> None:
                 time.sleep(1)
                 continue
             active.add(pool.submit(runner.run, job))
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    settings = get_settings()
+    db = Database(settings)
+    registry = Registry(settings.plugins_dir).load()
+    workers = max(1, int(os.environ.get("NM_WORKERS", "4")))
+    fw_workers = max(1, int(os.environ.get("NM_FIRMWARE_WORKERS", "2")))
+    log.info("Plug-ins chargés : %s %s — %s tâche(s) en parallèle, %s mise(s) à jour de firmware",
+             list(registry.plugins), registry.errors or "", workers, fw_workers)
+    runner = Runner(settings, registry)
+    while _running:
+        try:
+            db.run("UPDATE net_jobs SET status='failed', error='Interrompue (redémarrage du worker)', "
+                   "finished_at=%s WHERE status='running'", (utcnow(),))
+            break
+        except Exception as exc:  # noqa: BLE001 - base pas encore prête
+            log.warning("Base indisponible : %s", exc)
+            db.conn = None
+            time.sleep(5)
+    # file firmware : son propre fil, sa propre connexion à la base
+    threading.Thread(target=_loop, args=(Database(settings), runner, fw_workers, True, "firmware"),
+                     name="firmware-queue", daemon=True).start()
+    _loop(db, runner, workers, False, "job")
 
 
 if __name__ == "__main__":

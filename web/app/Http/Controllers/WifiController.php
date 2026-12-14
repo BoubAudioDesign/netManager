@@ -2,7 +2,9 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Client;
 use App\Models\Device;
+use App\Models\Endpoint;
 use App\Models\Neighbor;
 use App\Models\Vlan;
 use App\Models\WifiNetwork;
@@ -10,6 +12,7 @@ use App\Support\Crypto;
 use App\Support\Jobs;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
 
@@ -57,7 +60,96 @@ class WifiController extends Controller
             'aps' => $aps->map(fn ($ap) => $ap->toArray() + ['uplink' => $uplinks[$ap->id] ?? null]),
             'controllers' => $controllers,
             'vlans' => Vlan::orderBy('vid')->get(['vid', 'name']),
+            'accessRules' => self::accessRules(),
+            'macChoices' => Inertia::optional(fn () => self::macChoices()),
         ]);
+    }
+
+    /** Liste d'accès wifi de chaque contrôleur (image de la dernière collecte), dans l'ordre du routeur. */
+    private static function accessRules(): array
+    {
+        $rules = DB::table('wifi_access_rules')->orderBy('controller_device_id')->orderBy('position')->get();
+        $names = self::macNames($rules->pluck('mac')->filter()->unique()->values()->all());
+
+        return $rules->groupBy('controller_device_id')->map(fn ($rows) => $rows->map(fn ($r) => [
+            'id' => $r->remote_id,
+            'mac' => $r->mac,
+            'name' => $r->mac ? ($names[$r->mac] ?? null) : null,
+            'ssid' => $r->ssid,
+            'action' => $r->action,
+            'comment' => $r->comment,
+            'disabled' => (bool) $r->disabled,
+            'conditions' => $r->conditions ? json_decode($r->conditions, true) : null,
+            'expiry' => str_starts_with((string) $r->comment, 'nm-expire-'),
+        ])->values())->all();
+    }
+
+    /** Nom connu d'une adresse MAC : appareil déclaré (authentification réseau), sinon alias ou nom d'hôte du client. */
+    private static function macNames(array $macs): array
+    {
+        if (! $macs) {
+            return [];
+        }
+        $clients = Client::whereIn('mac', $macs)->get(['mac', 'alias', 'hostname'])
+            ->mapWithKeys(fn ($c) => [$c->mac => $c->alias ?: $c->hostname])->filter()->all();
+
+        return Endpoint::whereIn('mac', $macs)->pluck('name', 'mac')->all() + $clients;
+    }
+
+    /** Appareils proposés à l'ajout dans une liste : déclarés, puis clients wifi vus ces 30 derniers jours. */
+    private static function macChoices(): array
+    {
+        $out = Endpoint::orderBy('name')->get(['mac', 'name'])->mapWithKeys(fn ($e) => [$e->mac => $e->name])->all();
+        Client::where('connection', 'wifi')->where('last_seen_at', '>=', now()->subDays(30))->orderBy('hostname')
+            ->get(['mac', 'alias', 'hostname', 'ssid'])
+            ->each(function ($c) use (&$out) {
+                $out[$c->mac] ??= trim(($c->alias ?: $c->hostname ?: 'Client wifi').($c->ssid ? " ({$c->ssid})" : ''));
+            });
+
+        return collect($out)->map(fn ($name, $mac) => ['mac' => $mac, 'name' => $name])->values()->all();
+    }
+
+    /**
+     * Liste blanche / noire d'un SSID, ou règles communes à tous les SSID (ssid vide), appliquée au contrôleur
+     * CAPsMAN (prévisualisation puis application). mode : none (aucune liste), allow (liste blanche : seuls les
+     * appareils listés se connectent), deny (liste noire : les appareils listés sont refusés), list (règles
+     * communes, action propre à chaque appareil).
+     */
+    public function accessList(Request $request)
+    {
+        $data = $request->validate([
+            'controller_device_id' => ['required', 'exists:devices,id'],
+            'ssid' => ['nullable', 'string', 'max:32'],
+            'mode' => ['required', 'in:none,allow,deny,list'],
+            'entries' => ['array', 'max:500'],
+            'entries.*.mac' => ['required', 'string', 'regex:/^[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}$/'],
+            'entries.*.comment' => ['nullable', 'string', 'max:120'],
+            'entries.*.enabled' => ['boolean'],
+            'entries.*.action' => ['nullable', 'in:accept,reject'],
+            'dry_run' => ['boolean'],
+        ], ['entries.*.mac.regex' => 'Adresse MAC invalide : :input']);
+
+        $controller = Device::findOrFail($data['controller_device_id']);
+        abort_unless($controller->isCapsmanController(), 422, "« {$controller->name} » n'est pas un contrôleur CAPsMAN actif.");
+        $ssid = ($data['ssid'] ?? '') !== '' ? $data['ssid'] : null;
+        $mode = $data['mode'];
+        abort_if(($ssid === null) !== ($mode === 'list'), 422, 'Mode de liste incohérent.');
+
+        $action = ['allow' => 'accept', 'deny' => 'reject'][$mode] ?? null;
+        $entries = $mode === 'none' ? [] : collect($data['entries'] ?? [])->map(fn ($e) => [
+            'mac' => strtoupper(str_replace('-', ':', $e['mac'])),
+            'comment' => $e['comment'] ?? '',
+            'enabled' => $e['enabled'] ?? true,
+            'action' => $action ?? ($e['action'] ?? 'accept'),
+        ])->values()->all();
+
+        $job = Jobs::dispatch('apply', $controller, [
+            'ops' => [['op' => 'wifi.acl.set', 'ssid' => $ssid, 'default' => $mode === 'allow' ? 'reject' : 'accept',
+                'entries' => $entries]],
+            'dry_run' => (bool) ($data['dry_run'] ?? true),
+        ]);
+
+        return response()->json(['job' => $job]);
     }
 
     /** Configurations d'un même réseau : même contrôleur, SSID, VLAN, sécurité et caractère temporaire. */

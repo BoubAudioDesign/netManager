@@ -15,6 +15,14 @@ function byRoleThenName(a, b) {
 
 /** Positions {id: {x, y}} de tous les équipements. */
 export function treeLayout(devices, links) {
+    return buildTree(devices, links).pos;
+}
+
+/**
+ * Arbre de la carte : positions automatiques `pos`, équipement amont de chaque équipement `parent` (racines
+ * absentes), ordre de parcours `order` (un équipement après son amont), racines `roots`.
+ */
+export function buildTree(devices, links) {
     const byId = new Map(devices.map((d) => [d.id, d]));
     const adj = new Map(devices.map((d) => [d.id, new Set()]));
     for (const l of links) {
@@ -29,6 +37,8 @@ export function treeLayout(devices, links) {
     const order = [...devices].sort((a, b) =>
         (b.is_seed ? 1 : 0) - (a.is_seed ? 1 : 0) || (ROLE_ORDER[a.role] ?? 2) - (ROLE_ORDER[b.role] ?? 2) || adj.get(b.id).size - adj.get(a.id).size);
     const trees = [];
+    const parent = {};
+    const visit = [];
     for (const root of order) {
         if (seen.has(root.id)) continue;
         // parcours en largeur : chaque équipement est rattaché au premier voisin qui l'atteint
@@ -37,8 +47,9 @@ export function treeLayout(devices, links) {
         seen.add(root.id);
         while (queue.length) {
             const id = queue.shift();
+            visit.push(id);
             const kids = [...adj.get(id)].filter((k) => !seen.has(k)).map((k) => byId.get(k)).sort(byRoleThenName);
-            kids.forEach((k) => seen.add(k.id));
+            kids.forEach((k) => { seen.add(k.id); parent[k.id] = id; });
             children.set(id, kids.map((k) => k.id));
             queue.push(...kids.map((k) => k.id));
         }
@@ -85,46 +96,51 @@ export function treeLayout(devices, links) {
         place(root, offset, 0, 0);
         offset += width.get(root) + 1;
     }
-    return pos;
+    return { pos, parent, order: visit, roots: trees.map((t) => t.root) };
 }
 
+const has = (v) => v !== null && v !== undefined;
+
 /**
- * Positions finales : celles mémorisées sont conservées ; les équipements sans position sont placés près
- * de leur voisin positionné (même décalage que dans l'arbre), sinon sous la carte existante.
+ * Positions finales {pos, parent, convert}, calculées de l'amont vers l'aval :
+ * - racine : position mémorisée (absolue), sinon celle de l'arbre, décalée comme la première racine mémorisée ;
+ * - équipement figé à la main (`map_parent_id`) : décalage mémorisé par rapport à cet équipement amont, qu'il suit ;
+ * - sinon : placement automatique, même décalage que dans l'arbre par rapport à son amont.
+ * `convert` : anciennes positions absolues d'équipements non racines, à réenregistrer en relatif (décalage
+ * figé, ou placement automatique si elles correspondent déjà à l'arbre, après une réorganisation).
  */
 export function mergeLayout(devices, links) {
-    const tree = treeLayout(devices, links);
-    const saved = {};
-    for (const d of devices) {
-        if (d.map_x !== null && d.map_x !== undefined && d.map_y !== null && d.map_y !== undefined) {
-            saved[d.id] = { x: Number(d.map_x), y: Number(d.map_y) };
+    const { pos: tree, parent, order, roots } = buildTree(devices, links);
+    const byId = new Map(devices.map((d) => [d.id, d]));
+    const out = {};
+    const convert = [];
+    const firstSaved = roots.find((r) => has(byId.get(r)?.map_x) && !has(byId.get(r)?.map_parent_id));
+    const shift = firstSaved
+        ? { x: Number(byId.get(firstSaved).map_x) - tree[firstSaved].x, y: Number(byId.get(firstSaved).map_y) - tree[firstSaved].y }
+        : { x: 0, y: 0 };
+    for (const id of order) {
+        const d = byId.get(id);
+        const p = parent[id];
+        const auto = () => (p !== undefined
+            ? { x: out[p].x + tree[id].x - tree[p].x, y: out[p].y + tree[id].y - tree[p].y }
+            : { x: tree[id].x + shift.x, y: tree[id].y + shift.y });
+        if (!has(d.map_x) || !has(d.map_y)) {
+            out[id] = auto();
+        } else if (has(d.map_parent_id) && out[d.map_parent_id]) {
+            const a = out[d.map_parent_id];
+            out[id] = { x: a.x + Number(d.map_x), y: a.y + Number(d.map_y) };
+        } else if (p === undefined) {
+            out[id] = { x: Number(d.map_x), y: Number(d.map_y) }; // racine : position absolue
+        } else {
+            // ancienne position absolue (ou amont figé disparu) : conservée à l'écran, convertie en relatif
+            const abs = has(d.map_parent_id) ? auto() : { x: Number(d.map_x), y: Number(d.map_y) };
+            const rel = { x: Math.round(abs.x - out[p].x), y: Math.round(abs.y - out[p].y) };
+            const matchesTree = Math.abs(rel.x - (tree[id].x - tree[p].x)) < 2 && Math.abs(rel.y - (tree[id].y - tree[p].y)) < 2;
+            out[id] = abs;
+            convert.push(matchesTree || has(d.map_parent_id) ? { id, x: null, y: null, parent_id: null } : { id, ...rel, parent_id: p });
         }
     }
-    const savedIds = Object.keys(saved);
-    if (!savedIds.length) return tree;
-
-    const neighbors = new Map(devices.map((d) => [d.id, []]));
-    for (const l of links) {
-        neighbors.get(l.source)?.push(l.target);
-        neighbors.get(l.target)?.push(l.source);
-    }
-    const out = { ...saved };
-    const maxY = Math.max(...savedIds.map((id) => saved[id].y));
-    const minX = Math.min(...savedIds.map((id) => saved[id].x));
-    let pending = devices.filter((d) => !out[d.id]);
-    // plusieurs passes : un nouvel équipement peut se rattacher à un autre tout juste placé
-    for (let pass = 0; pass < 4 && pending.length; pass++) {
-        pending = pending.filter((d) => {
-            const anchor = neighbors.get(d.id).find((n) => out[n] && tree[n]);
-            if (!anchor || !tree[d.id]) return true;
-            out[d.id] = { x: out[anchor].x + (tree[d.id].x - tree[anchor].x), y: out[anchor].y + (tree[d.id].y - tree[anchor].y) };
-            return false;
-        });
-    }
-    pending.forEach((d, i) => {
-        out[d.id] = { x: minX + i * COL, y: maxY + ROW };
-    });
-    return out;
+    return { pos: out, parent, convert };
 }
 
 /** Clients en couronne autour de leur équipement (non mémorisés). */

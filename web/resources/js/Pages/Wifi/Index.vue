@@ -1,7 +1,10 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
 import { Head, router, useForm, usePage } from '@inertiajs/vue3';
-import { Clock, Lock, Plus, QrCode, Trash2, Unlock, Wifi, WifiOff } from 'lucide-vue-next';
+import { Clock, Lock, Plus, QrCode, Router, Shield, ShieldBan, ShieldCheck, Trash2, Unlock, Wifi, WifiOff } from 'lucide-vue-next';
+import SectionRow from '../../Components/ui/SectionRow.vue';
+import WifiAccessList from '../../Components/WifiAccessList.vue';
+import { useCollapse } from '../../lib/useCollapse';
 import Card from '../../Components/ui/Card.vue';
 import Button from '../../Components/ui/Button.vue';
 import Badge from '../../Components/ui/Badge.vue';
@@ -20,13 +23,44 @@ import { http } from '../../lib/api';
 import { runJob } from '../../lib/useJobFlow';
 import { useAutoRefresh } from '../../lib/useAutoRefresh';
 
-const props = defineProps({ networks: Array, aps: Array, controllers: Array, vlans: Array });
+const props = defineProps({
+    networks: Array, aps: Array, controllers: Array, vlans: Array,
+    accessRules: { type: Object, default: () => ({}) }, macChoices: { type: Array, default: () => [] },
+});
 const page = usePage();
 const canOperate = computed(() => ['operator', 'admin'].includes(page.props.auth?.user?.role));
 const qrNetwork = ref(null); // réseau dont on affiche le QR code de connexion
 const netSort = useSort(() => props.networks, 'wifi-networks', {
-    validity: (n) => (n.is_temporary ? n.starts_at : null), controller: 'controller.name',
+    validity: (n) => (n.is_temporary ? n.starts_at : null), acl: (n) => aclOf(n).count,
 }, { reorder: true });
+
+// SSID regroupés par routeur contrôleur (sections repliables, état mémorisé dans le navigateur)
+const nameCollator = new Intl.Collator('fr', { numeric: true, sensitivity: 'base' });
+const fold = useCollapse('wifi-networks');
+const sections = computed(() => {
+    const out = new Map();
+    for (const n of netSort.rows.value) {
+        const key = n.controller_device_id ?? 'none';
+        if (!out.has(key)) out.set(key, { key, controller: n.controller, label: n.controller?.name || 'Sans contrôleur', rows: [] });
+        out.get(key).rows.push(n);
+    }
+    return [...out.values()].sort((a, b) => nameCollator.compare(a.label, b.label));
+});
+
+// liste d'accès d'un SSID (image de la liste CAPsMAN du contrôleur) : liste blanche, liste noire ou aucune
+function aclOf(n) {
+    const rules = (props.accessRules[n.controller_device_id] || []).filter((r) => r.ssid === n.ssid && !r.conditions && !r.expiry);
+    const macs = rules.filter((r) => r.mac);
+    const allow = rules.some((r) => !r.mac && r.action === 'reject') || macs.some((r) => r.action === 'accept');
+    return { mode: allow ? 'allow' : macs.length ? 'deny' : 'none', count: macs.filter((r) => !r.disabled).length };
+}
+const commonCount = (ctrlId) => (props.accessRules[ctrlId] || []).filter((r) => r.ssid === null && r.mac && !r.conditions).length;
+const isCapsman = (ctrlId) => !!props.controllers.find((c) => String(c.id) === String(ctrlId))?.capsman;
+const aclTarget = ref(null);
+function openAcl(controller, ssid) {
+    aclTarget.value = { controller, ssid };
+    if (canOperate.value && !props.macChoices.length) router.reload({ only: ['macChoices'] });
+}
 const apSort = useSort(() => props.aps, 'wifi-aps', {
     address: (a) => a.host || a.mac, uplink: (a) => (a.uplink ? `${a.uplink.device} · ${a.uplink.interface}` : null),
 }, { reorder: true });
@@ -45,7 +79,7 @@ const adopting = ref(null);
 const TRANSIENT = ['activating', 'expiring', 'deleting'];
 const busyNetworks = computed(() => props.networks.some((n) => TRANSIENT.includes(n.state)));
 useAutoRefresh(['networks', 'aps'], { ms: 3000, paused: () => !busyNetworks.value || showForm.value });
-useAutoRefresh(['networks', 'aps'], { ms: 30000, paused: () => busyNetworks.value || showForm.value });
+useAutoRefresh(['networks', 'aps', 'accessRules'], { ms: 30000, paused: () => busyNetworks.value || showForm.value || !!aclTarget.value });
 const editing = ref(null);
 const showForm = ref(false);
 const endMode = ref('duration');
@@ -113,9 +147,19 @@ const durations = [[1, '1 heure'], [2, '2 heures'], [4, '4 heures'], [8, '8 heur
                     <OrderReset :sort="netSort" />
                     <thead><tr><SortTh :sort="netSort" k="ssid">SSID</SortTh><SortTh :sort="netSort" k="state">État</SortTh>
                         <SortTh :sort="netSort" k="security">Sécurité</SortTh><SortTh :sort="netSort" k="vlan_vid">VLAN</SortTh>
-                        <SortTh :sort="netSort" k="validity">Validité</SortTh><SortTh :sort="netSort" k="controller">Contrôleur</SortTh><th /></tr></thead>
-                    <tbody>
-                        <tr v-for="n in netSort.rows.value" :key="n.id" v-bind="netSort.dragRow(n)" :class="canOperate && 'clickable'" @click="canOperate && openForm(n)">
+                        <SortTh :sort="netSort" k="validity">Validité</SortTh><SortTh :sort="netSort" k="acl">Liste d'accès</SortTh><th /></tr></thead>
+                    <tbody v-for="sec in sections" :key="sec.key">
+                        <SectionRow :colspan="7" :label="sec.label" :count="sec.rows.length" :collapsed="fold.isCollapsed(sec.key)"
+                            @toggle="fold.toggle(sec.key)" @toggle-all="fold.toggleAll(sections.map((x) => x.key))">
+                            <template #icon><Router class="size-3.5 text-muted" /></template>
+                            <template v-if="isCapsman(sec.key)" #actions>
+                                <button class="inline-flex items-center gap-1 text-muted hover:text-fg" title="Appareils autorisés ou refusés sur tous les SSID de ce routeur"
+                                    @click="openAcl(sec.controller, null)">
+                                    <Shield class="size-3.5" /> Règles communes<span v-if="commonCount(sec.key)"> ({{ commonCount(sec.key) }})</span>
+                                </button>
+                            </template>
+                        </SectionRow>
+                        <tr v-for="n in (fold.isCollapsed(sec.key) ? [] : sec.rows)" :key="n.id" v-bind="netSort.dragRow(n)" :class="canOperate && 'clickable'" @click="canOperate && openForm(n)">
                             <td>
                                 <div class="flex items-center gap-2">
                                     <component :is="n.enabled ? Wifi : WifiOff" class="size-4 text-primary" />
@@ -135,7 +179,15 @@ const durations = [[1, '1 heure'], [2, '2 heures'], [4, '4 heures'], [8, '8 heur
                                 <template v-if="n.is_temporary">{{ dateTime(n.starts_at) }} → {{ dateTime(n.ends_at) }}</template>
                                 <span v-else class="text-muted">Permanent</span>
                             </td>
-                            <td>{{ n.controller?.name || '—' }}</td>
+                            <td @click.stop>
+                                <button v-if="isCapsman(n.controller_device_id)" class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs hover:bg-hover"
+                                    :title="canOperate ? 'Gérer la liste blanche / noire de ce SSID' : 'Voir la liste d\'accès'" @click="openAcl(n.controller, n.ssid)">
+                                    <template v-if="aclOf(n).mode === 'allow'"><ShieldCheck class="size-3.5 text-ok" /> Liste blanche · {{ aclOf(n).count }}</template>
+                                    <template v-else-if="aclOf(n).mode === 'deny'"><ShieldBan class="size-3.5 text-bad" /> Liste noire · {{ aclOf(n).count }}</template>
+                                    <span v-else class="inline-flex items-center gap-1 text-muted"><Shield class="size-3.5" /> Aucune</span>
+                                </button>
+                                <span v-else class="text-muted">—</span>
+                            </td>
                             <td class="text-right" @click.stop>
                                 <Button v-if="canOperate" size="sm" variant="ghost" :icon="QrCode" title="QR code de connexion (image pour écran / vidéoprojecteur)" @click="qrNetwork = n" />
                                 <Button v-if="canOperate" size="sm" variant="ghost" :icon="Trash2" title="Supprimer" @click="destroy(n)" />
@@ -231,5 +283,6 @@ const durations = [[1, '1 heure'], [2, '2 heures'], [4, '4 heures'], [8, '8 heur
         </template>
     </Modal>
     <DeviceDrawer :device-id="drawer" @close="drawer = null" />
+    <WifiAccessList :target="aclTarget" :rules="aclTarget ? accessRules[aclTarget.controller.id] || [] : []" :choices="macChoices" @close="aclTarget = null" />
     <WifiQr :network="qrNetwork" @close="qrNetwork = null" />
 </template>

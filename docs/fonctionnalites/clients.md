@@ -21,7 +21,7 @@ La fiche réunit :
 - **Identité** : IP, MAC, **fabricant** (préfixe MAC, base IEEE du serveur) ou « MAC aléatoire (privée) » ;
 - **Type d'appareil** (téléphone, ordinateur, imprimante, téléphone IP…), déduit de l'analyse ;
 - **Connexion** : en ligne ou non, équipement, port ou SSID, VLAN, signal, débits, **connecté depuis** (Wi-Fi), **uptime** (SNMP, ou estimé par nmap), distance en sauts, première apparition, dernière vue ;
-- **Bail DHCP** relevé sur le routeur : statique ou dynamique, serveur, expiration, **classe annoncée** par le client (option 60 : « MSFT 5.0 » = Windows, « android-dhcp-13 » = Android 13, « dhcpcd…Linux… » = Linux et sa carte…), identifiant client ;
+- **Bail DHCP** relevé sur le routeur : statique ou dynamique, serveur, expiration, **classe annoncée** par le client (option 60 : « MSFT 5.0 » = Windows, « android-dhcp-13 » = Android 13, « dhcpcd…Linux… » = Linux et sa carte…), identifiant client. Un appareil changé de VLAN garde son ancien bail « bound » jusqu'à l'échéance : la fiche montre le bail de l'adresse retenue (`sync.lease_for`) ;
 - **Port d'accès** (filaire) : état, vitesse, PoE, mode VLAN, authentification MAC ;
 - **Authentification réseau** : device déclaré ou non, groupe, utilisateur, état, 5 dernières authentifications RADIUS ; enregistrement et vérification depuis la fiche (voir ci-dessous) ;
 - **Blocages pare-feu**, avec lien vers les règles ;

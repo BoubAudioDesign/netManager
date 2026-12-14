@@ -3,7 +3,7 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import cytoscape from 'cytoscape';
 import { isDark, token } from '../lib/theme';
 import { bps } from '../lib/format';
-import { clientRing, mergeLayout, treeLayout } from '../lib/topologyLayout';
+import { buildTree, clientRing, mergeLayout } from '../lib/topologyLayout';
 
 const props = defineProps({
     devices: { type: Array, required: true },
@@ -12,11 +12,12 @@ const props = defineProps({
     wans: { type: Array, default: () => [] },
     showClients: Boolean,
 });
-const emit = defineEmits(['select', 'select-client', 'move']);
+const emit = defineEmits(['select', 'select-client', 'move', 'convert']);
 const el = ref(null);
 let cy = null;
 
-// Clients placés à la main : position mémorisée dans le navigateur (les autres restent en couronne automatique)
+// Clients placés à la main : décalage par rapport à leur équipement {rx, ry}, mémorisé dans le navigateur (les autres
+// restent en couronne automatique). Ancien format {x, y} (absolu) converti au premier affichage.
 const MANUAL_KEY = 'nm.topology.clientPositions';
 let manual = {};
 try { manual = JSON.parse(localStorage.getItem(MANUAL_KEY) || '{}') || {}; } catch { manual = {}; }
@@ -89,11 +90,27 @@ function decorate(edge) {
     }
 }
 const WAN_OFFSET = { x: 0, y: -120 };
+let parents = {}; // équipement amont de chaque équipement (arbre de la carte)
+
+/** Équipements en aval de `id` (sous-arbre), qui le suivent quand on le déplace. */
+function descendants(id) {
+    const out = [];
+    const queue = [id];
+    while (queue.length) {
+        const cur = queue.shift();
+        for (const [child, p] of Object.entries(parents)) {
+            if (p === cur) { out.push(Number(child)); queue.push(Number(child)); }
+        }
+    }
+    return out;
+}
 
 function elements() {
     const primary = token('primary');
     const muted = token('muted');
-    const pos = mergeLayout(props.devices, props.links);
+    const { pos, parent, convert } = mergeLayout(props.devices, props.links);
+    parents = parent;
+    if (convert.length) emit('convert', convert);
     const nodes = props.devices.map((d) => ({
         data: {
             id: `d${d.id}`, deviceId: d.id, label: d.name, role: d.role,
@@ -126,7 +143,13 @@ function elements() {
         for (const c of props.clients) (perDevice[c.device_id] ||= []).push(c);
         for (const c of props.clients) {
             const group = perDevice[c.device_id];
-            const position = manual[c.id] || (pos[c.device_id] ? clientRing(pos[c.device_id], group.length, group.indexOf(c)) : undefined);
+            const center = pos[c.device_id];
+            let m = manual[c.id];
+            if (m && m.rx === undefined && center) { // ancien format absolu → décalage relatif
+                m = manual[c.id] = { rx: m.x - center.x, ry: m.y - center.y };
+                saveManual();
+            }
+            const position = center ? (m ? { x: center.x + m.rx, y: center.y + m.ry } : clientRing(center, group.length, group.indexOf(c))) : undefined;
             // device connu (Authentification réseau) : pictogramme et bordure à la couleur de son groupe
             const color = c.known ? c.known.color || primary : null;
             nodes.push({ position, data: {
@@ -204,7 +227,8 @@ function build() {
         if (id) emit('select', id);
         else if (e.target.data('clientId')) emit('select-client', e.target.data('clientId'));
     });
-    // un équipement déplacé entraîne ses clients en position automatique (pas ceux placés à la main)
+    // un équipement déplacé entraîne tout ce qui est en aval : équipements (placés à la main ou non, leurs positions
+    // sont relatives à l'amont), clients et nuage Internet
     const last = new Map();
     cy.on('grab', 'node[deviceId]', (e) => last.set(e.target.id(), { ...e.target.position() }));
     cy.on('drag', 'node[deviceId]', (e) => {
@@ -215,17 +239,28 @@ function build() {
         const dy = p.y - prev.y;
         last.set(n.id(), { ...p });
         if (!dx && !dy) return;
-        cy.nodes(`[parentDevice = ${n.data('deviceId')}]`).forEach((c) => {
-            if (manual[c.data('clientId')] || c.grabbed()) return;
-            c.position({ x: c.position('x') + dx, y: c.position('y') + dy });
-        });
+        const ids = [n.data('deviceId'), ...descendants(n.data('deviceId'))];
+        const moved = cy.collection();
+        for (const id of ids) {
+            if (id !== n.data('deviceId')) moved.merge(cy.getElementById(`d${id}`));
+            moved.merge(cy.nodes(`[parentDevice = ${id}]`));
+        }
+        moved.filter((x) => !x.grabbed()).forEach((x) => { x.position({ x: x.position('x') + dx, y: x.position('y') + dy }); });
     });
     cy.on('dragfree', 'node', (e) => {
         const id = e.target.data('deviceId');
-        if (id) return emit('move', { id, ...e.target.position() });
+        const p = e.target.position();
+        if (id) {
+            // position figée relative à l'équipement amont (absolue pour une racine)
+            const up = parents[id];
+            const a = up !== undefined ? cy.getElementById(`d${up}`).position() : null;
+            return emit('move', a ? { id, x: Math.round(p.x - a.x), y: Math.round(p.y - a.y), parent_id: up }
+                : { id, x: Math.round(p.x), y: Math.round(p.y), parent_id: null });
+        }
         const clientId = e.target.data('clientId');
-        if (clientId) {
-            manual[clientId] = { ...e.target.position() };
+        const center = clientId ? cy.getElementById(`d${e.target.data('parentDevice')}`) : null;
+        if (center?.length) {
+            manual[clientId] = { rx: p.x - center.position('x'), ry: p.y - center.position('y') };
             saveManual();
         }
     });
@@ -259,9 +294,12 @@ watch(isDark, () => cy?.style(style()) && cy.nodes().forEach((n) => {
     n.data('img', icon(n.data('role'), d && d.adoption_state !== 'pending' ? token('primary') : token('muted')));
 }));
 
-/** Réorganisation automatique : positions de l'arbre hiérarchique, animées ; renvoyées pour être mémorisées. */
+/**
+ * Réorganisation automatique : positions de l'arbre hiérarchique, animées. Renvoie les positions à enregistrer :
+ * racines en absolu, autres équipements en placement automatique (positions figées oubliées).
+ */
 function autoLayout() {
-    const pos = treeLayout(props.devices, props.links);
+    const { pos, parent } = buildTree(props.devices, props.links);
     cy?.nodes('[deviceId]').forEach((n) => {
         const p = pos[n.data('deviceId')];
         if (p) n.animate({ position: p }, { duration: 400 });
@@ -280,7 +318,9 @@ function autoLayout() {
         if (p) n.animate({ position: { x: p.x + WAN_OFFSET.x, y: p.y + WAN_OFFSET.y } }, { duration: 400 });
     });
     setTimeout(() => cy?.fit(undefined, 40), 450);
-    return pos;
+    return Object.entries(pos).map(([id, p]) => (parent[id] === undefined
+        ? { id: Number(id), x: Math.round(p.x), y: Math.round(p.y), parent_id: null }
+        : { id: Number(id), x: null, y: null, parent_id: null }));
 }
 
 defineExpose({ fit: () => cy?.fit(undefined, 40), autoLayout });

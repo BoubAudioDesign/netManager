@@ -6,7 +6,7 @@ Pour les opérateurs. Mis à jour : 2026-12-11.
 Partout où un port est affiché (face avant, liste des ports, panneau, voisins, clients, tableau de bord, page Routeur, ports des clients sur la carte), seul son **numéro** est écrit : « 48 » pour GigabitEthernet1/0/48, « 8 » pour ether8-SW-MAIN, « SFP1 » pour sfp-sfpplus1. Le nom complet et la description restent dans l'infobulle, au survol. Sur MikroTik, le numéro vient du nom d'usine du port (`default-name`), qui ne change pas quand on renomme l'interface. Les liaisons entre équipements, sur la carte, gardent les noms complets des ports.
 
 ## Vue « face avant »
-Chaque switch affiche ses ports : couleur selon l'état et la vitesse (éteint, 100 M, 1 G, 10 G), icône PoE, icône port montant, VLAN au survol. Les cages SFP sont regroupées après les ports cuivre. Au survol : adresses MAC des appareils branchés (« aucune MAC apprise » si le port est connecté mais n'a rien appris). Un triangle rouge signale une anomalie de liaison.
+Chaque switch affiche ses ports : couleur selon l'état et la vitesse (éteint, 100 M, 1 G, 10 G), icône PoE, icône port montant, VLAN au survol. Les cages SFP sont regroupées après les ports cuivre, sous l'intitulé « SFP », et dessinées carrées avec un cadre intérieur (légende « SFP »). Au survol : adresses MAC des appareils branchés (« aucune MAC apprise » si le port est connecté mais n'a rien appris). Un triangle rouge signale une anomalie de liaison.
 
 Dans la liste des ports de la fiche, la colonne *Raccordé à* affiche aussi, sous le nom, l'adresse MAC distante de tout port connecté (nombre de MAC pour un port montant).
 

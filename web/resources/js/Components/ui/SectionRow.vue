@@ -25,6 +25,7 @@ const emit = defineEmits(['toggle', 'toggle-all']);
                 {{ label }}
                 <span v-if="count !== null" class="font-normal text-muted">({{ count }})</span>
             </span>
+            <span v-if="$slots.actions" class="float-right font-normal" @click.stop><slot name="actions" /></span>
         </td>
     </tr>
 </template>

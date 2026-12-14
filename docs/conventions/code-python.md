@@ -17,7 +17,7 @@ Chemin : `engine/netmanager_engine/` (moteur) et `engine/plugins/<nom>/` (plug-i
 - Opérations existantes : `port.set_access`, `port.set_trunk`, `port.set_admin`, `port.set_description`, `port.set_mac_auth`, `mac_auth.ensure` (réglages globaux seuls) ;
   `poe.set`, `poe.cycle`, `poe.global` ; `vlan.ensure`, `vlan.propagate`, `vlan.l3` ;
   `macvlan.set`, `macvlan.remove`, `macvlan.sync` ; `firewall.sync`, `firewall.order` ;
-  `wifi.ssid.upsert`, `wifi.ssid.delete`, `wifi.ssid.expiry`, `capsman.enable`, `cap.enable` ;
+  `wifi.ssid.upsert`, `wifi.ssid.delete`, `wifi.ssid.expiry`, `wifi.acl.set`, `capsman.enable`, `cap.enable` ;
   `security.encryption`, `security.passphrase` ; `config.save`, `snmp.configure`.
 - Une opération nouvelle est ajoutée à `VERIFIED_OPS` (`sdk/cli.py`) si son résultat doit être relu après application.
 - Les opérations qui ne concernent qu'un port indépendant (PoE, nom, admin) peuvent être regroupées dans une même session ; voir `batchable()`.

@@ -52,3 +52,36 @@ def warn(message: object) -> None:
 
 def error(message: object) -> None:
     report(message, "error")
+
+
+# ------------------------------------------------------------------ jauge
+# Avancement chiffré de l'étape en cours (transfert de fichier, attente…), affiché en barre dans l'interface
+# (colonne net_jobs.progress). total=None : durée inconnue (barre animée sans pourcentage).
+GaugeWriter = Callable[[dict | None], None]
+
+
+def set_gauge_writer(fn: GaugeWriter | None) -> None:
+    _local.gauge = fn
+    _local.gauge_at = 0.0
+
+
+def gauge(label: str | None, done: float | None = None, total: float | None = None, text: str | None = None,
+          force: bool = False) -> None:
+    """Met à jour la jauge (au plus une écriture par seconde, sauf `force` ou fin) ; label=None l'efface."""
+    import time
+    fn = getattr(_local, "gauge", None)
+    if fn is None:
+        return
+    now = time.monotonic()
+    finished = label is None or (total is not None and done is not None and done >= total)
+    if not (force or finished) and now - getattr(_local, "gauge_at", 0.0) < 1.0:
+        return
+    _local.gauge_at = now
+    value = None if label is None else {
+        "label": label, "done": done, "total": total, "text": text,
+        "percent": round(100 * done / total, 1) if total and done is not None else None,
+    }
+    try:
+        fn(value)
+    except Exception:  # noqa: BLE001
+        pass

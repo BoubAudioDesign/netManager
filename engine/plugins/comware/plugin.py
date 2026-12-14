@@ -44,7 +44,13 @@ from .parsers import (
     parse_mac_table,
     parse_poe,
     parse_version,
+    family_of_model,
+    parse_boot_loader,
+    parse_dir,
+    release_of,
 )
+
+YES_NO = r"\[Y/N\]\s*:?\s*$"
 
 POE_MODES = ("auto-on", "forced-on", "off")
 PRIO_LABELS = {"low": "basse", "high": "haute", "critical": "critique"}
@@ -70,6 +76,18 @@ POE_GLOBAL_OPTIONS = [
     {"key": "reset", "type": "bool", "default": False,
      "label": "Réinitialiser le PoE au redémarrage du switch"},
 ]
+
+
+FW_ERROR_RE = re.compile(r"^\s*(?:Error:.*|%\s*(?!Total\b)\w.*|.*\b(?:failed|failure|timed out|timeout|not supported|"
+                         r"insufficient|no enough|not enough|cannot|can't|invalid|doesn't exist|does not exist|not exist)\b.*)$", re.I | re.M)
+
+
+def _fw_error(output: str | None) -> str | None:
+    """Première ligne d'erreur d'une commande de firmware (téléchargement, installation, suppression). Les
+    questions de confirmation (« The file cannot be restored. Delete …? [Y/N] ») ne sont pas des erreurs."""
+    text = "\n".join(ln for ln in (output or "").splitlines() if "[Y/N]" not in ln.upper())
+    m = FW_ERROR_RE.search(text)
+    return m.group(0).strip()[:300] if m else None
 
 
 def _block(iface: str, cmds: list[str]) -> list[str]:
@@ -114,9 +132,69 @@ class ComwarePlugin(CliPlugin):
                    "mac_auth_multi_vlan_supported": (ver.get("major") or 0) >= 7, "poe": self.poe_info(),
                    "mac_auth_issue": self.mac_auth_issue(self.config()),
                    "snmp_configurable": True, "config_save": True,
+                   # mise à jour du firmware depuis netManager (image .ipe par TFTP), Comware 7 seulement
+                   "firmware_upgrade": (ver.get("major") or 0) >= 7,
                    # VLAN d'un trunk = liste « port trunk permit vlan », PVID compris s'il y est autorisé
                    "trunk_permit_list": True},
         )
+
+    # ------------------------------------------------------------ firmware (moteur : netmanager_engine.firmware)
+    firmware_extension = ".ipe"
+
+    def firmware_status(self) -> dict[str, Any]:
+        """Version en service, famille d'images attendue, images de démarrage et contenu de la flash (relus)."""
+        ver = parse_version(self.cli.send_command("display version"))
+        flash = parse_dir(self.cli.send_command("dir"))
+        return {
+            "version": ver.get("version"), "release": release_of(ver.get("version")),
+            "family": family_of_model(ver.get("model")), "model": ver.get("model"),
+            "boot": parse_boot_loader(self.cli.send_command("display boot-loader")),
+            "files": flash["files"], "free": flash["free"], "total": flash["total"],
+        }
+
+    def firmware_save(self) -> None:
+        """`save force` : configuration courante enregistrée comme configuration de démarrage."""
+        out = self.cli.save()
+        if error := _fw_error(out):
+            raise PluginError(f"Enregistrement refusé : {error}")
+
+    def _interact(self, command: str, answers: list[tuple[str, str]], **kw: Any) -> str:
+        """Commande interactive passée en vue utilisateur (<SW>) : après `save force`, netmiko laisse la session
+        en vue système ([SW]), où `boot-loader`, `tftp`, `delete` et `reboot` n'existent pas (constaté sur SW-MAIN-5)."""
+        handle = getattr(self.cli, "handle", None)
+        if handle is not None and handle.check_config_mode():
+            handle.exit_config_mode()  # « return »
+        return self.cli.interact(command, answers, **kw)
+
+    def firmware_fetch(self, server: str, name: str, timeout: float, tick: Callable[[], None] | None = None,
+                       on_output: Callable[[str], None] | None = None) -> str:
+        """Le switch télécharge `name` depuis le serveur TFTP vers la racine de sa flash."""
+        out = self._interact(f"tftp {server} get {name} flash:/{name}", [(r"overwrite.*" + YES_NO, "Y"), (YES_NO, "Y")],
+                             timeout=timeout, on_output=on_output, tick=tick)
+        if error := _fw_error(out):
+            raise PluginError(f"Téléchargement TFTP en échec : {error}")
+        return out
+
+    def firmware_install(self, name: str, timeout: float = 1800, tick: Callable[[], None] | None = None,
+                         on_output: Callable[[str], None] | None = None) -> str:
+        """Vérifie et décompresse l'image IPE, puis la désigne comme image de démarrage principale de tous
+        les membres (IRF compris) : `boot-loader file flash:/X.ipe all main`."""
+        out = self._interact(f"boot-loader file flash:/{name} all main", [(YES_NO, "Y")],
+                                timeout=timeout, on_output=on_output, tick=tick)
+        if error := _fw_error(out):
+            raise PluginError(f"Installation refusée par le switch : {error}")
+        return out
+
+    def firmware_delete(self, name: str) -> None:
+        """Supprime définitivement un fichier de la flash (sans corbeille)."""
+        out = self._interact(f"delete /unreserved flash:/{name}", [(YES_NO, "Y")], timeout=120)
+        if error := _fw_error(out):
+            raise PluginError(f"Suppression de {name} refusée : {error}")
+
+    def firmware_reboot(self) -> str:
+        """Redémarre le switch (configuration déjà enregistrée juste avant : pas de nouvel enregistrement)."""
+        return self._interact("reboot", [(r"save current configuration.*" + YES_NO, "N"), (YES_NO, "Y")],
+                              final=r"reboot the device.*" + YES_NO, timeout=180, disconnect_ok=True)
 
     @staticmethod
     def mac_auth_issue(cfg: ComwareConfig) -> str | None:

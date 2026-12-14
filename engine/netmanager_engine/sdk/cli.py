@@ -89,6 +89,59 @@ class NetmikoSession:
         progress.detail("Enregistrement de la configuration (save)")
         return self.handle.save_config()
 
+    def interact(self, command: str, answers: list[tuple[str, str]], timeout: float,
+                 on_output: Callable[[str], None] | None = None, tick: Callable[[], None] | None = None,
+                 disconnect_ok: bool = False, final: str | None = None) -> str:
+        """Commande longue et interactive (transfert, installation, redémarrage) : sortie lue au fil de l'eau,
+        questions de l'équipement (« [Y/N] », nom de fichier…) répondues d'après `answers` [(regex, réponse)],
+        fin au retour de l'invite. `tick` est appelé à chaque tour (jauge). `disconnect_ok` : la coupure de la
+        session (redémarrage) termine la commande au lieu d'être une erreur. `final` : question dont la réponse
+        termine la commande (5 s de lecture encore) — un switch qui redémarre ne ferme pas toujours la session
+        SSH proprement (constaté sur SW-MAIN-5 : session ni fermée ni répondante)."""
+        h = self.handle
+        prompt = re.compile(r"[<\[]" + re.escape(h.base_prompt) + r"[^\n<>\[\]]*[>\]]\s*$")
+        progress.detail(f"> {command}")
+        h.write_channel(command + h.RETURN)
+        out, answered_at = "", 0
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                chunk = h.read_channel()
+            except Exception as exc:  # noqa: BLE001 - session coupée
+                if disconnect_ok:
+                    return out
+                raise DeviceUnreachable(f"Session interrompue pendant « {command} » : {exc}") from exc
+            if chunk:
+                out += chunk
+                if on_output:
+                    on_output(chunk)
+                pending = out[answered_at:]
+                for rx, reply in answers:
+                    if re.search(rx, pending, re.I):
+                        progress.detail(f"Réponse « {reply or '(Entrée)'} » à : {pending.strip().splitlines()[-1][:160]}")
+                        h.write_channel(reply + h.RETURN)
+                        answered_at = len(out)
+                        if final and re.search(final, pending, re.I):
+                            end = time.monotonic() + 5
+                            while time.monotonic() < end:
+                                try:
+                                    out += h.read_channel() or ""
+                                except Exception:  # noqa: BLE001 - session coupée : attendu
+                                    break
+                                time.sleep(0.5)
+                            return out
+                        break
+                else:
+                    if len(out) > len(command) and prompt.search(out[answered_at:]):
+                        return out
+            elif disconnect_ok and getattr(getattr(h, "remote_conn", None), "closed", False):
+                return out  # session fermée par l'équipement (redémarrage)
+            if tick:
+                tick()
+            if time.monotonic() > deadline:
+                raise PluginError(f"« {command} » sans fin après {int(timeout)} s")
+            time.sleep(0.3)
+
 
 # ------------------------------------------------------------------ helpers
 def cli_change(description: str, commands: list[str], rollback: list[str] | None = None,

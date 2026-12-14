@@ -123,6 +123,22 @@ def netgear(registry):
     return registry.get("netgear").cls(ConnectionInfo(host="sw"), session=fake), fake
 
 
+def test_netgear_sfp_from_entity_descr(registry):
+    """GS310TP 1.0.5.12 réel : ifDescr « GigabitEthernet9 » sans indication de média ; seule la description
+    ENTITY-MIB du châssis donne les cages SFP (« … with 2 SFP Ports »), les derniers ports de la façade."""
+    v = gs310tp()
+    for i in range(1, 11):
+        v[f"{OID['ifDescr']}.{i}"] = f"GigabitEthernet{i}".encode()
+    v[f"{OID['ifName']}.1000"], v[f"{OID['ifType']}.1000"] = b"LAG1", 161
+    v[f"{OID['ifName']}.10000"], v[f"{OID['ifType']}.10000"] = b"CPU", 1
+    v[f"{OID['entDescr']}.64"] = b"Stack"
+    v[f"{OID['entDescr']}.67108992"] = b"S350 Series 8-Port Gigabit PoE+ Ethernet Smart Managed Pro Switch with 2 SFP Ports"
+    p = registry.get("netgear").cls(ConnectionInfo(host="sw"), session=NetgearFake(v))
+    types = {i.name: i.type for i in p.interfaces() if i.physical}
+    assert [n for n, t in types.items() if t == "sfp"] == ["g9", "g10"]
+    assert types["g8"] == "ether"
+
+
 def test_bitmaps():
     assert ports_to_hex({1, 9, 10}, 2) == "80c0"
     assert bits_to_ports(bytes.fromhex("80c0")) == {1, 9, 10}

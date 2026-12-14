@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import codecs
+import select
 import ssl
-from typing import Any, Protocol
+import time
+from typing import Any, Callable, Protocol
 
 from netmanager_engine.sdk import ConnectionInfo, DeviceUnreachable, PluginError, progress
 
@@ -116,3 +118,51 @@ class LibrouterosClient:
                 raise PluginError("Client RouterOS non connecté")
             return [dict(r) for r in self.api(f"/{command}", **params)]
         return [dict(r) for r in self._path(path)(command, **params)]
+
+    def stream(self, path: str, command: str, on_reply: Callable[[dict[str, Any]], None] | None = None,
+               tick: Callable[[], None] | None = None, timeout: float = 600, **params: Any) -> list[dict[str, Any]]:
+        """Commande longue (téléchargement, fetch) : chaque réponse intermédiaire est passée à `on_reply` dès
+        réception, `tick` est appelé chaque seconde sans réponse. librouteros n'expose les réponses qu'à la fin."""
+        if self.api is None:
+            raise PluginError("Client RouterOS non connecté")
+        cmd = "/" + "/".join([p for p in path.split("/") if p] + [command])
+        progress.detail(f"Commande {cmd}")
+        api = self.api
+        sock = api.protocol.transport.sock
+        words = [f"={k}={'yes' if v is True else 'no' if v is False else v}" for k, v in params.items()]
+        old = sock.gettimeout()
+        sock.settimeout(60)  # une réponse commencée arrive en entier ; l'attente entre réponses passe par select
+        out: list[dict[str, Any]] = []
+        traps: list[str] = []
+        deadline = time.monotonic() + timeout
+        try:
+            api.protocol.writeSentence(cmd, *words)
+            while True:
+                pending = getattr(sock, "pending", lambda: 0)()  # données déjà déchiffrées (api-ssl)
+                if not pending and not select.select([sock], [], [], 1.0)[0]:
+                    if tick:
+                        tick()
+                    if time.monotonic() > deadline:
+                        raise PluginError(f"{cmd} : pas de fin après {int(timeout)} s")
+                    continue
+                reply, row = api.readSentence()
+                if reply == "!trap":
+                    traps.append(str(row.get("message") or row))
+                elif reply == "!fatal":
+                    raise PluginError(f"{cmd} : session fermée par l'équipement ({row})")
+                elif reply == "!re":
+                    out.append(dict(row))
+                    if on_reply:
+                        on_reply(dict(row))
+                elif reply == "!done":
+                    break
+        except OSError as exc:
+            raise PluginError(f"{cmd} : {exc}") from exc
+        finally:
+            try:
+                sock.settimeout(old)
+            except OSError:
+                pass
+        if traps:
+            raise PluginError(f"{cmd} : " + " ; ".join(traps))
+        return out

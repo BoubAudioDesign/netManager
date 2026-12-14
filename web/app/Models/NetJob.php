@@ -19,6 +19,7 @@ class NetJob extends Model
         return [
             'payload' => 'array',
             'result' => 'array',
+            'progress' => 'array',
             'created_at' => 'datetime',
             'started_at' => 'datetime',
             'finished_at' => 'datetime',
