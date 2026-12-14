@@ -2,6 +2,9 @@
 
 Format : `0.2.MMDD`, suivi d'un numéro de publication du jour si besoin (voir [conventions générales](../conventions/general.md)).
 
+## Non publié
+- Page VLAN : la colonne « Équipements » affichait toujours 0, et aucun équipement n'était présélectionné dans l'onglet de déploiement d'un VLAN. `VlanController::index` fusionnait deux collections Eloquent d'interfaces chargées sans `id` ; la fusion se fait par clé primaire, et elle ne gardait aucune ligne. Les identifiants d'équipement sont maintenant fusionnés directement (exemple : 18 équipements sur le VLAN 1).
+
 ## 0.2.12141 — 14 décembre 2026
 - **Mise à jour du firmware des HP 5130** (menu Firmware, [fonctionnalité](../fonctionnalites/firmware.md), [décision 0008](../decisions/0008-tftp-integre-file-firmware.md)) :
   - **Bibliothèque d'images** : dépôt de fichiers `.ipe` par glisser-déposer, avec une jauge par fichier. La famille, la version et la somme MD5 sont relevées (table `firmware_images`, dossier `/var/lib/netmanager/firmware`).

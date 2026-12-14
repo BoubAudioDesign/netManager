@@ -21,7 +21,9 @@ class VlanController extends Controller
             $access = $ifaces->where('mode', 'access')->where('pvid', $v->vid);
             $trunk = $ifaces->filter(fn ($i) => in_array($v->vid, $i->tagged_vlans ?? []));
 
-            $present = $access->merge($trunk)->pluck('device_id')->unique()->values();
+            // identifiants fusionnés, pas les modèles : chargées sans `id`, deux collections Eloquent fusionnées
+            // (clés = getKey(), toutes nulles) ne gardaient aucune ligne, d'où 0 équipement partout
+            $present = $access->pluck('device_id')->merge($trunk->pluck('device_id'))->unique()->values();
 
             return $v->toArray() + [
                 'access_ports' => $access->count(),
