@@ -2,7 +2,7 @@
 
 La page **Wifi** gère les réseaux sans fil (SSID) et les bornes. netManager pilote le **contrôleur CAPsMAN** du routeur, pas les bornes elles-mêmes : les bornes cAP ac tournent sous RouterOS 6 et sont configurées par le contrôleur.
 
-> **Capture à faire** : la liste des SSID, avec un SSID permanent et un SSID temporaire (`images/wifi-ssid.png`).
+![La liste des SSID, avec un SSID permanent et un SSID temporaire](images/wifi-ssid.png)
 
 ## Les SSID
 

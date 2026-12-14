@@ -2,6 +2,9 @@
 
 Une entrée par commit, la plus récente en haut, ajoutée **dans le commit lui-même** : date, version (`VERSION`) et résumé de ce que le commit apporte. Le détail de chaque version (cas d'origine, tables, opérations) se trouve dans le [journal des versions](docs/suivi/journal-des-versions.md). Règle : [conventions générales](docs/conventions/general.md#commits).
 
+## 2026-12-14 — 0.2.12141 (documentation)
+- Guide utilisateur : les 14 captures d'écran annoncées sont ajoutées (tableau de bord, équipements, face avant, panneau de port, topologie, clients, VLAN, Wifi, RADIUS, pare-feu, routeur, fenêtre de suivi, paramètres), prises sur un réseau de démonstration fictif ; PDF régénéré.
+
 ## 2026-12-14 — 0.2.12141
 - Firmware (nouveau menu) :
   - HP 5130 (Comware 7) : bibliothèque d'images `.ipe`, mise à jour dans une file dédiée du worker (save force, place sur la flash, transfert TFTP avec jauge, `boot-loader`), redémarrage proposé et suivi jusqu'au contrôle de la version ;

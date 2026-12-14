@@ -2,7 +2,7 @@
 
 La page **Routeur** présente le routeur principal (MikroTik) : ses interfaces, son état et ses liens.
 
-> **Capture à faire** : la page Routeur, avec la liste des interfaces et leur type (`images/routeur.png`).
+![La page Routeur, avec la liste des interfaces et leur type](images/routeur.png)
 
 ## Ce que montre la page
 

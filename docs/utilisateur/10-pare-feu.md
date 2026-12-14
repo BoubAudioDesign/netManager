@@ -4,7 +4,7 @@ La page **Pare-feu** gère les règles de filtrage du routeur MikroTik. Le modè
 
 > **Important** : les règles s'écrivent dans netManager, puis s'**appliquent** au routeur après sauvegarde et prévisualisation. Une règle n'est active sur le routeur qu'après application.
 
-> **Capture à faire** : la matrice des flux, avec les zones en lignes et en colonnes (`images/pare-feu-matrice.png`).
+![La matrice des flux, avec les zones en lignes et en colonnes](images/pare-feu-matrice.png)
 
 ## Les onglets
 

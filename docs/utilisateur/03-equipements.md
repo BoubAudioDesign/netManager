@@ -13,7 +13,7 @@ Le menu **Équipements** liste tous les équipements du réseau : routeur, switc
 
 Un badge **isolé** signale un routeur qui fait du NAT vers un autre réseau (voir plus bas). Le badge **principal** désigne le routeur principal.
 
-> **Capture à faire** : la liste des équipements, avec un équipement en ligne, un en attente d'adoption et un ignoré (`images/liste-equipements.png`).
+![Liste des équipements : équipements en ligne et deux équipements en attente d'adoption](images/liste-equipements.png)
 
 ## Découvrir les équipements
 
@@ -65,7 +65,7 @@ Les boutons d'action se trouvent dans l'en-tête de la fiche :
 
 *Figure 2 — Fiche du switch SW-3 : en-tête avec les boutons d'action, puis grille des ports.*
 
-> **Capture à faire** : l'en-tête de la fiche avec le bouton **Réparer l'auth. MAC** et le bouton **Enregistrer la config** mis en avant (`images/fiche-equipement-actions.png`).
+![L'en-tête de la fiche avec le bouton **Réparer l'auth. MAC** et le bouton **Enregistrer la config** mis en avant](images/fiche-equipement-actions.png)
 
 ## Identifiants
 

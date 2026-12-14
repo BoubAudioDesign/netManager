@@ -2,7 +2,7 @@
 
 La page **Clients** liste tous les appareils vus sur le réseau, filaires et Wi-Fi.
 
-> **Capture à faire** : la liste des clients, avec les onglets Tous / Wifi / Filaires, un groupe replié et un client déclaré (`images/clients.png`).
+![La liste des clients, avec les onglets Tous / Wifi / Filaires, un groupe replié et un client déclaré](images/clients.png)
 
 ## La liste
 
