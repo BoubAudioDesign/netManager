@@ -2,7 +2,7 @@
 
 La page **VLAN** gère les réseaux locaux virtuels : leur numéro, leur nom, leur propagation sur les switches et leur routage sur le routeur. Le routeur MikroTik est le maître des VLAN : c'est lui qui les crée en premier.
 
-> **Capture à faire** : la liste des VLAN avec le formulaire d'un VLAN ouvert (`images/vlan.png`).
+![La liste des VLAN avec le formulaire d'un VLAN ouvert](images/vlan.png)
 
 ## Créer et modifier un VLAN
 

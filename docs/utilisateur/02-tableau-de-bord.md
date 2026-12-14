@@ -9,7 +9,7 @@ Le tableau de bord est la page d'accueil. Il donne en un coup d'œil l'état du 
 - **Consommation PoE** : puissance réellement fournie aux appareils alimentés, pour les switches qui gèrent le PoE.
 - **Ports les plus chargés** : les ports dont le débit est le plus élevé, avec la réception (↓) et l'émission (↑). Chaque ligne indique le port et l'équipement.
 
-> **Capture à faire** : le tableau de bord complet, avec ses indicateurs et la liste des ports les plus chargés (`images/tableau-de-bord.png`).
+![Le tableau de bord complet, avec ses indicateurs et la liste des ports les plus chargés](images/tableau-de-bord.png)
 
 Les indicateurs se mettent à jour avec le sondage temps réel (environ toutes les 10 secondes lorsque SNMP est activé) et après chaque collecte.
 

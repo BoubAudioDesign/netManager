@@ -19,7 +19,7 @@ Chaque switch affiche une représentation de ses ports :
 - Les cages SFP sont regroupées après les ports cuivre, sous l'intitulé « SFP ». Elles sont carrées, avec un cadre intérieur.
 - Au survol, les adresses MAC des appareils branchés s'affichent (« aucune MAC apprise » si le port est connecté mais n'a rien appris).
 
-> **Capture à faire** : la face avant d'un switch avec des ports éteints, connectés, PoE et un port montant (`images/face-avant.png`).
+![La face avant d'un switch avec des ports éteints, connectés, PoE et un port montant](images/face-avant.png)
 
 ## Le panneau d'un port
 
@@ -37,7 +37,7 @@ Pour une adresse non enregistrée, le bouton **Autoriser (RADIUS)** ouvre le for
 
 *Figure 1 — Panneau du port GigabitEthernet1/0/2 d'un switch : mode trunk, VLAN natif et taggés, bouton Prévisualiser.*
 
-> **Capture à faire** : le panneau d'un port d'accès connecté, avec un appareil enregistré dans Authentification réseau (`images/panneau-port-acces.png`).
+![Le panneau d'un port d'accès connecté, avec un appareil enregistré dans Authentification réseau](images/panneau-port-acces.png)
 
 Dans la liste des ports d'une fiche d'équipement, la colonne **Raccordé à** indique la MAC distante de chaque port connecté (ou le nombre de MAC pour un port montant).
 

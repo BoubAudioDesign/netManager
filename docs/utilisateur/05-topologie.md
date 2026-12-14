@@ -2,7 +2,7 @@
 
 La page **Topologie** dessine le réseau sous forme de carte interactive : routeur, switches, bornes, et clients.
 
-> **Capture à faire** : la carte complète, avec le routeur, deux switches, une borne et quelques clients (`images/topologie.png`).
+![La carte complète, avec le routeur, deux switches, une borne et quelques clients](images/topologie.png)
 
 ## Lire la carte
 

@@ -2,6 +2,9 @@
 
 Format : `0.2.MMDD`, suivi d'un numéro de publication du jour si besoin (voir [conventions générales](../conventions/general.md)).
 
+## Non publié
+- Guide utilisateur : les 14 captures d'écran annoncées (« Capture à faire ») sont ajoutées dans [images/](../utilisateur/images/) : tableau de bord, liste des équipements, boutons de la fiche, face avant, panneau d'un port d'accès, topologie, clients, VLAN, SSID, devices RADIUS, matrice du pare-feu, routeur, fenêtre de suivi, paramètres. Prises sur une base de démonstration au réseau fictif. PDF régénéré (51 pages).
+
 ## 0.2.12141 — 14 décembre 2026
 - **Mise à jour du firmware des HP 5130** (menu Firmware, [fonctionnalité](../fonctionnalites/firmware.md), [décision 0008](../decisions/0008-tftp-integre-file-firmware.md)) :
   - **Bibliothèque d'images** : dépôt de fichiers `.ipe` par glisser-déposer, avec une jauge par fichier. La famille, la version et la somme MD5 sont relevées (table `firmware_images`, dossier `/var/lib/netmanager/firmware`).

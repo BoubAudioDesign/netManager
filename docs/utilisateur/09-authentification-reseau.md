@@ -2,7 +2,7 @@
 
 La page **Authentification réseau** (RADIUS) décide quel VLAN reçoit chaque appareil branché sur un port en authentification MAC. Elle s'appuie sur **FreeRADIUS**, dont la base SQL est partagée avec netManager.
 
-> **Capture à faire** : l'onglet **Devices**, avec les sections par groupe et un device désactivé (`images/radius-devices.png`).
+![L'onglet **Devices**, avec les sections par groupe et un device désactivé](images/radius-devices.png)
 
 ## Principe
 

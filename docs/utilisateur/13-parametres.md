@@ -2,7 +2,7 @@
 
 Le menu **Paramètres** est réservé aux administrateurs. Il regroupe la configuration de netManager, les comptes et les plug-ins.
 
-> **Capture à faire** : l'onglet **Découverte & collecte**, avec les deux réglages globaux (`images/parametres-general.png`).
+![L'onglet **Découverte & collecte**, avec les deux réglages globaux](images/parametres-general.png)
 
 Les onglets sont :
 

@@ -75,7 +75,7 @@ Point d'avancement. Mis à jour : 2026-12-14. Version : **0.2.12141** (`VERSION`
 - **11/12** : modification de port sans relecture complète de l'équipement en fin de tâche (environ 11 s de moins sur un HP 5130).
 
 ## En cours
-- **Guide utilisateur** : chapitres 0 à 15 rédigés ([docs/utilisateur](../utilisateur/README.md)), PDF généré. Reste les captures d'écran signalées dans chaque chapitre.
+- **Guide utilisateur** : chapitres 0 à 15 rédigés ([docs/utilisateur](../utilisateur/README.md)), avec leurs captures d'écran (réseau de démonstration fictif), PDF régénéré.
 - **Mesure de la lenteur des applications** : les temps (planification, envoi, vérification, enregistrement, synchronisation) sont enregistrés. Reste à mesurer sur la prochaine application réelle pour savoir si l'enregistrement ou la synchronisation dominent.
 - **Phase 7 (routeur)** : NAT, restauration d'une sauvegarde du pare-feu, adresses IP, interfaces VLAN, routes, DHCP par VLAN, baux statiques, DNS local, QoS. Voir [feuille-de-route](feuille-de-route.md).
 

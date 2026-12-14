@@ -6,7 +6,7 @@ netManager garde trois traces : la **fenêtre de suivi** pour la tâche en cours
 
 Toute action qui dure plus d'une seconde et demie ouvre une fenêtre en bas de l'écran : synchronisation, application d'une modification, prévisualisation, export, pare-feu, redémarrage de port, adoption, analyse d'un client.
 
-> **Capture à faire** : la fenêtre de suivi pendant une application, en vue **Détaillé** (`images/fenetre-suivi.png`).
+![La fenêtre de suivi pendant une application, en vue **Détaillé**](images/fenetre-suivi.png)
 
 - **Synthèse** : les grandes étapes (connexion, lecture, changements appliqués, vérification, enregistrement, résultat).
 - **Détaillé** : en plus, chaque lecture et chaque commande envoyée à l'équipement. Le choix est mémorisé dans le navigateur.

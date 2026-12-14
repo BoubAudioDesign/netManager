@@ -37,7 +37,9 @@ Prérequis : le paquet Python `markdown` et Microsoft Edge ou Google Chrome (imp
 
 ## Captures d'écran
 
-Les captures se trouvent dans [images/](images/). Les emplacements à compléter sont signalés dans chaque chapitre par une note « Capture à faire ».
+Les captures se trouvent dans [images/](images/). Chaque chapitre a les siennes : il n'y a plus d'emplacement « Capture à faire ».
+
+Elles sont prises en thème sombre, à double résolution, sur une base de démonstration au réseau entièrement fictif (routeur GW-1, switches SW-CORE, SW-3 et SW-ATELIER, bornes AP-HALL et AP-BUREAUX, adresses en 192.168.x.x). Aucune n'est prise sur le réseau réel. Pour en ajouter une, signaler d'abord son emplacement par une note « Capture à faire » avec le nom du fichier prévu, puis la remplacer par l'image.
 
 ## Pour les auteurs
 
