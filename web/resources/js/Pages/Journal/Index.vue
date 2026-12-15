@@ -1,9 +1,10 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
 import { Head, Link, router, usePage } from '@inertiajs/vue3';
-import { ChevronRight, Trash2 } from 'lucide-vue-next';
+import { ChevronRight, Filter, Trash2 } from 'lucide-vue-next';
 import Button from '../../Components/ui/Button.vue';
 import Card from '../../Components/ui/Card.vue';
+import Modal from '../../Components/ui/Modal.vue';
 import Tabs from '../../Components/ui/Tabs.vue';
 import JobStatus from '../../Components/JobStatus.vue';
 import ChangeList from '../../Components/ChangeList.vue';
@@ -13,10 +14,33 @@ import { useSort } from '../../lib/useSort';
 import { dateTime } from '../../lib/format';
 import { JOB_LABELS } from '../../lib/api';
 
-const props = defineProps({ jobs: Object, audit: Array, tab: String, status: String, device: Number, devices: { type: Array, default: () => [] } });
+const props = defineProps({
+    jobs: Object, audit: Array, tab: String, status: String, device: Number, devices: { type: Array, default: () => [] },
+    skipSuccess: { type: Array, default: () => [] }, autoCounts: { type: [Object, Array], default: () => ({}) },
+});
 const page = usePage();
 const canOperate = computed(() => ['operator', 'admin'].includes(page.props.auth?.user?.role));
+const isAdmin = computed(() => page.props.auth?.user?.role === 'admin');
 const tab = ref(props.tab || 'jobs');
+
+// ---- filtre d'enregistrement : réussites automatiques non gardées pour les types choisis
+const filterOpen = ref(false);
+const filterForm = ref({ skip: [], purge: false });
+const counts = computed(() => (Array.isArray(props.autoCounts) ? {} : props.autoCounts));
+// types proposés : connus, ou vus dans les réussites automatiques ; les plus fréquents d'abord
+const filterTypes = computed(() => [...new Set([...Object.keys(JOB_LABELS), ...Object.keys(counts.value), ...props.skipSuccess])]
+    .sort((a, b) => (counts.value[b] || 0) - (counts.value[a] || 0) || (JOB_LABELS[a] || a).localeCompare(JOB_LABELS[b] || b)));
+function openFilter() {
+    filterForm.value = { skip: [...props.skipSuccess], purge: false };
+    filterOpen.value = true;
+}
+function toggleSkip(t) {
+    const s = filterForm.value.skip;
+    filterForm.value.skip = s.includes(t) ? s.filter((x) => x !== t) : [...s, t];
+}
+function saveFilter() {
+    router.put('/journal/filters', filterForm.value, { preserveScroll: true, onSuccess: () => (filterOpen.value = false) });
+}
 const open = ref(null);
 const status = ref(props.status || '');
 const device = ref(props.device || '');
@@ -81,6 +105,9 @@ function duration(j) {
                 <option value="">Tous les états</option><option value="failed">Échecs</option><option value="done">Terminées</option>
                 <option value="running">En cours</option><option value="queued">En file</option>
             </select>
+            <Button v-if="tab === 'jobs' && isAdmin" size="sm" :icon="Filter" :variant="skipSuccess.length ? 'primary' : undefined"
+                :title="skipSuccess.length ? `Réussites automatiques non enregistrées : ${skipSuccess.map((t) => JOB_LABELS[t] || t).join(', ')}` : 'Filtre d\'enregistrement : tout est enregistré'"
+                @click="openFilter">Filtre{{ skipSuccess.length ? ` (${skipSuccess.length})` : '' }}</Button>
         </div>
 
         <template v-if="tab === 'jobs'">
@@ -147,4 +174,30 @@ function duration(j) {
             <EmptyState v-else title="Aucune modification enregistrée" />
         </div>
     </Card>
+
+    <Modal :open="filterOpen" title="Filtre d'enregistrement" @close="filterOpen = false">
+        <div class="space-y-4 text-sm">
+            <p class="text-muted">
+                Les réussites des tâches <strong>automatiques</strong> cochées ne sont plus enregistrées dans le journal.
+                Les échecs, et les tâches lancées par un utilisateur, le sont toujours.
+            </p>
+            <ul class="divide-y divide-line rounded-lg border border-line">
+                <li v-for="t in filterTypes" :key="t">
+                    <label class="flex cursor-pointer items-center gap-3 px-3 py-2 hover:bg-hover">
+                        <input type="checkbox" class="accent-[var(--nm-primary)]" :checked="filterForm.skip.includes(t)" @change="toggleSkip(t)" />
+                        <span class="flex-1">{{ JOB_LABELS[t] || t }}</span>
+                        <span class="text-xs tabular-nums text-muted" title="Réussites automatiques des dernières 24 heures">{{ counts[t] || 0 }} / 24 h</span>
+                    </label>
+                </li>
+            </ul>
+            <label v-if="filterForm.skip.length" class="flex items-center gap-2 text-xs">
+                <input v-model="filterForm.purge" type="checkbox" class="accent-[var(--nm-primary)]" />
+                Retirer aussi les réussites automatiques déjà enregistrées de ces types
+            </label>
+        </div>
+        <template #footer>
+            <Button @click="filterOpen = false">Annuler</Button>
+            <Button variant="primary" @click="saveFilter">Enregistrer</Button>
+        </template>
+    </Modal>
 </template>

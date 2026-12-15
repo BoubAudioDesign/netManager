@@ -35,6 +35,7 @@ class Presenter
             'cpu_load' => $d->cpu_load,
             'facts' => $d->facts ?? [],
             'last_seen_at' => $d->last_seen_at?->toIso8601String(),
+            'offline_ack' => $d->offlineAcknowledged() ? ['at' => $d->offline_ack_at->toIso8601String(), 'by' => $d->offline_ack_by] : null,
             'last_sync_at' => $d->last_sync_at?->toIso8601String(),
             'last_error' => $d->last_error,
             'snmp_state' => $d->snmp_state,

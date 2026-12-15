@@ -379,12 +379,6 @@ def firewall_ops(ctx: Context, device: dict) -> list[dict]:
     zones = {str(z["id"]): {"name": z["name"], "interfaces": jload(z["interfaces"], []) or []}
              for z in zones_db.values() if z["kind"] != "gateway"}
     port_groups = {r["id"]: r for r in db.all("SELECT * FROM firewall_port_groups")}
-    used = {int(r[f"{s}_value"]) for r in rules for s in ("src", "dst")
-            if r[f"{s}_type"] == "group" and str(r[f"{s}_value"] or "").isdigit()}
-    groups = {}
-    for g in db.all("SELECT * FROM firewall_address_groups"):
-        if g["id"] in used:
-            groups[str(g["id"])] = jload(g["addresses"], []) or []
     out = []
     for r in rules:
         if r.get("is_zone_default") and r["action"] == "limited":
@@ -409,8 +403,27 @@ def firewall_ops(ctx: Context, device: dict) -> list[dict]:
             "protocol": protocol, "ports": ports, "comment": r["comment"],
         })
     manager = db.setting("snmp_trap_host") or db.setting("radius_server_ip")
-    op = {"rules": out, "groups": groups, "zones": zones, "manager": manager}
-    return [{"op": "firewall.sync", **op}, {"op": "firewall.order", **op}]
+    op = {"rules": out, "zones": zones, "manager": manager}
+    nat = {"rules": nat_rules_op(ctx, device)}
+    lists = {r["name"]: jload(r["entries"], []) or []
+             for r in db.all("SELECT name, entries FROM address_lists WHERE device_id=%s", (device["id"],))}
+    # listes d'adresses (utilisées par les règles), puis synchronisations (aperçu = ops[:SYNC_OPS]), puis remises en ordre
+    return [{"op": "address_list.sync", "lists": lists}, {"op": "firewall.sync", **op}, {"op": "nat.sync", **nat},
+            {"op": "firewall.order", **op}, {"op": "nat.order", **nat}]
+
+
+SYNC_OPS = 3  # opérations de firewall_ops prévisualisées d'abord (les suivantes ne font que réordonner)
+
+
+NAT_FIELDS = ("action", "in_interface", "in_interface_list", "out_interface", "out_interface_list", "src_address",
+              "src_address_list", "dst_address", "protocol", "dst_port", "to_addresses", "to_ports", "comment")
+
+
+def nat_rules_op(ctx: Context, device: dict) -> list[dict]:
+    """Règles de NAT netManager de l'équipement, dans l'ordre choisi."""
+    rows = ctx.db.all("SELECT * FROM nat_rules WHERE device_id=%s ORDER BY position, id", (device["id"],))
+    return [{"id": r["id"], "enabled": bool(r["enabled"]), "adopt": r.get("adopted_from"),
+             **{k: r.get(k) for k in NAT_FIELDS}} for r in rows]
 
 
 def _limited_policy(r: dict, zones_db: dict, port_groups: dict) -> list[dict]:
@@ -461,10 +474,10 @@ def handle_firewall_apply(ctx: Context, job: dict, payload: dict, device: dict |
     ops = firewall_ops(ctx, device)
     with open_plugin(ctx, device) as plugin:
         if dry_run:
-            result = plugin.apply(ops[:1], dry_run=True)
+            result = plugin.apply(ops[:SYNC_OPS], dry_run=True)
             if not result.changes:
-                # rien à ajouter / modifier / supprimer : l'ordre du bloc peut encore différer (réorganisation seule)
-                result = plugin.apply(ops[1:], dry_run=True)
+                # rien à ajouter / modifier / supprimer : l'ordre des blocs peut encore différer (réorganisation seule)
+                result = plugin.apply(ops[SYNC_OPS:], dry_run=True)
             out = result.to_dict()
             out["dry_run"] = True
             if not result.changes:
@@ -495,6 +508,8 @@ def handle_firewall_apply(ctx: Context, job: dict, payload: dict, device: dict |
         state = plugin.firewall_state()
     _store_firewall_state(ctx, device, state)
     ctx.db.run("UPDATE devices SET firewall_synced_at=%s WHERE id=%s", (utcnow(), device["id"]))
+    # règles reprises : désormais repérées par leur commentaire nm#n<id>
+    ctx.db.run("UPDATE nat_rules SET adopted_from=NULL WHERE device_id=%s AND adopted_from IS NOT NULL", (device["id"],))
     out["message"] = f"Pare-feu appliqué ({len(result.changes)} modification(s)) — sauvegarde préalable n°{backup_id}"
     return out
 

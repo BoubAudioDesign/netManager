@@ -20,6 +20,6 @@ Les règles du routeur se gèrent dans la page **Pare-feu** (chapitre 10).
 
 ## Limites
 
-Les fonctions suivantes du routeur ne sont pas encore disponibles dans netManager : NAT (redirections de ports, masquerade), adresses IP et interfaces VLAN en gestion complète, routes statiques, serveurs DHCP par VLAN et DNS local, QoS. Voir la [feuille de route](../suivi/feuille-de-route.md).
+Les fonctions suivantes du routeur ne sont pas encore disponibles dans netManager : adresses IP et interfaces VLAN en gestion complète, routes statiques, serveurs DHCP par VLAN et DNS local, QoS. Voir la [feuille de route](../suivi/feuille-de-route.md).
 
 Voir aussi : [Équipements](03-equipements.md), [Pare-feu](10-pare-feu.md), [Topologie](05-topologie.md).

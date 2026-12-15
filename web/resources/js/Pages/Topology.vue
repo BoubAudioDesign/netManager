@@ -67,9 +67,9 @@ function positionReset() {
             <div class="flex-1" />
             <span class="hidden items-center gap-2 text-xs text-muted md:inline-flex" title="Flèches sur les liaisons : charge vers l'aval (↓) et vers l'amont (↑), mesurée sur le port amont">
                 Charge
-                <span class="inline-flex items-center gap-1"><span class="size-2 rounded-full bg-ok" />&lt; 30 %</span>
-                <span class="inline-flex items-center gap-1"><span class="size-2 rounded-full bg-warn" />30–70 %</span>
-                <span class="inline-flex items-center gap-1"><span class="size-2 rounded-full bg-bad" />&gt; 70 %</span>
+                <span class="inline-flex items-center gap-1"><span class="size-2 rounded-full bg-load-ok" />&lt; 30 %</span>
+                <span class="inline-flex items-center gap-1"><span class="size-2 rounded-full bg-load-warn" />30–70 %</span>
+                <span class="inline-flex items-center gap-1"><span class="size-2 rounded-full bg-load-crit" />&gt; 70 %</span>
             </span>
             <Button v-if="canOperate" size="sm" :icon="LayoutGrid" @click="reorganize">Réorganiser</Button>
             <Button size="sm" :icon="Maximize" @click="graph?.fit()">Recentrer</Button>

@@ -24,7 +24,7 @@ class HandleInertiaRequests extends Middleware
                 'skipPreview' => fn () => (bool) \App\Models\Setting::read('skip_preview', false),
             ],
             'auth' => [
-                'user' => $user ? $user->only('id', 'name', 'email', 'role', 'theme') : null,
+                'user' => $user ? $user->only('id', 'name', 'email', 'role', 'theme', 'chart_colors') : null,
             ],
             'flash' => [
                 // identifiant propre à chaque message : affiché une seule fois, même si la page est rechargée

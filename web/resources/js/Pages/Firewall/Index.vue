@@ -14,6 +14,8 @@ import Tabs from '../../Components/ui/Tabs.vue';
 import EmptyState from '../../Components/ui/EmptyState.vue';
 import ChangeList from '../../Components/ChangeList.vue';
 import ClientDrawer from '../../Components/ClientDrawer.vue';
+import NatRules from '../../Components/NatRules.vue';
+import AddressLists from '../../Components/AddressLists.vue';
 
 const clientMac = ref(null); // fiche détail du client bloqué
 import { ago, dateTime } from '../../lib/format';
@@ -24,8 +26,9 @@ import { useAutoRefresh } from '../../lib/useAutoRefresh';
 
 const props = defineProps({
     routers: Array, device: Object, rules: { type: Array, default: () => [] }, interfaces: { type: Array, default: () => [] },
-    addressGroups: Array, portGroups: Array, snapshot: Object, backups: { type: Array, default: () => [] },
+    portGroups: Array, snapshot: Object, backups: { type: Array, default: () => [] },
     zones: { type: Array, default: () => [] }, zonePolicies: { type: Array, default: () => [] },
+    natRules: { type: Array, default: () => [] }, routerLists: { type: Array, default: () => [] }, listUsage: { type: [Object, Array], default: () => ({}) },
 });
 const page = usePage();
 const role = computed(() => page.props.auth?.user?.role);
@@ -33,7 +36,7 @@ const canOperate = computed(() => ['operator', 'admin'].includes(role.value));
 const isAdmin = computed(() => role.value === 'admin');
 // onglet et règles mises en évidence depuis l'URL (?tab=rules&highlight=52,53 : lien depuis la page Clients)
 const query = new URLSearchParams(window.location.search);
-const tab = ref(['zones', 'rules', 'router', 'groups', 'backups'].includes(query.get('tab')) ? query.get('tab') : 'zones');
+const tab = ref(['zones', 'rules', 'nat', 'lists', 'router', 'groups', 'backups'].includes(query.get('tab')) ? query.get('tab') : 'zones');
 const highlight = ref(new Set((query.get('highlight') || '').split(',').map(Number).filter(Boolean)));
 // règles de blocage de clients (page Clients) : hors zones, signalées aussi dans l'onglet Zones
 const blockRules = computed(() => props.rules.filter((r) => r.client_mac));
@@ -81,11 +84,21 @@ const ORIGINS = {
     netmanager: ['blue', 'netManager'], defconf: ['gray', 'par défaut'], hotspot: ['amber', 'hotspot'],
     dynamic: ['gray', 'dynamique'], manual: ['gray', 'manuelle'],
 };
-const groupName = (id) => props.addressGroups.find((g) => String(g.id) === String(id))?.name || `#${id}`;
 const portGroup = (id) => props.portGroups.find((g) => String(g.id) === String(id));
+// listes d'adresses du routeur : gérées par netManager et lues sur le routeur (hors groupes « nm-… »)
+const listNames = computed(() => [...new Set([...props.routerLists.map((l) => l.name),
+    ...(props.snapshot?.data?.address_lists || []).filter((n) => !n.startsWith('nm-'))])].sort());
+// adresses d'une liste (infobulle) : version netManager si gérée, sinon dernière lecture du routeur
+function listTitle(name) {
+    const managed = props.routerLists.find((l) => l.name === name);
+    const entries = managed ? managed.entries.filter((e) => e.enabled !== false)
+        : (props.snapshot?.data?.address_list_entries?.[name]?.entries || []).filter((e) => !e.disabled);
+    if (!managed && !props.snapshot?.data?.address_list_entries?.[name]) return `Liste ${name} : contenu inconnu (lire le routeur). Clic : listes d'adresses`;
+    return `Liste ${name}${managed ? '' : ' (lue sur le routeur)'} :\n${entries.map((e) => e.address + (e.comment ? ` — ${e.comment}` : '')).join('\n') || '(vide)'}\nClic : gérer la liste`;
+}
 function side(r, s) {
     if (r[`${s}_type`] === 'address') return r[`${s}_value`];
-    if (r[`${s}_type`] === 'group') return `groupe « ${groupName(r[`${s}_value`])} »`;
+    if (r[`${s}_type`] === 'list') return `liste « ${r[`${s}_value`]} »`;
     return 'tout';
 }
 function proto(r) {
@@ -238,20 +251,7 @@ function removeZone(z) {
     if (confirm(`Supprimer la zone « ${z.name} » ? Ses politiques par défaut seront supprimées.`)) router.delete(`/firewall/zones/${z.id}`, { preserveScroll: true });
 }
 
-// ---- groupes
-const agModal = ref(false);
-const agEditing = ref(null);
-const ag = useForm({ name: '', addresses: '', description: '' });
-function openAg(g = null) {
-    agEditing.value = g;
-    ag.clearErrors();
-    Object.assign(ag, g ? { name: g.name, addresses: (g.addresses || []).join('\n'), description: g.description || '' } : { name: '', addresses: '', description: '' });
-    agModal.value = true;
-}
-function saveAg() {
-    const opts = { preserveScroll: true, onSuccess: () => (agModal.value = false) };
-    agEditing.value ? ag.put(`/firewall/address-groups/${agEditing.value.id}`, opts) : ag.post('/firewall/address-groups', opts);
-}
+// ---- services (groupes de ports)
 const pgModal = ref(false);
 const pgEditing = ref(null);
 const pg = useForm({ name: '', protocol: 'tcp', ports: '', description: '' });
@@ -271,9 +271,15 @@ function removeGroup(kind, g) {
 
 // ---- routeur : lecture, prévisualisation, application
 const reading = ref(false);
-useAutoRefresh(['rules', 'device', 'zones', 'zonePolicies', 'snapshot', 'backups'], {
+const natEditing = ref(false);
+const listFocus = ref(null);
+function showList(name) {
+    listFocus.value = name;
+    tab.value = 'lists';
+}
+useAutoRefresh(['rules', 'natRules', 'routerLists', 'listUsage', 'device', 'zones', 'zonePolicies', 'snapshot', 'backups'], {
     ms: 10000,
-    paused: () => ruleModal.value || zoneModal.value || agModal.value || pgModal.value || !!pair.value || !!svcEdit.value
+    paused: () => ruleModal.value || natEditing.value || zoneModal.value || pgModal.value || !!pair.value || !!svcEdit.value
         || drag.value.from !== null || reading.value || ['previewing', 'preview', 'applying'].includes(flow.state.value),
 });
 function readRouter() {
@@ -293,9 +299,11 @@ const routerRules = computed(() => props.snapshot?.data?.rules || []);
 const chains = computed(() => [...new Set(routerRules.value.map((r) => r.chain))]);
 const tabs = computed(() => [
     { key: 'zones', label: 'Zones', count: customZones.value.length },
-    { key: 'rules', label: 'Règles netManager', count: props.rules.length + props.zonePolicies.length },
+    { key: 'rules', label: 'Règles netManager', count: props.rules.length },
+    { key: 'nat', label: 'NAT', count: props.natRules.length },
     { key: 'router', label: 'Règles du routeur', count: routerRules.value.length },
-    { key: 'groups', label: 'Groupes', count: props.addressGroups.length + props.portGroups.length },
+    { key: 'lists', label: 'Listes d\'adresses', count: props.routerLists.length },
+    { key: 'groups', label: 'Services', count: props.portGroups.length },
     { key: 'backups', label: 'Sauvegardes', count: props.backups.length },
 ]);
 </script>
@@ -317,7 +325,7 @@ const tabs = computed(() => [
                 <div class="flex-1" />
                 <Button v-if="canOperate" :icon="RefreshCw" :loading="reading" @click="readRouter">Lire le routeur</Button>
                 <Button v-if="canOperate && flow.state.value !== 'preview'" variant="primary" :icon="Eye"
-                    title="Seules les règles netManager sont modifiées ; les règles par défaut, du hotspot et manuelles restent intactes. Les règles en place sont sauvegardées juste avant."
+                    title="Règles de filtrage et de NAT : seules les règles netManager sont modifiées ; les règles par défaut, du hotspot et manuelles restent intactes. Les règles en place sont sauvegardées juste avant."
                     :loading="flow.state.value === 'previewing'" @click="preview">{{ flow.skip.value ? 'Appliquer' : 'Prévisualiser l\'application' }}</Button>
             </div>
             <div v-if="canOperate && ['preview', 'applying', 'error'].includes(flow.state.value)" class="mt-4 space-y-3 border-t border-line pt-4">
@@ -455,8 +463,11 @@ const tabs = computed(() => [
                                     </span>
                                     <span v-else class="nm-mono">{{ scope(r) }}</span>
                                 </td>
-                                <td class="nm-mono text-xs">{{ side(r, 'src') }}</td>
-                                <td class="nm-mono text-xs">{{ side(r, 'dst') }}</td>
+                                <td v-for="sd in ['src', 'dst']" :key="sd" class="nm-mono text-xs">
+                                    <button v-if="r[`${sd}_type`] === 'list'" type="button" class="whitespace-nowrap underline decoration-dotted hover:text-primary"
+                                        :title="listTitle(r[`${sd}_value`])" @click="showList(r[`${sd}_value`])">{{ side(r, sd) }}</button>
+                                    <template v-else>{{ side(r, sd) }}</template>
+                                </td>
                                 <td class="text-xs">{{ proto(r) }}</td>
                                 <td class="max-w-56 truncate text-xs text-muted" :title="r.comment">
                                     <button v-if="r.client_mac" class="hover:text-primary hover:underline" title="Fiche détail du client bloqué" @click.stop="clientMac = r.client_mac"><Ban class="mr-1 inline size-3.5 text-bad" />{{ r.comment }}</button>
@@ -477,44 +488,20 @@ const tabs = computed(() => [
                     </table>
                     <EmptyState v-else-if="!sortedPolicies.length" :icon="BrickWall" title="Aucune règle netManager" text="Ajoutez une règle d'autorisation ou de filtrage pour un VLAN ou un port du routeur." />
                 </div>
-                <div v-if="sortedPolicies.length" class="border-t border-line">
-                    <div class="flex flex-wrap items-center gap-2 p-3 text-xs text-muted">
-                        <Layers class="size-4" />
-                        <span class="font-medium text-fg">Politiques de zones</span>
-                        évaluées après les règles ci-dessus (à modifier depuis la matrice de l'onglet « Zones »).
-                    </div>
-                    <div class="overflow-x-auto">
-                        <table class="nm-table">
-                            <thead><tr><th class="w-6" /><th>#</th><th>Active</th><th>Action</th><th>Trafic</th><th>Zones</th><th>Source</th><th>Destination</th><th>Protocole / ports</th><th /></tr></thead>
-                            <tbody>
-                                <tr v-for="(p, i) in sortedPolicies" :key="p.id">
-                                    <td />
-                                    <td class="tabular-nums text-muted">{{ ordered.length + i + 1 }}</td>
-                                    <td><input type="checkbox" class="accent-[var(--nm-primary)]" :checked="p.enabled" disabled /></td>
-                                    <td><Badge :tone="ACTIONS[p.action][0]">{{ ACTIONS[p.action][1] }}</Badge></td>
-                                    <td class="text-xs">{{ zoneById(p.dst_zone_id)?.kind === 'gateway' ? 'vers le routeur' : 'traversant' }}</td>
-                                    <td class="text-xs">
-                                        <span class="inline-flex items-center gap-1 whitespace-nowrap">
-                                            <span class="rounded-md px-1.5 py-0.5 text-white" :style="{ background: zoneById(p.src_zone_id)?.color }">{{ zoneById(p.src_zone_id)?.name }}</span>
-                                            <ArrowRight class="size-3 text-muted" />
-                                            <span class="rounded-md px-1.5 py-0.5 text-white" :style="{ background: zoneById(p.dst_zone_id)?.color }">{{ zoneById(p.dst_zone_id)?.name }}</span>
-                                        </span>
-                                    </td>
-                                    <td class="nm-mono text-xs">tout</td>
-                                    <td class="nm-mono text-xs">tout</td>
-                                    <td class="text-xs">{{ p.action === 'limited' ? `seulement ${serviceNames(p).join(', ')}, reste bloqué` : 'tout protocole' }}</td>
-                                    <td class="whitespace-nowrap text-right">
-                                        <Lock v-if="p.locked" class="mr-1 inline size-3.5 text-warn" />
-                                        <Button size="sm" variant="ghost" :icon="Pencil" title="Modifier dans la matrice"
-                                            @click="pair = { src: zoneById(p.src_zone_id), dst: zoneById(p.dst_zone_id) }" />
-                                        <Button v-if="isAdmin" size="sm" variant="ghost" :icon="p.locked ? Unlock : Lock" :title="p.locked ? 'Déverrouiller' : 'Verrouiller'" @click="lockRule(p, !p.locked)" />
-                                    </td>
-                                </tr>
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
+                <p v-if="sortedPolicies.length" class="flex flex-wrap items-center gap-1.5 border-t border-line p-3 text-xs text-muted">
+                    <Layers class="size-4" />
+                    Puis {{ sortedPolicies.length }} politique{{ sortedPolicies.length > 1 ? 's' : '' }} de zones, évaluée{{ sortedPolicies.length > 1 ? 's' : '' }} après ces règles :
+                    <button type="button" class="text-primary hover:underline" @click="tab = 'zones'">voir la matrice des flux</button>
+                </p>
             </div>
+
+            <!-- NAT (redirections de port, NAT source) -->
+            <NatRules v-else-if="tab === 'nat'" :device="device" :rules="natRules" :interfaces="interfaces" :snapshot="snapshot"
+                :router-lists="routerLists" :can-operate="canOperate" :is-admin="isAdmin" @read="readRouter" @editing="natEditing = $event" @show-list="showList" />
+
+            <!-- listes d'adresses du routeur -->
+            <AddressLists v-else-if="tab === 'lists'" :device="device" :lists="routerLists" :snapshot="snapshot" :usage="Array.isArray(listUsage) ? {} : listUsage"
+                :focus="listFocus" :can-operate="canOperate" @read="readRouter" @editing="natEditing = $event" />
 
             <!-- règles en place sur le routeur -->
             <div v-else-if="tab === 'router'" class="p-4">
@@ -537,21 +524,8 @@ const tabs = computed(() => [
                 </div>
             </div>
 
-            <!-- groupes -->
-            <div v-else-if="tab === 'groups'" class="grid gap-5 p-4 lg:grid-cols-2">
-                <div>
-                    <div class="mb-2 flex items-center"><span class="font-medium">Groupes d'adresses</span><div class="flex-1" />
-                        <Button v-if="canOperate" size="sm" :icon="Plus" @click="openAg()">Nouveau</Button></div>
-                    <ul class="divide-y divide-line rounded-lg border border-line text-sm">
-                        <li v-for="g in addressGroups" :key="g.id" class="flex items-center gap-2 px-3 py-2">
-                            <div class="min-w-0 flex-1"><div class="font-medium">{{ g.name }}</div>
-                                <div class="nm-mono truncate text-xs text-muted">{{ (g.addresses || []).join(', ') }}</div></div>
-                            <Button v-if="canOperate" size="sm" variant="ghost" :icon="Pencil" @click="openAg(g)" />
-                            <Button v-if="canOperate" size="sm" variant="ghost" :icon="Trash2" @click="removeGroup('address-groups', g)" />
-                        </li>
-                        <li v-if="!addressGroups.length" class="px-3 py-2 text-xs text-muted">Aucun groupe.</li>
-                    </ul>
-                </div>
+            <!-- services (groupes de ports) -->
+            <div v-else-if="tab === 'groups'" class="max-w-3xl p-4">
                 <div>
                     <div class="mb-2 flex items-center"><span class="font-medium">Services (groupes de ports)</span><div class="flex-1" />
                         <Button v-if="canOperate" size="sm" :icon="Plus" @click="openPg()">Nouveau</Button></div>
@@ -562,7 +536,7 @@ const tabs = computed(() => [
                             <Button v-if="canOperate" size="sm" variant="ghost" :icon="Pencil" @click="openPg(g)" />
                             <Button v-if="canOperate" size="sm" variant="ghost" :icon="Trash2" @click="removeGroup('port-groups', g)" />
                         </li>
-                        <li v-if="!portGroups.length" class="px-3 py-2 text-xs text-muted">Aucun groupe.</li>
+                        <li v-if="!portGroups.length" class="px-3 py-2 text-xs text-muted">Aucun service.</li>
                     </ul>
                 </div>
             </div>
@@ -638,12 +612,13 @@ const tabs = computed(() => [
                 <Field :label="s[1]" :error="form.errors[`${s[0]}_value`]">
                     <div class="flex gap-2">
                         <select v-model="form[`${s[0]}_type`]" class="nm-input w-36 shrink-0">
-                            <option value="any">Toutes</option><option value="address">Adresse</option><option value="group">Groupe</option>
+                            <option value="any">Toutes</option><option value="address">Adresse</option>
+                            <option value="list" :disabled="!listNames.length" title="Liste d'adresses du routeur (onglet « Listes d'adresses »)">Liste du routeur</option>
                         </select>
                         <input v-if="form[`${s[0]}_type`] === 'address'" v-model="form[`${s[0]}_value`]" class="nm-input nm-mono" placeholder="192.168.10.0/24" />
-                        <select v-else-if="form[`${s[0]}_type`] === 'group'" v-model="form[`${s[0]}_value`]" class="nm-input">
+                        <select v-else-if="form[`${s[0]}_type`] === 'list'" v-model="form[`${s[0]}_value`]" class="nm-input">
                             <option value="">— Choisir —</option>
-                            <option v-for="g in addressGroups" :key="g.id" :value="String(g.id)">{{ g.name }}</option>
+                            <option v-for="n in listNames" :key="n" :value="n">{{ n }}</option>
                         </select>
                     </div>
                 </Field>
@@ -699,7 +674,13 @@ const tabs = computed(() => [
                         <div class="mt-1 text-xs opacity-80">{{ p.hint }}</div>
                     </button>
                 </div>
-                <p v-if="pairLocked" class="mt-2 flex items-center gap-1 text-xs text-warn"><Lock class="size-3.5" /> Politique verrouillée.</p>
+                <p v-if="pairLocked || (isAdmin && policyOf(pair.src, pair.dst))" class="mt-2 flex items-center gap-2 text-xs">
+                    <span v-if="pairLocked" class="flex items-center gap-1 text-warn"><Lock class="size-3.5" /> Politique verrouillée.</span>
+                    <button v-if="isAdmin && policyOf(pair.src, pair.dst)" type="button" class="flex items-center gap-1 text-primary hover:underline"
+                        @click="lockRule(policyOf(pair.src, pair.dst), !pairLocked)">
+                        <component :is="pairLocked ? Unlock : Lock" class="size-3.5" />{{ pairLocked ? 'Déverrouiller' : 'Verrouiller la politique' }}
+                    </button>
+                </p>
                 <div v-if="pairPolicy === 'limited' && !svcEdit" class="mt-3 flex flex-wrap items-center gap-1.5 text-xs">
                     <span class="text-muted">Services autorisés :</span>
                     <span v-for="n in serviceNames(policyOf(pair.src, pair.dst))" :key="n" class="rounded-md bg-yellow-400/15 px-1.5 py-0.5 font-medium text-yellow-500">{{ n }}</span>
@@ -789,20 +770,6 @@ const tabs = computed(() => [
         <template #footer>
             <Button @click="zoneModal = false">Annuler</Button>
             <Button type="submit" form="zone-form" variant="primary" :loading="zf.processing">Enregistrer</Button>
-        </template>
-    </Modal>
-
-    <Modal :open="agModal" :title="agEditing ? `Groupe « ${agEditing.name} »` : 'Nouveau groupe d\'adresses'" @close="agModal = false">
-        <form id="ag-form" class="space-y-4" @submit.prevent="saveAg">
-            <Field label="Nom" :error="ag.errors.name"><input v-model="ag.name" class="nm-input" required /></Field>
-            <Field label="Adresses" hint="Une par ligne : IP, réseau (192.168.10.0/24) ou plage (10.0.0.10-10.0.0.20)" :error="ag.errors.addresses">
-                <textarea v-model="ag.addresses" rows="6" class="nm-input nm-mono" />
-            </Field>
-            <Field label="Description"><input v-model="ag.description" class="nm-input" /></Field>
-        </form>
-        <template #footer>
-            <Button @click="agModal = false">Annuler</Button>
-            <Button type="submit" form="ag-form" variant="primary" :loading="ag.processing">Enregistrer</Button>
         </template>
     </Modal>
 

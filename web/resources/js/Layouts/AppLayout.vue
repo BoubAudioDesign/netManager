@@ -2,9 +2,12 @@
 import { computed, ref, watch } from 'vue';
 import { Link, router, usePage } from '@inertiajs/vue3';
 import {
-    HardDriveDownload, Laptop, Layers, LayoutDashboard, LogOut, Menu, Network, Router, ScrollText, Server, Settings, ShieldCheck, BrickWall, Wifi,
+    Activity, HardDriveDownload, Laptop, Layers, LayoutDashboard, LogOut, Menu, Network, Router, ScrollText, Server, Settings, ShieldCheck, BrickWall, Wifi,
 } from 'lucide-vue-next';
 import ThemeToggle from '../Components/ThemeToggle.vue';
+import ChartColors from '../Components/ChartColors.vue';
+import { initColors } from '../lib/colors';
+import { useEscape } from '../lib/escape';
 import Toasts from '../Components/Toasts.vue';
 import JobProgress from '../Components/JobProgress.vue';
 import { initTheme } from '../lib/theme';
@@ -14,12 +17,15 @@ const page = usePage();
 const user = computed(() => page.props.auth?.user);
 const pending = computed(() => page.props.badges?.pending || 0);
 const mobileOpen = ref(false);
+useEscape(() => mobileOpen.value, () => (mobileOpen.value = false));
 
 initTheme(user.value?.theme);
+initColors(user.value?.chart_colors);
 
 const nav = computed(() => [
     { href: '/', label: 'Tableau de bord', icon: LayoutDashboard },
     { href: '/topology', label: 'Topologie', icon: Network },
+    { href: '/traffic', label: 'Trafic', icon: Activity },
     { href: '/devices', label: 'Équipements', icon: Server, badge: pending.value },
     { href: '/clients', label: 'Clients', icon: Laptop },
     { href: '/wifi', label: 'Wifi', icon: Wifi },
@@ -92,6 +98,7 @@ const initials = computed(() =>
                     <Menu class="size-5" />
                 </button>
                 <h1 class="flex-1 truncate text-[15px] font-semibold">{{ current?.label || 'netManager' }}</h1>
+                <ChartColors />
                 <ThemeToggle />
                 <div class="flex items-center gap-2 pl-1">
                     <span class="grid size-8 place-items-center rounded-full bg-primary-soft text-xs font-semibold text-primary" :title="user?.email">

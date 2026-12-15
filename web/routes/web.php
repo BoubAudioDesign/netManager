@@ -1,16 +1,20 @@
 <?php
 
 use App\Http\Controllers\AccessController;
+use App\Http\Controllers\AddressListController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\EndpointController;
 use App\Http\Controllers\ListOrderController;
 use App\Http\Controllers\FirewallController;
 use App\Http\Controllers\FirmwareController;
+use App\Http\Controllers\NatController;
 use App\Http\Controllers\NetworkUserController;
 use App\Http\Controllers\ClientController;
 use App\Http\Controllers\ConfigExportController;
 use App\Http\Controllers\CredentialController;
 use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\PublicDashboardController;
+use App\Http\Controllers\TrafficController;
 use App\Http\Controllers\DeviceController;
 use App\Http\Controllers\InterfaceController;
 use App\Http\Controllers\JobController;
@@ -28,10 +32,27 @@ Route::middleware('guest')->group(function () {
     Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:10,1');
 });
 
+// tableau de bord publié par lien, sans authentification (écran de contrôle) : lecture seule, données limitées
+// aux ports, liaisons et équipements affichés. Pas de limite de débit : le compteur du cache fichier n'est pas
+// atomique et restait bloqué (429 permanent) sous les appels parallèles de la page ; protection = jeton de 40 caractères.
+Route::prefix('/d/{token}')->where(['token' => '[A-Za-z0-9]{40}'])->group(function () {
+    Route::get('/', [PublicDashboardController::class, 'show']);
+    Route::get('/traffic/catalog', [PublicDashboardController::class, 'catalog']);
+    Route::get('/traffic/live', [PublicDashboardController::class, 'live']);
+    Route::get('/traffic/devices/{device}/interfaces', [PublicDashboardController::class, 'interfaces']);
+    Route::get('/traffic/interfaces/{interface}/series', [PublicDashboardController::class, 'series']);
+    Route::get('/traffic/interfaces/{interface}/attached', [PublicDashboardController::class, 'attached']);
+});
+
 Route::middleware('auth')->group(function () {
     Route::post('/logout', [AuthController::class, 'logout']);
     Route::put('/me/theme', [AuthController::class, 'theme']);
+    Route::put('/me/chart-colors', [AuthController::class, 'chartColors']);
     Route::put('/me/list-orders/{key}', [ListOrderController::class, 'update']);
+    Route::put('/me/dashboard-layout', [DashboardController::class, 'layout']);
+    Route::post('/dashboards', [DashboardController::class, 'store']);
+    Route::put('/dashboards/{board}', [DashboardController::class, 'update']);
+    Route::delete('/dashboards/{board}', [DashboardController::class, 'destroy']);
 
     // ---- Lecture (tous les rôles)
     Route::get('/', [DashboardController::class, 'index']);
@@ -50,11 +71,20 @@ Route::middleware('auth')->group(function () {
     Route::get('/firmware', [FirmwareController::class, 'index']);
     Route::get('/jobs/{job}', [JobController::class, 'show']);
     Route::get('/interfaces/trunks', [InterfaceController::class, 'trunks']);
+    Route::get('/traffic', [TrafficController::class, 'index']);
+    Route::get('/traffic/catalog', [TrafficController::class, 'catalog']);
+    Route::get('/traffic/live', [TrafficController::class, 'live']);
+    Route::get('/traffic/devices/{device}/interfaces', [TrafficController::class, 'interfaces']);
+    Route::get('/traffic/interfaces/{interface}/series', [TrafficController::class, 'series']);
+    Route::get('/traffic/interfaces/{interface}/attached', [TrafficController::class, 'attached']);
 
     // ---- Exploitation
     Route::middleware(['role:operator', 'scope'])->group(function () {
         Route::get('/devices/{device}/log', [DeviceController::class, 'logWindow']);
         Route::get('/devices/{device}/log/feed', [DeviceController::class, 'logFeed']);
+        Route::post('/traffic/links', [TrafficController::class, 'store']);
+        Route::put('/traffic/links/{link}', [TrafficController::class, 'update']);
+        Route::delete('/traffic/links/{link}', [TrafficController::class, 'destroy']);
         Route::post('/devices/{device}/sync', [DeviceController::class, 'sync']);
         Route::post('/devices/{device}/test', [DeviceController::class, 'test']);
         Route::post('/devices/{device}/snmp', [DeviceController::class, 'snmp']);
@@ -64,6 +94,8 @@ Route::middleware('auth')->group(function () {
         Route::get('/exports/{export}/download', [ConfigExportController::class, 'download']);
         Route::post('/devices/{device}/adopt',[DeviceController::class, 'adopt']);
         Route::post('/devices/{device}/ignore', [DeviceController::class, 'ignore']);
+        Route::post('/devices/{device}/offline-ack', [DeviceController::class, 'offlineAck']);
+        Route::delete('/devices/{device}/offline-ack', [DeviceController::class, 'offlineUnack']);
         Route::post('/devices/{device}/neighbors/add', [DeviceController::class, 'addNeighbor']);
         Route::post('/devices/{device}/restore', [DeviceController::class, 'restore']);
         Route::put('/devices/{device}/position', [DeviceController::class, 'position']);
@@ -102,9 +134,6 @@ Route::middleware('auth')->group(function () {
         Route::post('/firewall/rules/{rule}/toggle', [FirewallController::class, 'toggle']);
         Route::post('/firewall/rules/{rule}/move', [FirewallController::class, 'move']);
         Route::post('/firewall/{device}/reorder', [FirewallController::class, 'reorder']);
-        Route::post('/firewall/address-groups', [FirewallController::class, 'saveAddressGroup']);
-        Route::put('/firewall/address-groups/{group}', [FirewallController::class, 'saveAddressGroup']);
-        Route::delete('/firewall/address-groups/{group}', [FirewallController::class, 'destroyAddressGroup']);
         Route::post('/firewall/port-groups', [FirewallController::class, 'savePortGroup']);
         Route::put('/firewall/port-groups/{group}', [FirewallController::class, 'savePortGroup']);
         Route::delete('/firewall/port-groups/{group}', [FirewallController::class, 'destroyPortGroup']);
@@ -114,6 +143,16 @@ Route::middleware('auth')->group(function () {
         Route::delete('/firewall/zones/{zone}', [FirewallController::class, 'destroyZone']);
         Route::post('/firewall/{device}/zone-policy', [FirewallController::class, 'zonePolicy']);
         Route::delete('/journal/jobs', [JournalController::class, 'clear']);
+        Route::post('/firewall/{device}/address-lists', [AddressListController::class, 'store']);
+        Route::post('/firewall/{device}/address-lists/adopt', [AddressListController::class, 'adopt']);
+        Route::put('/firewall/address-lists/{list}', [AddressListController::class, 'update']);
+        Route::delete('/firewall/address-lists/{list}', [AddressListController::class, 'destroy']);
+        Route::post('/firewall/{device}/nat', [NatController::class, 'store']);
+        Route::post('/firewall/{device}/nat/adopt', [NatController::class, 'adopt']);
+        Route::post('/firewall/{device}/nat/reorder', [NatController::class, 'reorder']);
+        Route::put('/firewall/nat/{rule}', [NatController::class, 'update']);
+        Route::delete('/firewall/nat/{rule}', [NatController::class, 'destroy']);
+        Route::post('/firewall/nat/{rule}/toggle', [NatController::class, 'toggle']);
         Route::post('/firewall/{device}/read', [FirewallController::class, 'read']);
         Route::post('/firewall/{device}/apply', [FirewallController::class, 'apply']);
 
@@ -135,6 +174,8 @@ Route::middleware('auth')->group(function () {
 
     // ---- Administration
     Route::middleware('role:admin')->group(function () {
+        Route::post('/dashboards/{board}/public', [DashboardController::class, 'publish']);
+        Route::delete('/dashboards/{board}/public', [DashboardController::class, 'unpublish']);
         Route::post('/devices', [DeviceController::class, 'store']);
         Route::put('/devices/{device}', [DeviceController::class, 'update']);
         Route::delete('/devices/{device}', [DeviceController::class, 'destroy']);
@@ -142,9 +183,12 @@ Route::middleware('auth')->group(function () {
         Route::get('/settings', [SettingsController::class, 'index']);
         Route::put('/settings', [SettingsController::class, 'update']);
         Route::put('/settings/snmp', [SettingsController::class, 'snmp']);
+        Route::put('/settings/snmp/devices/{device}/interval', [SettingsController::class, 'pollInterval']);
+        Route::put('/journal/filters', [JournalController::class, 'filters']);
         Route::post('/settings/snmp/configure-all', [SettingsController::class, 'snmpConfigureAll']);
         Route::put('/access/settings', [AccessController::class, 'settings']);
         Route::post('/firewall/rules/{rule}/lock', [FirewallController::class, 'lock']);
+        Route::post('/firewall/nat/{rule}/lock', [NatController::class, 'lock']);
         Route::post('/credentials', [CredentialController::class, 'store']);
         Route::put('/credentials/{credential}', [CredentialController::class, 'update']);
         Route::delete('/credentials/{credential}', [CredentialController::class, 'destroy']);

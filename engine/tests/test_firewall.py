@@ -65,13 +65,13 @@ def router(registry):
     return p, fake
 
 
-def op(rules, groups=None, manager="192.168.130.105"):
-    base = {"rules": rules, "groups": groups or {}, "manager": manager}
+def op(rules, manager="192.168.130.105"):
+    base = {"rules": rules, "manager": manager}
     return [{"op": "firewall.sync", **base}, {"op": "firewall.order", **base}]
 
 
 RULE_DROP = {"id": 7, "chain": "forward", "action": "drop", "enabled": True, "in_interface": "vlan6-Wifi-Public",
-             "src": {"type": "any"}, "dst": {"type": "group", "value": 3}, "protocol": "tcp-udp", "ports": "22,3389",
+             "src": {"type": "any"}, "dst": {"type": "list", "value": "ProxmoxSRV"}, "protocol": "tcp-udp", "ports": "22,3389",
              "comment": "Wifi public : pas d'accès admin"}
 RULE_OK = {"id": 8, "chain": "forward", "action": "accept", "enabled": True, "in_interface": "vlan130-DMZ",
            "src": {"type": "address", "value": "192.168.130.0/24"}, "dst": {"type": "any"}, "protocol": "any", "comment": ""}
@@ -92,7 +92,7 @@ def test_state_origins(router):
 def test_block_placed_after_state_rules_and_untouched_others(router):
     p, fake = router
     before = [dict(r) for r in fake.tables["/ip/firewall/filter"]]
-    res = p.apply(op([RULE_DROP, RULE_OK], {"3": ["10.0.0.0/24", "192.168.88.1"]}))
+    res = p.apply(op([RULE_DROP, RULE_OK]))
     assert res.applied, res.error
     fwd = chain_view(fake, "forward")
     i_inv, i_wan = fwd.index("defconf: drop invalid"), fwd.index("defconf: drop all from WAN not DSTNATed")
@@ -102,24 +102,22 @@ def test_block_placed_after_state_rules_and_untouched_others(router):
     for r in before:
         assert r in fake.tables["/ip/firewall/filter"]
     lists = [(e["list"], e["address"]) for e in fake.tables["/ip/firewall/address-list"]]
-    assert ("nm-g3", "10.0.0.0/24") in lists and ("ProxmoxSRV", "10.0.0.5") in lists
+    assert lists == [("ProxmoxSRV", "10.0.0.5")]  # liste du routeur citée, pas modifiée
     drop = next(r for r in fake.tables["/ip/firewall/filter"] if r.get("comment", "").startswith("nm#7/tcp"))
-    assert drop["dst-address-list"] == "nm-g3" and drop["dst-port"] == "22,3389" and drop["protocol"] == "tcp"
+    assert drop["dst-address-list"] == "ProxmoxSRV" and drop["dst-port"] == "22,3389" and drop["protocol"] == "tcp"
     # idempotent
-    assert p.plan(op([RULE_DROP, RULE_OK], {"3": ["10.0.0.0/24", "192.168.88.1"]})) == []
+    assert p.plan(op([RULE_DROP, RULE_OK])) == []
 
 
 def test_update_remove_and_reorder(router):
     p, fake = router
-    groups = {"3": ["10.0.0.0/24"]}
-    assert p.apply(op([RULE_DROP, RULE_OK], groups)).applied
-    # ordre inversé, règle 7 désactivée, adresse retirée du groupe
+    assert p.apply(op([RULE_DROP, RULE_OK])).applied
+    # ordre inversé, règle 7 désactivée
     disabled = {**RULE_DROP, "enabled": False}
-    assert p.apply(op([RULE_OK, disabled], {"3": []})).applied
+    assert p.apply(op([RULE_OK, disabled])).applied
     fwd = chain_view(fake, "forward")
     i = fwd.index("nm#8")
     assert fwd[i + 1].startswith("nm#7/tcp") and fwd[i + 3] == "defconf: drop all from WAN not DSTNATed"
-    assert all(e["list"] != "nm-g3" for e in fake.tables["/ip/firewall/address-list"])
     assert next(r for r in fake.tables["/ip/firewall/filter"] if r.get("comment", "").startswith("nm#7/tcp"))["disabled"] == "yes"
     # suppression : seules les règles netManager disparaissent
     assert p.apply(op([])).applied
@@ -180,7 +178,7 @@ def test_zones_as_interface_lists(router):
     guest_to_router = {"id": 22, "chain": "input", "action": "drop", "enabled": True, "src_zone": 1,
                        "src": {"type": "any"}, "dst": {"type": "any"}, "protocol": "any"}
     zones["3"] = {"name": "LAN", "interfaces": ["bridge"]}
-    base = {"rules": [allow_guest_web, block_guest_to_lan, guest_to_router], "groups": {}, "zones": zones, "manager": "192.168.130.105"}
+    base = {"rules": [allow_guest_web, block_guest_to_lan, guest_to_router], "zones": zones, "manager": "192.168.130.105"}
     res = p.apply([{"op": "firewall.sync", **base}, {"op": "firewall.order", **base}])
     assert res.applied, res.error
     names = {r["name"] for r in fake.tables["/interface/list"]}
@@ -192,7 +190,7 @@ def test_zones_as_interface_lists(router):
     r22 = next(r for r in fake.tables["/ip/firewall/filter"] if r.get("comment") == "nm#22")
     assert r22["chain"] == "input" and r22["in-interface-list"] == "nm-z1" and "out-interface-list" not in r22
     # zone vidée puis supprimée : ses membres et sa liste disparaissent, après les règles qui l'utilisaient
-    base2 = {"rules": [], "groups": {}, "zones": {}, "manager": "192.168.130.105"}
+    base2 = {"rules": [], "zones": {}, "manager": "192.168.130.105"}
     assert p.apply([{"op": "firewall.sync", **base2}]).applied
     assert {r["name"] for r in fake.tables["/interface/list"]} == {"WAN", "LAN"}
     assert {(m["list"], m["interface"]) for m in fake.tables["/interface/list/member"]} == {("WAN", "ether1-WAN")}
@@ -210,7 +208,7 @@ def test_limited_zone_policy(router):
     rules = _limited_policy(policy, zones_db, services)
     assert [r["id"] for r in rules] == ["30s3", "30s4", 30]
     assert all(r["chain"] == "input" and r["dst_zone"] is None for r in rules)
-    base = {"rules": rules, "groups": {}, "zones": {"1": {"name": "Invités", "interfaces": ["vlan11-guest"]}}, "manager": "192.168.130.105"}
+    base = {"rules": rules, "zones": {"1": {"name": "Invités", "interfaces": ["vlan11-guest"]}}, "manager": "192.168.130.105"}
     res = p.apply([{"op": "firewall.sync", **base}, {"op": "firewall.order", **base}])
     assert res.applied, res.error
     mine = [r for r in fake.tables["/ip/firewall/filter"] if str(r.get("comment", "")).startswith("nm#")]
@@ -221,3 +219,26 @@ def test_limited_zone_policy(router):
     assert mine[-1]["action"] == "drop" and mine[-1]["in-interface-list"] == "nm-z1"
     # nouvelle application identique : rien à changer
     assert not p.apply([{"op": "firewall.sync", **base}, {"op": "firewall.order", **base}], dry_run=True).changes
+
+
+def test_router_address_list_in_rule(router):
+    """Source / destination = liste d'adresses du routeur (par son nom), sans groupe netManager."""
+    p, fake = router
+    rule = {**RULE_OK, "id": 9, "src": {"type": "list", "value": "ProxmoxSRV"}, "dst": {"type": "list", "value": "Serveurs"}}
+    res = p.apply(op([rule]))
+    assert res.error is None, res.error
+    mine = next(r for r in fake.tables["/ip/firewall/filter"] if str(r.get("comment", "")).startswith("nm#9"))
+    assert mine["src-address-list"] == "ProxmoxSRV" and mine["dst-address-list"] == "Serveurs"
+    assert not any(str(e.get("list", "")).startswith("nm-g") for e in fake.tables["/ip/firewall/address-list"])
+    with pytest.raises(PluginError, match="réservée"):
+        p.plan(op([{**rule, "src": {"type": "list", "value": "nm-g3"}}])[:1])
+
+
+def test_old_address_groups_removed(router):
+    """Anciens groupes d'adresses netManager (listes nm-g<id>) : retirés ; les autres listes restent."""
+    p, fake = router
+    fake.tables["/ip/firewall/address-list"] += [{".id": "*G1", "list": "nm-g3", "address": "10.0.0.0/24"},
+                                                 {".id": "*G2", "list": "nm-g3", "address": "10.9.9.9", "dynamic": "true"}]
+    changes = p.plan(op([RULE_OK])[:1])
+    assert [(c.action, c.target_id) for c in changes if c.path == "/ip/firewall/address-list"] == [("remove", "*G1")]
+    assert changes[-1].target_id == "*G1"  # après les règles

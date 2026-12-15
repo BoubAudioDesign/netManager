@@ -13,6 +13,11 @@
 - Toute modification passe par une prévisualisation (`dry_run`), sauf si le réglage global **Appliquer sans prévisualisation** est activé (Paramètres → Général, `settings.skip_preview`). Les garde-fous restent actifs, les règles du pare-feu sont copiées avant application, et un échec déclenche le rollback. L'enregistrement de la configuration de démarrage après application peut aussi être désactivé (`settings.skip_config_save`) : la fiche signale alors la configuration non enregistrée.
 - Une opération interrompue doit être relancée par l'utilisateur, pas par l'assistant.
 
+## Accès sans authentification
+- Seules les routes `/login` et `/d/{jeton}` (tableau de bord publié, [décision 0011](../decisions/0011-tableau-de-bord-public-par-lien.md)) sont accessibles sans connexion.
+- Une route publique est en lecture seule et ne sert que les données de l'objet publié (`Dashboard::scope`). Jamais d'action, de secret ni de nom d'utilisateur.
+- Pas de `throttle` sur une route appelée souvent et en parallèle : avec le cache fichier, son compteur peut rester bloqué (voir la [décision 0011](../decisions/0011-tableau-de-bord-public-par-lien.md)).
+
 ## Garde-fous de l'interface
 - Port montant ou trunk : confirmation renforcée (`force`) avant de modifier ses VLAN ou son authentification MAC.
 - Authentification MAC sur un port montant : refusée sans confirmation.

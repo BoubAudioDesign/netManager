@@ -26,6 +26,7 @@ Le menu **Journal**, onglet **Tâches**, liste toutes les opérations : applicat
 - **Filtres** : tous les équipements ou un seul, tous les états, **En file**, **En cours**, **Terminées**, **Échecs**.
 - **Détail** : ouvre le résultat de la tâche, avec l'erreur éventuelle et les temps d'exécution (planification, envoi, vérification, enregistrement, synchronisation). **Données brutes** affiche le contenu technique.
 - **Effacer…** : supprime une sélection, les échecs seulement, les tâches terminées, ou celles d'un équipement. Effacer le journal ne touche pas aux équipements.
+- **Filtre** (administrateurs) : choisit les tâches automatiques dont les réussites ne sont plus enregistrées, par exemple les **Synchronisations** faites toutes les quelques minutes. Le nombre affiché à côté de chaque type est celui des dernières 24 heures. Les échecs, et les tâches que vous lancez vous-même, restent toujours enregistrés. Une case permet de retirer aussi les réussites déjà présentes. Le bouton est en couleur quand un filtre est actif.
 
 ## Audit des modifications
 

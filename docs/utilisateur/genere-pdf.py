@@ -39,6 +39,7 @@ PAGES = [
     "13-parametres.md",
     "14-questions-frequentes.md",
     "15-glossaire.md",
+    "16-trafic.md",
 ]
 
 NAVIGATEURS = [
@@ -144,7 +145,7 @@ def construire_html(pages):
     couverture = (
         '<div class="couverture">'
         '<h1 class="titre-principal">netManager — Guide utilisateur</h1>'
-        '<p>Version du guide : 0.2.12141 (14 décembre 2026).</p>'
+        '<p>Version du guide : 0.2.12151 (15 décembre 2026).</p>'
         '<p>Public : opérateurs et administrateurs du réseau.</p>'
         "</div>"
     )

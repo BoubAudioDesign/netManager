@@ -37,7 +37,9 @@ Un enregistrement depuis la fiche remet le bouton à l'état normal. Ce réglage
 
 ## Temps réel (SNMP)
 
-- **Sondage SNMP** : interroge les équipements toutes les 10 secondes environ, pour l'état des ports, les débits et le PoE. Il alimente aussi la découverte à la connexion d'un port et le nettoyage immédiat d'un port déconnecté.
+- **Sondage SNMP** : interroge les équipements toutes les 10 secondes par défaut (de 10 s à 5 min), pour l'état des ports, les débits et le PoE. Chaque sondage enregistre un point de l'historique du trafic. Il alimente aussi la découverte à la connexion d'un port et le nettoyage immédiat d'un port déconnecté.
+- **Intervalle** (colonne du tableau des équipements) : intervalle propre à un équipement, par exemple 10 s pour le cœur de réseau et 1 min pour les switches d'accès. **Défaut** reprend le réglage global.
+- **Conservation des points bruts** : durée pendant laquelle chaque sondage est gardé tel quel (24 h par défaut, jusqu'à 7 jours). Ensuite, l'historique est conservé en moyennes et pics par 5 minutes (8 jours), par heure (90 jours), puis par jour (2 ans). Voir chapitre 16.
 - **Dernier sondage** : date du dernier passage pour chaque équipement, et son état (**En erreur** en cas d'échec).
 - **Seuil du contrôle de liaison** : durée de la fenêtre de comptage, de 10 à 3600 secondes (30 par défaut).
 - **Tout reconfigurer** : applique la configuration SNMP à tous les équipements compatibles. Passe par la prévisualisation, sauf si le réglage sans prévisualisation est actif.

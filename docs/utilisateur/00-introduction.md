@@ -1,6 +1,6 @@
 # netManager — Guide utilisateur
 
-Version du guide : 0.2.12141 (14 décembre 2026). Public : opérateurs et administrateurs du réseau.
+Version du guide : 0.2.12151 (15 décembre 2026). Public : opérateurs et administrateurs du réseau.
 
 netManager centralise la supervision et la configuration d'un réseau : routeur, switches, bornes Wi-Fi, clients connectés, VLAN, authentification des appareils (RADIUS) et pare-feu. Il lit les équipements, affiche leur état, et applique vos modifications sur les équipements réels, après une étape de vérification (sauf si l'administrateur l'a désactivée).
 

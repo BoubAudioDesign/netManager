@@ -2,6 +2,7 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import cytoscape from 'cytoscape';
 import { isDark, token } from '../lib/theme';
+import { colorsVersion } from '../lib/colors';
 import { bps } from '../lib/format';
 import { buildTree, clientRing, mergeLayout } from '../lib/topologyLayout';
 
@@ -43,7 +44,7 @@ function icon(role, color) {
 function loadColor(v, speed) {
     if (!speed) return token('primary');
     const r = v / (speed * 1e6);
-    return r >= 0.7 ? token('bad') : r >= 0.3 ? token('warn') : token('ok');
+    return r >= 0.7 ? token('load-crit') : r >= 0.3 ? token('load-warn') : token('load-ok');
 }
 const pct = (v, speed) => (speed ? ` (${Math.round((100 * v) / (speed * 1e6))} %)` : '');
 
@@ -270,7 +271,7 @@ onMounted(build);
 onBeforeUnmount(() => cy?.destroy());
 watch(() => [props.devices, props.showClients], build);
 // mesures rafraîchies : mêmes liaisons → libellés et couleurs mis à jour sur place (sans redessiner ni déplacer)
-watch(() => [props.links, props.wans], () => {
+watch(() => [props.links, props.wans, colorsVersion.value], () => {
     const wanted = [
         ...props.links.flatMap((l) => [`l${l.id}`, ...(l.usage && !l.cut ? [`al${l.id}`] : [])]),
         ...props.wans.flatMap((w) => [`lw${w.device_id}`, ...(w.usage && !w.cut ? [`alw${w.device_id}`] : [])]),

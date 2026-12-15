@@ -129,6 +129,23 @@ class Runner:
             ctx.db.run("UPDATE net_jobs SET status=%s, result=%s, error=%s, finished_at=%s WHERE id=%s",
                        (status, jdump(result), error, utcnow(), job["id"]))
         log.info("Tâche #%s → %s %s", job["id"], status, error or "")
+        if not_logged(ctx.db, job, status):
+            try:  # avancement supprimé en cascade (clé étrangère)
+                ctx.db.run("DELETE FROM net_jobs WHERE id=%s", (job["id"],))
+            except Exception:  # noqa: BLE001 - simple ménage : la tâche reste dans le journal
+                log.warning("Tâche #%s : retrait du journal impossible", job["id"])
+
+
+def not_logged(db: Database, job: dict, status: str) -> bool:
+    """Réussite d'une tâche automatique d'un type exclu du journal (réglage journal_skip_success, choisi dans la page
+    Journal) : elle n'est pas gardée. Les échecs, et les tâches lancées par un utilisateur, le sont toujours."""
+    if status != "done" or job.get("user_id"):
+        return False
+    try:
+        skip = db.setting("journal_skip_success", []) or []
+    except Exception:  # noqa: BLE001
+        return False
+    return isinstance(skip, list) and job.get("type") in skip
 
 
 def _loop(db: Database, runner: Runner, workers: int, firmware: bool, prefix: str) -> None:

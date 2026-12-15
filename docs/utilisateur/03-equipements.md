@@ -15,6 +15,14 @@ Un badge **isolé** signale un routeur qui fait du NAT vers un autre réseau (vo
 
 > **Capture à faire** : la liste des équipements, avec un équipement en ligne, un en attente d'adoption et un ignoré (`images/liste-equipements.png`).
 
+### Acquitter un équipement hors ligne
+
+Un équipement débranché volontairement (équipement temporaire, matériel en réparation…) peut être **acquitté**. Il ne compte alors plus comme hors ligne dans la tuile *Équipements en ligne* du tableau de bord.
+
+- Cliquez sur la cloche barrée à droite de « Hors ligne », dans la liste des équipements ou dans le panneau de l'équipement (opérateurs et administrateurs).
+- La mention « acquitté » remplace la cloche. Survolez-la pour voir qui l'a acquitté et quand ; cliquez dessus pour annuler.
+- Dès que l'équipement revient en ligne, l'acquittement est oublié : une nouvelle panne sera de nouveau signalée.
+
 ## Découvrir les équipements
 
 Le bouton **Découvrir** lance une découverte. Netmanager lit le routeur principal, puis tous les switches et routeurs adoptés, et recherche leurs voisins. La découverte est aussi automatique, toutes les heures par défaut.

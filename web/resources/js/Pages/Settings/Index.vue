@@ -46,6 +46,11 @@ function generateCommunity() {
     snmp.snmp_community = 'nm' + [...a].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 const SNMP_STATES = { ok: ['green', 'Temps réel actif'], configured: ['blue', 'Configuré'], error: ['amber', 'En erreur'] };
+// intervalle de sondage propre à un équipement (vide = réglage global)
+const POLL_CHOICES = [10, 15, 30, 60, 120, 300];
+function setPollInterval(d, value) {
+    router.put(`/settings/snmp/devices/${d.id}/interval`, { poll_interval: value ? Number(value) : null }, { preserveScroll: true, preserveState: true });
+}
 const snmpSort = useSort(() => props.snmpDevices, 'settings-snmp', {}, { reorder: true });
 const credSort = useSort(() => props.credentials, 'settings-credentials', {}, { reorder: true });
 // comptes : filtre et regroupement par groupe
@@ -246,8 +251,13 @@ function deleteUser(u) {
                 <Field label="Adresse de réception des traps" hint="Adresse de ce serveur vue par les équipements (UDP 162)" :error="snmp.errors.snmp_trap_host">
                     <input v-model="snmp.snmp_trap_host" class="nm-input nm-mono" />
                 </Field>
-                <Field label="Intervalle de sondage SNMP (secondes)" hint="5 à 300 ; 10 s par défaut" :error="snmp.errors.snmp_poll_interval">
-                    <input v-model.number="snmp.snmp_poll_interval" type="number" min="5" max="300" class="nm-input" />
+                <Field label="Intervalle de sondage SNMP (secondes)" :error="snmp.errors.snmp_poll_interval"
+                    hint="10 à 300 ; 10 s par défaut. Chaque sondage enregistre un point de trafic. Réglable par équipement dans le tableau ci-dessous">
+                    <input v-model.number="snmp.snmp_poll_interval" type="number" min="10" max="300" class="nm-input" />
+                </Field>
+                <Field label="Conservation des points bruts (heures)" :error="snmp.errors.stats_raw_hours"
+                    hint="1 à 168 ; 24 h par défaut. Ensuite : moyennes et pics par 5 min (8 jours), par heure (90 jours), par jour (2 ans)">
+                    <input v-model.number="snmp.stats_raw_hours" type="number" min="1" max="168" class="nm-input" />
                 </Field>
                 <Field label="Collecte complète des équipements suivis en SNMP (secondes)" hint="Configuration, VLAN, voisins… ; 900 s par défaut" :error="snmp.errors.poll_interval_snmp">
                     <input v-model.number="snmp.poll_interval_snmp" type="number" min="300" class="nm-input" />
@@ -270,7 +280,8 @@ function deleteUser(u) {
                 <table class="nm-table rounded-lg border border-line">
                     <OrderReset :sort="snmpSort" />
                     <thead><tr><SortTh :sort="snmpSort" k="name">Équipement</SortTh><SortTh :sort="snmpSort" k="plugin">Plug-in</SortTh>
-                        <SortTh :sort="snmpSort" k="snmp_state">Temps réel</SortTh><SortTh :sort="snmpSort" k="snmp_polled_at">Dernier sondage</SortTh>
+                        <SortTh :sort="snmpSort" k="snmp_state">Temps réel</SortTh><SortTh :sort="snmpSort" k="poll_interval">Intervalle</SortTh>
+                        <SortTh :sort="snmpSort" k="snmp_polled_at">Dernier sondage</SortTh>
                         <SortTh :sort="snmpSort" k="snmp_error">Détail</SortTh></tr></thead>
                     <tbody>
                         <tr v-for="d in snmpSort.rows.value" :key="d.id" v-bind="snmpSort.dragRow(d)" class="clickable" @click="router.visit(`/devices/${d.id}`)">
@@ -281,6 +292,13 @@ function deleteUser(u) {
                                 <span v-else-if="['netgear', 'snmp'].includes(d.plugin)" class="text-xs text-muted">SNMP natif, en attente</span>
                                 <span v-else-if="d.configurable" class="text-xs text-muted">Non configuré</span>
                                 <span v-else class="text-xs text-muted">Non pris en charge</span>
+                            </td>
+                            <td @click.stop>
+                                <select :value="d.poll_interval ?? ''" class="nm-input h-7 w-auto py-0 text-xs" title="Intervalle de sondage SNMP de cet équipement"
+                                    @change="setPollInterval(d, $event.target.value)">
+                                    <option value="">Défaut ({{ props.snmp.snmp_poll_interval }} s)</option>
+                                    <option v-for="s in POLL_CHOICES" :key="s" :value="s">{{ s < 60 ? `${s} s` : `${s / 60} min` }}</option>
+                                </select>
                             </td>
                             <td>{{ d.snmp_polled_at ? ago(d.snmp_polled_at) : '—' }}</td>
                             <td class="max-w-80 truncate text-xs text-warn" :title="d.snmp_error">{{ d.snmp_state === 'error' ? d.snmp_error : '' }}</td>

@@ -8,7 +8,8 @@ createInertiaApp({
     title: (title) => (title ? `${title} · netManager` : 'netManager'),
     resolve: async (name) => {
         const page = await resolvePageComponent(`./Pages/${name}.vue`, import.meta.glob('./Pages/**/*.vue'));
-        if (!name.startsWith('Auth/')) {
+        // pages sans menu : connexion, tableau de bord publié (écran de contrôle)
+        if (!name.startsWith('Auth/') && !name.startsWith('Public/')) {
             page.default.layout ??= AppLayout;
         }
         return page;

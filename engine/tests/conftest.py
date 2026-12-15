@@ -50,6 +50,9 @@ class FakeRos:
         self._check(path, "set")
         rows = self.tables[path]
         row = rows[0] if item_id is None else next(r for r in rows if r[".id"] == item_id)
+        empty = [k for k, v in params.items() if v == "" and k not in ("comment", "log-prefix")]
+        if item_id and empty and path.startswith("/ip/firewall/"):  # comme RouterOS : une adresse, un port… vide est refusé (utiliser unset)
+            raise RuntimeError(f"value of {empty[0]} expects a value")
         row.update(params)
 
     def remove(self, path: str, item_id: str) -> None:
@@ -58,6 +61,10 @@ class FakeRos:
 
     def call(self, path: str, command: str, **params: Any) -> list[dict[str, Any]]:
         self.calls.append((path, command, params))
+        if command == "unset":
+            row = next(r for r in self.tables[path] if r[".id"] == params["numbers"])
+            row.pop(params["value-name"], None)
+            return []
         return self.monitors.get(f"{path}:{command}", [])
 
     def row(self, path: str, **match: Any) -> dict[str, Any] | None:

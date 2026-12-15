@@ -36,13 +36,19 @@
 
 **Isolé (routeur)** : routeur qui fait du NAT vers un autre réseau. Ce qui se trouve derrière lui n'est pas intégré.
 
+**Liste d'adresses** : ensemble d'adresses nommé sur le routeur (`/ip firewall address-list`), utilisé dans les règles de NAT et de pare-feu.
+
+**Liaison (trafic)** : interface suivie dans la page Trafic (accès Internet, tunnel VPN, lien entre switches), avec son nom, son type et sa capacité.
+
 **LLDP** : protocole de découverte de voisins, annoncé par la plupart des switches et routeurs. Il permet de savoir quel port relie quel équipement.
+
+**Masquerade** : NAT source qui fait sortir un réseau local derrière l'adresse de l'interface de sortie du routeur (en général le WAN).
 
 **MNDP** : protocole de découverte de voisins propre à MikroTik.
 
 **NPK** : paquet logiciel RouterOS (`.npk`) : `routeros` (le système) et des paquets complémentaires comme `wireless`. Il est installé au redémarrage suivant.
 
-**NAT** : traduction d'adresses. Un routeur NAT fait passer le trafic d'un réseau privé vers un autre réseau, en changeant les adresses.
+**NAT** : traduction d'adresses. Un routeur NAT fait passer le trafic d'un réseau privé vers un autre réseau, en changeant les adresses. Voir aussi *Masquerade* et *Redirection de port* ; la page Pare-feu gère le NAT des routeurs MikroTik (onglet *NAT*).
 
 **Native (VLAN natif)** : VLAN auquel sont rattachées les trames non taggées d'un port trunk.
 
@@ -61,6 +67,8 @@
 **Plug-in** : pilote qui sait parler à un type d'équipement (MikroTik, Comware, ProCurve, Netgear, SNMP générique).
 
 **PVID** : VLAN attribué aux trames non taggées reçues sur un port.
+
+**Redirection de port** : règle de NAT (`dst-nat`) qui renvoie un port reçu sur le WAN vers une machine interne.
 
 **RouterBOOT** : logiciel de démarrage des cartes MikroTik (RouterBOARD). Il se met à jour à part de RouterOS, puis demande un redémarrage.
 

@@ -556,6 +556,8 @@ def rename_interface(db: Database, did: int, old: str, new: str) -> None:
     db.run("UPDATE clients SET interface_name=%s WHERE device_id=%s AND interface_name=%s", (new, did, old))
     db.run("UPDATE firewall_rules SET in_interface=%s WHERE device_id=%s AND in_interface=%s", (new, did, old))
     db.run("UPDATE firewall_rules SET out_interface=%s WHERE device_id=%s AND out_interface=%s", (new, did, old))
+    db.run("UPDATE nat_rules SET in_interface=%s WHERE device_id=%s AND in_interface=%s", (new, did, old))
+    db.run("UPDATE nat_rules SET out_interface=%s WHERE device_id=%s AND out_interface=%s", (new, did, old))
     for z in db.all("SELECT id, interfaces FROM firewall_zones WHERE device_id=%s", (did,)):
         names = jload(z["interfaces"], []) or []
         if old in names:
@@ -657,7 +659,13 @@ def store_state(db: Database, device: dict[str, Any], state: DeviceState, now: d
     snmp_live = device.get("snmp_state") == "ok" and isinstance(polled, datetime) and (now - polled).total_seconds() < 120
     old = {r["name"]: r for r in db.all(
         "SELECT id, name, rx_bytes, tx_bytes, rx_bps, tx_bps, updated_at FROM interfaces WHERE device_id=%s", (did,))}
-    neighbor_name = {n.interface: (n.identity or n.address) for n in state.neighbors}
+    # voisin connu : nom de l'équipement dans netManager, et non celui qu'il annonce (LLDP / CDP)
+    # (un port peut voir plusieurs voisins, ex. MNDP : on garde le voisin retenu, seul son nom change)
+    known_names = {(r["interface_name"], r["remote_mac"], r["remote_identity"], r["remote_address"]): r["name"] for r in db.all(
+        "SELECT n.interface_name, n.remote_mac, n.remote_identity, n.remote_address, d.name "
+        "FROM neighbors n JOIN devices d ON d.id = n.remote_device_id WHERE n.device_id=%s", (did,))}
+    neighbor_name = {n.interface: (known_names.get((n.interface, n.mac, n.identity, n.address)) or n.identity or n.address)
+                     for n in state.neighbors}
     uplinks: set[str] = set()
     stats: list[tuple[str, int, int]] = []
     for itf in state.interfaces:
@@ -677,7 +685,7 @@ def store_state(db: Database, device: dict[str, Any], state: DeviceState, now: d
         is_uplink = itf.is_uplink or itf.name in infra_ifaces
         if is_uplink:
             uplinks.add(itf.name)
-        if o and rx_bps is not None and tx_bps is not None and (itf.physical or itf.name == state.wan_interface):
+        if o and rx_bps is not None and tx_bps is not None and (itf.oper_up or itf.name == state.wan_interface):
             stats.append((itf.name, rx_bps, tx_bps))
         db.run(
             "INSERT INTO interfaces (device_id, name, default_name, type, mac, position, physical, admin_up, oper_up, speed_mbps, mtu, "

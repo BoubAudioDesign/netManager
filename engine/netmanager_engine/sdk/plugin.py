@@ -105,6 +105,14 @@ class Change:
         if self.action == "call":
             return f"{self.path}/{self.command} {args}".strip()
         target = f" numbers={self.target_id}" if self.target_id else ""
+        if self.action == "set" and self.target_id and self.path.startswith("/ip/firewall/"):
+            # valeur vide : propriété effacée (`unset`, voir le plug-in MikroTik), affichée comme telle
+            cleared = [k for k, v in self.params.items() if v == "" and k not in ("mask", "comment", "log-prefix")]
+            if cleared:
+                kept = " ".join(f"{k}={_fmt(k, v)}" for k, v in self.params.items() if k != "mask" and k not in cleared)
+                lines = [f"{self.path}/set{target} {kept}".strip()] if kept else []
+                lines += [f"{self.path}/unset{target} value-name={k}" for k in cleared]
+                return "\n".join(lines)
         return f"{self.path}/{self.action}{target} {args}".strip()
 
     def to_dict(self) -> dict[str, Any]:

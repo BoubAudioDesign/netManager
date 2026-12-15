@@ -6,6 +6,21 @@ export const http = axios.create({
     withXSRFToken: true,
 });
 
+/**
+ * Tableau de bord publié (/d/{token}, sans authentification) : les appels de données des widgets (/traffic/…)
+ * passent par les routes du lien, limitées à ce que le tableau affiche.
+ */
+let publicToken = null;
+export function setPublicToken(token) {
+    publicToken = token;
+}
+http.interceptors.request.use((config) => {
+    if (publicToken && typeof config.url === 'string' && config.url.startsWith('/traffic/')) {
+        config.url = `/d/${publicToken}${config.url}`;
+    }
+    return config;
+});
+
 export function errorMessage(error) {
     const data = error?.response?.data;
     if (data?.errors) {

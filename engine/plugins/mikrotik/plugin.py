@@ -19,14 +19,19 @@ from netmanager_engine.sdk import (
     UnsupportedOperation,
 )
 
+from .address_lists import AddressLists
 from .capsman import Capsman
 from .firewall import Firewall
 from .l3 import VlanL3
+from .nat import Nat
 from .client import LibrouterosClient, RosClient
 from .drivers import BaseDriver, BridgeDriver, Crs1xxDriver
 from .upgrade import RouterOsFirmware, arch_of, extra_packages
 from .util import guess_role, is_crs1xx, parse_uptime, ros_bool, safe, split_list, to_int
 
+# pare-feu / NAT : une propriété vidée (adresse, port, interface…) s'efface par `unset` ; le commentaire accepte le vide
+UNSET_PATHS = ("/ip/firewall/",)
+KEEP_EMPTY = {"comment", "log-prefix"}
 READONLY_KEYS = {".id", ".nextid", "dynamic", "invalid", "running", "current-tagged", "current-untagged",
                  "next-run", "run-count", "owner", "default"}
 
@@ -281,6 +286,9 @@ class MikrotikPlugin(RouterOsFirmware, DevicePlugin):
             "vlan.l3": lambda op: VlanL3(self).op_l3({**op, "bridge": op.get("bridge") or self._l3_bridge(d, op.get("ports"))}),
             "firewall.sync": lambda op: Firewall(self).op_sync(op),
             "firewall.order": lambda op: Firewall(self).op_order(op),
+            "address_list.sync": lambda op: AddressLists(self).op_sync(op),
+            "nat.sync": lambda op: Nat(self).op_sync(op),
+            "nat.order": lambda op: Nat(self).op_order(op),
         }
 
     @staticmethod
@@ -289,7 +297,12 @@ class MikrotikPlugin(RouterOsFirmware, DevicePlugin):
         return pick(ports) if pick else None
 
     def firewall_state(self) -> dict[str, Any]:
-        return Firewall(self).state()
+        state = Firewall(self).state()
+        nat = Nat(self)
+        state["nat"] = safe(nat.state, [])
+        state["interface_lists"] = nat.interface_lists()
+        state["address_list_entries"] = safe(AddressLists(self).state, {})
+        return state
 
     EXPORT_FILE = "nm-export"
 
@@ -373,7 +386,7 @@ class MikrotikPlugin(RouterOsFirmware, DevicePlugin):
         if change.action == "add":
             change.result_id = self.ros.add(change.path, **params)
         elif change.action == "set":
-            self.ros.set(change.path, change.target_id, **params)
+            self._set(change.path, change.target_id, params)
         elif change.action == "remove":
             self.ros.remove(change.path, change.target_id or "")
         elif change.action == "call":
@@ -383,6 +396,18 @@ class MikrotikPlugin(RouterOsFirmware, DevicePlugin):
         else:
             raise ValueError(f"Action inconnue : {change.action}")
 
+    def _set(self, path: str, item_id: str | None, params: dict[str, Any]) -> None:
+        """`set` RouterOS ; une valeur vide efface la propriété (`unset`) : RouterOS refuse par exemple
+        `dst-address=""` (« value of range expects range of ip addresses »). Limité au pare-feu : ailleurs, une valeur
+        vide est acceptée (ex. `slave-configurations` du provisioning CAPsMAN)."""
+        cleared = ([k for k, v in params.items() if v == "" and k not in KEEP_EMPTY]
+                   if item_id and path.startswith(UNSET_PATHS) else [])
+        rest = {k: v for k, v in params.items() if k not in cleared}
+        if rest or not cleared:
+            self.ros.set(path, item_id, **rest)
+        for key in cleared:
+            self.ros.call(path, "unset", numbers=item_id, **{"value-name": key})
+
     def revert(self, change: Change) -> None:
         if change.action == "add" and change.result_id:
             try:
@@ -391,6 +416,6 @@ class MikrotikPlugin(RouterOsFirmware, DevicePlugin):
                 if change.path != "/system/scheduler":
                     raise
         elif change.action == "set" and change.before:
-            self.ros.set(change.path, change.target_id, **change.before)
+            self._set(change.path, change.target_id, dict(change.before))
         elif change.action == "remove" and change.before:
             self.ros.add(change.path, **{k: v for k, v in change.before.items() if k not in READONLY_KEYS})

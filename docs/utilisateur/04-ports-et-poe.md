@@ -13,6 +13,7 @@ Sur MikroTik, le numéro vient du nom d'usine du port, qui ne change pas quand o
 Chaque switch affiche une représentation de ses ports :
 
 - **Couleur** selon l'état et la vitesse : éteint, 100 Mb/s, 1 Gb/s, 10 Gb/s.
+- **Bordure à la couleur du VLAN** auquel le port est raccordé (couleur choisie sur la page VLAN ; un VLAN sans couleur ne colore pas la bordure). Pour un port en authentification MAC, c'est le VLAN attribué à l'appareil branché, sinon le VLAN par défaut du port. Un port montant ou un trunk n'est pas coloré, car il transporte plusieurs VLAN. Un port désactivé garde sa bordure en pointillés. Le numéro et le nom du VLAN figurent dans l'infobulle. Même chose dans le widget *Switch : charge des ports* du tableau de bord.
 - **Icône PoE** pour les ports qui alimentent un appareil.
 - **Icône de port montant** pour les ports qui relient un autre équipement géré (voir plus bas).
 - **Triangle rouge** : anomalie de liaison (voir « Contrôle de liaison »).
@@ -29,6 +30,7 @@ Un clic sur un port ouvre son panneau latéral :
 - le mode (accès ou trunk), le VLAN natif et les VLAN taggés ou autorisés ;
 - l'authentification MAC, si elle est active ;
 - le PoE, si le port le gère ;
+- le **trafic** : deux jauges (reçu, émis) rapportées à la vitesse du port et mises à jour toutes les 5 secondes, et le bouton **Historique** qui affiche le graphique du débit (période et zoom au choix, chapitre 16) ;
 - la liste des appareils branchés : adresse MAC, nom, IP, VLAN, et leur enregistrement dans Authentification réseau (**Autorisé**, **Désactivé**, **Expiré**).
 
 Pour une adresse non enregistrée, le bouton **Autoriser (RADIUS)** ouvre le formulaire d'Authentification réseau, déjà rempli avec l'adresse MAC, le nom, l'emplacement et le VLAN actuel.

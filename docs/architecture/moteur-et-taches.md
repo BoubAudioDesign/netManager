@@ -1,14 +1,14 @@
 # Moteur et tâches
 
-Mis à jour : 2026-12-14. Code : `engine/netmanager_engine/`.
+Mis à jour : 2026-12-15. Code : `engine/netmanager_engine/`.
 
 ## Services
 | Service | Module | Rôle |
 |---|---|---|
 | `netmanager-api` | `api.py` | API interne FastAPI (127.0.0.1), appelée par Laravel : plug-ins, journal en temps réel des équipements (`GET /devices/{id}/log`) |
 | `netmanager-worker` | `worker.py`, `jobs.py`, `firmware.py`, `tftp.py` | Exécute les tâches `queued` ; 4 en parallèle (`NM_WORKERS`), une par équipement. Mises à jour de firmware dans une file à part (`NM_FIRMWARE_WORKERS`, 2) |
-| `netmanager-scheduler` | `scheduler.py` | Collecte périodique, découverte, joignabilité, clients hors ligne, SSID temporaires |
-| `netmanager-poller` | `poller.py` | Sondage SNMP (≈ 10 s) : ports, débits, PoE, table MAC |
+| `netmanager-scheduler` | `scheduler.py`, `stats.py` | Collecte périodique, découverte, joignabilité, clients hors ligne, SSID temporaires, agrégation et purge de l'historique du trafic |
+| `netmanager-poller` | `poller.py` | Sondage SNMP (10 s par défaut, 10 s à 5 min, `devices.poll_interval` par équipement) : ports, débits, PoE, table MAC ; un point de trafic par sondage |
 | `netmanager-traps` | `traps.py` | Récepteur de traps SNMP (UDP 162) |
 
 ## Cycle d'une tâche
@@ -69,7 +69,7 @@ Ces valeurs servent à repérer la lenteur : voir [../suivi/avancement.md](../su
 À la collecte d'un switch, `sync.vlan_unaware` détecte un switch sans aucun port trunk (aucun VLAN taggé sur ses ports) ; `upstream_vlan` relève le VLAN natif (PVID) du port amont et l'enregistre dans `devices.facts.flat_vlan` (`vid`, `device_id`, `via`). Les clients vus non taggés (VLAN 1 ou inconnu) reçoivent ce VLAN, ceux vus avec un autre VLAN le gardent (`flat_client_vlan`), à la collecte comme au sondage SNMP (`poller.store_fdb`). `tagged` : VLAN taggés du port amont (switch transparent).
 
 ## Renommage d'un port (`sync.follow_renames`)
-À la synchronisation, un port dont le nom d'usine (`interfaces.default_name`) est connu, mais qui porte un autre nom, a été renommé : par netManager ou à la main. `rename_interface` reporte le nouveau nom dans `interfaces` (même ligne, historique conservé), `neighbors` (port local, et port distant vu par les autres équipements), `clients`, `firewall_rules` (`in_interface`, `out_interface`) et `firewall_zones.interfaces`.
+À la synchronisation, un port dont le nom d'usine (`interfaces.default_name`) est connu, mais qui porte un autre nom, a été renommé : par netManager ou à la main. `rename_interface` reporte le nouveau nom dans `interfaces` (même ligne, historique conservé), `neighbors` (port local, et port distant vu par les autres équipements), `clients`, `firewall_rules` et `nat_rules` (`in_interface`, `out_interface`) et `firewall_zones.interfaces`.
 
 ## Routeur isolé (`devices.isolated`)
 `sync.store_state` ne garde que les voisins de l'interface WAN (`wan_neighbors`), enregistre l'équipement et ses interfaces, puis s'arrête : ni VLAN, ni couche 3 (`vlans.l3` de ce routeur remis à vide), ni wifi, ni clients (ceux rattachés à ce routeur sont supprimés). `is_managed` le traite comme non adopté pour situer les clients (`InfraMacs.managed_ports`, voisins LLDP, `poller.store_fdb`). Le sondeur n'enregistre pas sa table MAC et ne lance pas de découverte au branchement d'un port. Côté web, `RouterIsolation::purge` nettoie à l'activation ; `VlanTopology::links` et la liste des routeurs maîtres l'excluent.
@@ -97,3 +97,11 @@ Un redémarrage interrompt les tâches en cours (statut `failed` « Interrompue 
 journalctl -u netmanager-worker -f
 ```
 Chaque tâche apparaît avec son numéro : `Tâche #NNNN apply (équipement N)`, puis `→ done` ou `→ failed`.
+
+## Historique du trafic (`stats.py`)
+- **Points bruts** : `poller.store` insère, à chaque sondage, un point (`interface_stats`) pour chaque interface connectée, en une seule requête. `sync.store_state` fait de même à la collecte, pour les équipements sans sondage SNMP (interfaces connectées et interface WAN).
+- **Agrégation** : `stats.maintain(db, state)`, appelé à chaque cycle du planificateur, agrège chaque minute (`EVERY`) :
+  - `rollup` recalcule chaque palier de `TIERS` (5 min ← brut, 1 h ← 5 min, 1 j ← 1 h) à partir de sa dernière tranche enregistrée, ou du plus ancien point source au premier passage ;
+  - requête `INSERT … SELECT … ON DUPLICATE KEY UPDATE`, idempotente ; moyenne pondérée par `samples`.
+- **Purge** : `purge`, une fois par heure, par lots de `PURGE_CHUNK` lignes. Points bruts après `stats_raw_hours` (24 h par défaut, borné à 1–168 h) ; paliers après 8 j, 90 j et 2 ans.
+- Les paliers sont repris côté web dans `App\Support\Traffic::TIERS` (choix du palier à la lecture) : les deux listes doivent rester identiques. Voir [décision 0010](../decisions/0010-historique-trafic-par-paliers.md).

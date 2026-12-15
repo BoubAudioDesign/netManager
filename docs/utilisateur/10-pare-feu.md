@@ -12,8 +12,10 @@ La page **Pare-feu** gère les règles de filtrage du routeur MikroTik. Le modè
 |---|---|
 | **Zones** | Zones personnalisées, affectation des VLAN et des ports, et matrice des flux. |
 | **Règles netManager** | Règles écrites dans netManager, dans leur ordre d'application. |
+| **NAT** | Redirections de port et NAT source (masquerade), et règles de NAT en place sur le routeur. |
 | **Règles du routeur** | Copie des règles réelles du routeur, comparée aux règles netManager. |
-| **Groupes** | Groupes d'adresses et groupes de ports (services). |
+| **Listes d'adresses** | Listes d'adresses du routeur (ex. serveurs autorisés), utilisées par les règles de NAT et de filtrage. |
+| **Services** | Groupes de ports (DNS, DHCP, HTTPS…), partagés par tous les routeurs. |
 | **Sauvegardes** | Copies des règles faites avant chaque application. |
 
 ## Zones
@@ -36,15 +38,15 @@ Une règle contient :
 
 - une **action** : **Autoriser**, **Bloquer (silencieux)**, **Rejeter (avec réponse)** ;
 - un **trafic** : traversant le routeur (entre réseaux et Internet), ou à destination du routeur lui-même ;
-- une **source** et une **destination** (adresse, groupe d'adresses, zone) ;
+- une **source** et une **destination** (adresse, **liste du routeur**, zone) ;
 - un **protocole** et des **ports** (TCP, UDP, ICMP, ou groupe de ports) ;
 - un **commentaire**, et un état actif ou inactif.
 
 Les règles sont évaluées dans l'ordre affiché. Glissez-déposez pour les réordonner. Le bouton **Ajouter une règle** ouvre le formulaire.
 
-**Ordre d'application** : les règles d'état par défaut du routeur sont évaluées d'abord, puis les règles netManager dans leur ordre, puis les politiques de zones.
+**Ordre d'application** : les règles d'état par défaut du routeur sont évaluées d'abord, puis les règles netManager dans leur ordre, puis les politiques de zones. Celles-ci ne sont pas répétées dans l'onglet : une ligne en donne le nombre, avec un lien vers la matrice des flux.
 
-Un **verrou** (administrateurs) protège une règle contre les modifications.
+Un **verrou** (administrateurs) protège une règle contre les modifications. Pour une politique de zones, le verrou se pose depuis la case de la matrice.
 
 ## Appliquer les modifications
 
@@ -64,10 +66,52 @@ Avec le réglage **Appliquer sans prévisualisation** (chapitre 13), la prévisu
 
 Une règle présente sur le routeur mais absente de netManager est un signe qu'elle a été ajoutée à la main dans Winbox. Vous pouvez la reprendre dans netManager, ou la laisser.
 
-## Groupes et services
+## NAT
 
-- **Groupes d'adresses** : listes d'adresses IP ou de réseaux, réutilisables dans plusieurs règles.
-- **Groupes de ports** (services) : ensembles de ports, par exemple DNS, DHCP, NTP, ping. Le catalogue est éditable.
+L'onglet **NAT** gère la traduction d'adresses du routeur. Quatre types de règles :
+
+| Type | Usage |
+|---|---|
+| **Redirection de port** | Rendre un serveur interne joignable depuis Internet : un port du WAN est renvoyé vers une adresse interne (et un autre port si besoin). |
+| **Redirection vers le routeur** | Renvoyer un trafic vers un service du routeur lui-même (exemple : forcer le DNS). |
+| **Masquerade** | Faire sortir un réseau local vers Internet derrière l'adresse du routeur. |
+| **NAT source fixe** | Faire sortir une machine ou un réseau avec une adresse précise. |
+
+**Nouvelle règle de NAT** ouvre le formulaire. Les champs proposés dépendent du type : interface d'entrée (redirections) ou de sortie (NAT source), source, protocole, ports, adresse et port de traduction. L'interface peut être une **liste d'interfaces** du routeur, par exemple `WAN`. « TCP+UDP » crée deux règles sur le routeur.
+
+Les règles sont évaluées dans l'ordre de la liste : la première qui correspond s'applique. Pour changer l'ordre, faites glisser une règle par sa poignée ⋮⋮ ; une ligne bleue montre où elle sera déposée. Une règle verrouillée ne peut être ni déplacée ni enjambée. Le nouvel ordre est envoyé au routeur à la prochaine application.
+
+Les règles de NAT s'appliquent avec le reste du pare-feu : même bouton, même prévisualisation, même sauvegarde. Sur le routeur, elles se placent après les règles existantes, qui gardent leur priorité.
+
+### Reprendre une règle existante
+
+La section **NAT en place sur le routeur** affiche les règles lues au dernier **Lire le routeur**. Une règle créée à la main (dans Winbox) peut être **reprise** dans netManager : bouton **Reprendre** sur la ligne, ou **Tout reprendre**. À la prochaine application, la règle du routeur est modifiée sur place, sans être recréée. Une icône signale les règles reprises pas encore appliquées.
+
+Préférez **Tout reprendre** : l'ordre actuel du routeur est conservé. Une règle reprise plus tard prend sa place d'origine parmi les règles déjà reprises. Une règle reprise seule passe après les règles manuelles restantes ; la prévisualisation le signale, car une règle plus générale peut alors la masquer.
+
+Une **icône rouge** à côté du numéro d'une règle signale qu'une règle placée avant capte déjà son trafic. Exemple : une boucle locale qui envoie tout le trafic de l'adresse publique vers un serveur interne, placée avant la redirection du port 5000 vers le NAS. L'infobulle nomme la règle en cause. Glissez la règle signalée au-dessus, puis appliquez.
+
+Ne peuvent pas être reprises : les règles du hotspot, les règles dynamiques, et celles qui utilisent un réglage que netManager ne gère pas (l'infobulle du bouton donne la raison).
+
+Garde-fous : une redirection demande une interface d'entrée ou une adresse de destination, sinon tout le trafic interne serait redirigé. Un masquerade demande une interface de sortie.
+
+Quand une règle limite la source à une **liste d'adresses**, cliquez sur le nom de la liste pour afficher ses adresses ; **Gérer la liste** ouvre l'onglet *Listes d'adresses*.
+
+## Listes d'adresses
+
+Une liste d'adresses regroupe des adresses sous un nom, utilisable dans les règles de NAT et de filtrage (par exemple `ProxmoxSRV` : les serveurs autorisés à joindre le NAS). Dans une règle de filtrage, choisissez **Liste du routeur** comme source ou destination ; dans le tableau des règles, survolez le nom de la liste pour voir ses adresses, cliquez pour l'ouvrir.
+
+Une liste appartient à un routeur : pour utiliser la même liste sur deux routeurs, créez-la sur chacun. (Les anciens « groupes d'adresses » ont été remplacés par ces listes.)
+
+- **Nouvelle liste** : un nom (fixe une fois créé), une description, et les adresses (IP, réseau, plage ou nom DNS), chacune avec un commentaire et une case *active*. **Ajouter des adresses** accepte plusieurs lignes d'un coup.
+- **Autres listes du routeur** : listes lues au dernier **Lire le routeur**. Cliquez sur une liste pour la déplier. **Reprendre** la fait gérer par netManager, sans rien changer sur le routeur.
+- **Ne plus gérer** : netManager oublie la liste ; elle reste telle quelle sur le routeur.
+
+Une liste gérée s'applique avec le reste du pare-feu. Un point orange signale qu'elle diffère de ce qui a été lu sur le routeur. Les entrées dynamiques (ajoutées automatiquement par le routeur) ne sont jamais touchées.
+
+## Services
+
+L'onglet **Services** contient les groupes de ports : ensembles de ports, par exemple DNS, DHCP, NTP, ping. Le catalogue est éditable et partagé par tous les routeurs.
 
 La politique **Limité** s'appuie sur ce catalogue. **Laisser passer des services essentiels** garde les services nécessaires au fonctionnement (DNS, DHCP, ping) même quand une zone est bloquée.
 
@@ -85,7 +129,6 @@ Attention : la règle vise une adresse IP. Si le client obtient une autre adress
 
 ## Limites
 
-- Pas de NAT (redirections de ports, masquerade) : prévu.
 - Pas de restauration en un clic d'une sauvegarde : prévue. Une sauvegarde se télécharge, et se restaure à la main.
 - Le pare-feu ne gère que les routeurs MikroTik.
 

@@ -3,7 +3,7 @@
 Application web d'administration réseau (Laravel / MariaDB / Python) : découverte, cartographie,
 configuration unifiée des équipements via un système de plug-ins.
 
-> **Version 0.2.12141 — état au 14/12/2026.** Phases 0 à 6 réalisées, phase 7 (routeur) en cours. Mise à jour du firmware (HP 5130, MikroTik) disponible.
+> **Version 0.2.12151 — état au 15/12/2026.** Phases 0 à 6 réalisées, phase 7 (routeur) en cours. Mise à jour du firmware (HP 5130, MikroTik), NAT et listes d'adresses du routeur, trafic (historique par paliers, liaisons) et tableaux de bord en widgets disponibles.
 > Point d'avancement détaillé : [docs/suivi/avancement.md](docs/suivi/avancement.md).
 
 ## Vision
@@ -38,7 +38,7 @@ Plug-in transverse : **SNMP générique** (lecture seule), repli pour tout équi
 | 4 | Écriture switching | VLAN, trunks, accès, PoE, diff / apply / rollback | ✅ |
 | 5 | VLAN par MAC | FreeRADIUS + SQL, règles MAC → VLAN | ✅ + multi-VLAN |
 | 6 | Wifi | CAPsMAN legacy, adoption des bornes, SSID temporaires, QR codes | ✅ |
-| 7 | Routeur | IP / VLAN / DHCP / DNS, pare-feu, QoS | 🟠 pare-feu et VLAN (L3, DHCP, propagation) faits ; NAT, IP, QoS à venir |
+| 7 | Routeur | IP / VLAN / DHCP / DNS, pare-feu, QoS | 🟠 pare-feu, NAT et VLAN (L3, DHCP, propagation) faits ; IP, QoS à venir |
 | 8 | Finalisation | Installation de plug-ins via l'UI, documentation SDK, durcissement, tests | ⬜ |
 
 Feuille de route détaillée : [docs/suivi/feuille-de-route.md](docs/suivi/feuille-de-route.md).

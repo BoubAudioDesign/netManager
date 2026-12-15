@@ -46,6 +46,9 @@ Chemin : `web/`.
 - Messages de confirmation : `redirect()->with('success' | 'error', …)` côté contrôleur ; la mise en page les affiche une seule fois
   (`flash.id` partagé par `HandleInertiaRequests`, `toastFlash` de `lib/toasts.js`), même quand la page se rafraîchit ensuite.
 - Opérations sur équipement : `useJobFlow` (aperçu puis application) ou `runJob` (tâche directe) de `lib/useJobFlow.js`.
+- Presse-papiers : toujours `copyText` (`lib/clipboard.js`), jamais `navigator.clipboard` directement. netManager est servi en HTTP, où cette API n'existe pas ; `copyText` se replie sur `execCommand('copy')`.
+- Fenêtres : `ui/Modal` (boîte de dialogue) et `ui/Drawer` (fiche latérale) se ferment avec Échap. Toute autre fenêtre ou menu superposé s'inscrit avec `useEscape(() => ouvert, fermer)` (`lib/escape.js`) : un appui ferme seulement la fenêtre ouverte en dernier.
+- **Nom d'un équipement** : toujours `devices.name`, le nom donné dans netManager, jamais celui que l'équipement annonce (LLDP / CDP `remote_identity`, nom d'hôte). Voisin d'un port : `interfaces.neighbor_name` (nom netManager du voisin connu) ou `neighbors.remoteDevice->name`, et `remote_identity` seulement pour un voisin inconnu.
 - **Actions longues** : toute tâche du moteur est attendue avec `pollJob` (directement ou via `useJobFlow` / `runJob`), qui ouvre
   d'office la fenêtre de suivi (`Components/JobProgress.vue`, `lib/jobProgress.js`) si elle dure plus de 1,5 s. Ne pas écrire de boucle
   d'attente maison. `progress: false` uniquement pour un suivi en arrière-plan qui a déjà son propre affichage détaillé.

@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\AuditLog;
 use App\Models\Device;
 use App\Models\NetJob;
+use App\Models\Setting;
 use App\Support\Jobs;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
@@ -30,7 +31,35 @@ class JournalController extends Controller
             'device' => $request->query('device') ? (int) $request->query('device') : null,
             'devices' => Device::whereIn('id', NetJob::whereNotNull('device_id')->distinct()->pluck('device_id'))
                 ->orderBy('name')->get(['id', 'name']),
+            // filtre d'enregistrement : types dont les réussites automatiques ne sont pas gardées
+            'skipSuccess' => array_values((array) Setting::read('journal_skip_success', [])),
+            // réussites automatiques des dernières 24 h par type (aide au choix du filtre)
+            'autoCounts' => NetJob::whereNull('user_id')->where('status', 'done')->where('created_at', '>', now()->subDay())
+                ->groupBy('type')->selectRaw('type, COUNT(*) AS n')->pluck('n', 'type'),
         ]);
+    }
+
+    /**
+     * Filtre d'enregistrement (administrateurs) : les réussites des tâches automatiques de ces types ne sont pas gardées
+     * dans le journal (le moteur les retire dès la fin de la tâche). Échecs et tâches lancées par un utilisateur :
+     * toujours gardés. `purge` : retire aussi les réussites automatiques déjà enregistrées de ces types.
+     */
+    public function filters(Request $request)
+    {
+        $data = $request->validate([
+            'skip' => ['present', 'array'],
+            'skip.*' => ['string', 'max:32', 'regex:/^[a-z_]+$/'],
+            'purge' => ['boolean'],
+        ]);
+        $skip = array_values(array_unique($data['skip']));
+        Setting::put('journal_skip_success', $skip);
+        $deleted = 0;
+        if ($skip && ($data['purge'] ?? false)) {
+            $deleted = NetJob::whereNull('user_id')->where('status', 'done')->whereIn('type', $skip)->delete();
+        }
+        Jobs::audit('journal.filters', null, ['skip' => $skip, 'deleted' => $deleted]);
+
+        return back()->with('success', 'Filtre d\'enregistrement enregistré.'.($deleted ? " {$deleted} entrée(s) retirée(s)." : ''));
     }
 
     /**

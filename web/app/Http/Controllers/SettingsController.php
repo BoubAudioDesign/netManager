@@ -42,13 +42,14 @@ class SettingsController extends Controller
                 'snmp_community' => (string) Setting::read('snmp_community', ''),
                 'snmp_trap_host' => (string) (Setting::read('snmp_trap_host') ?: Setting::read('radius_server_ip', '')),
                 'snmp_poll_interval' => (int) Setting::read('snmp_poll_interval', 10),
+                'stats_raw_hours' => \App\Support\Traffic::rawHours(),
                 'poll_interval_snmp' => (int) Setting::read('poll_interval_snmp', 900),
                 'link_check_seconds' => (int) Setting::read('link_check_seconds', 30),
             ],
             'snmpDevices' => Device::where('adoption_state', 'managed')->whereNotNull('plugin')->where('role', '!=', 'ap')
                 ->orderBy('name')->get()->map(fn (Device $d) => [
                     'id' => $d->id, 'name' => $d->name, 'host' => $d->host, 'plugin' => $d->plugin, 'status' => $d->status,
-                    'snmp_state' => $d->snmp_state,
+                    'snmp_state' => $d->snmp_state, 'poll_interval' => $d->poll_interval,
                     'snmp_error' => $d->snmp_error, 'snmp_polled_at' => $d->snmp_polled_at?->toIso8601String(),
                     'configurable' => (bool) ($d->facts['snmp_configurable'] ?? false),
                 ]),
@@ -99,7 +100,8 @@ class SettingsController extends Controller
         $data = $request->validate([
             'snmp_community' => ['required', 'string', 'min:8', 'max:32', 'regex:/^[A-Za-z0-9_.-]+$/'],
             'snmp_trap_host' => ['required', 'ip'],
-            'snmp_poll_interval' => ['required', 'integer', 'min:5', 'max:300'],
+            'snmp_poll_interval' => ['required', 'integer', 'min:10', 'max:300'],
+            'stats_raw_hours' => ['required', 'integer', 'min:1', 'max:168'],
             'poll_interval_snmp' => ['required', 'integer', 'min:300', 'max:86400'],
             'link_check_seconds' => ['required', 'integer', 'min:10', 'max:3600'],
         ], ['snmp_community.regex' => 'Lettres, chiffres, « . », « - » et « _ » uniquement.']);
@@ -114,6 +116,18 @@ class SettingsController extends Controller
         return back()->with('success', $changed
             ? 'Paramètres enregistrés. Reconfigurez les équipements pour appliquer la nouvelle communauté / adresse.'
             : 'Paramètres enregistrés.');
+    }
+
+    /** Intervalle de sondage propre à un équipement (10 à 300 s) ; vide = réglage global. */
+    public function pollInterval(Request $request, Device $device)
+    {
+        $data = $request->validate(['poll_interval' => ['nullable', 'integer', 'min:10', 'max:300']]);
+        $device->update(['poll_interval' => $data['poll_interval'] ?? null]);
+        Jobs::audit('settings.poll_interval', $device->name, $data);
+
+        return back()->with('success', $device->poll_interval
+            ? "{$device->name} : sondage toutes les {$device->poll_interval} s."
+            : "{$device->name} : intervalle de sondage par défaut.");
     }
 
     /** Configure la supervision SNMP sur tous les équipements compatibles non encore suivis. */

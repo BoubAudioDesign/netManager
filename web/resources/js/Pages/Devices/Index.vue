@@ -6,6 +6,7 @@ import Button from '../../Components/ui/Button.vue';
 import Card from '../../Components/ui/Card.vue';
 import Badge from '../../Components/ui/Badge.vue';
 import StatusDot from '../../Components/ui/StatusDot.vue';
+import OfflineAck from '../../Components/OfflineAck.vue';
 import EmptyState from '../../Components/ui/EmptyState.vue';
 import Tabs from '../../Components/ui/Tabs.vue';
 import DeviceIcon from '../../Components/DeviceIcon.vue';
@@ -126,7 +127,7 @@ function restore(d) {
                         </td>
                         <td>
                             <Badge v-if="d.adoption_state !== 'managed'" :tone="d.adoption_state === 'pending' ? 'blue' : 'gray'">{{ ADOPTION_LABELS[d.adoption_state] }}</Badge>
-                            <StatusDot v-else :status="d.status" label />
+                            <span v-else class="inline-flex items-center gap-1.5"><StatusDot :status="d.status" label /><OfflineAck :device="d" /></span>
                         </td>
                         <td>{{ d.model || '—' }}</td>
                         <td class="nm-mono">{{ d.host || '—' }}</td>

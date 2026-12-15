@@ -2,7 +2,7 @@
 
 Guide destiné aux opérateurs et aux administrateurs qui utilisent netManager au quotidien : chaque écran, chaque action, avec les règles de sécurité à connaître avant de modifier un équipement réel.
 
-Version du guide : 0.2.12141 (14 décembre 2026).
+Version du guide : 0.2.12151 (15 décembre 2026).
 
 ## Chapitres
 
@@ -24,6 +24,7 @@ Version du guide : 0.2.12141 (14 décembre 2026).
 | 13 | Paramètres (administrateurs) | [13-parametres.md](13-parametres.md) |
 | 14 | Questions fréquentes et dépannage | [14-questions-frequentes.md](14-questions-frequentes.md) |
 | 15 | Glossaire | [15-glossaire.md](15-glossaire.md) |
+| 16 | Trafic | [16-trafic.md](16-trafic.md) |
 
 ## Version PDF
 

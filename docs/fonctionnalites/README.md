@@ -14,6 +14,7 @@ Une page par domaine. Chaque page décrit ce que fait la fonction, où la trouve
 | Pare-feu | [pare-feu.md](pare-feu.md) |
 | Groupes et droits | [groupes-droits.md](groupes-droits.md) |
 | Supervision et journal | [supervision-journal.md](supervision-journal.md) |
+| Trafic : sondage, historique, liaisons, jauges | [trafic.md](trafic.md) |
 | Mise à jour du firmware (HP 5130, MikroTik RouterOS, TFTP) | [firmware.md](firmware.md) |
 
 ## Commun à toutes les listes

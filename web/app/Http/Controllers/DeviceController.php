@@ -98,10 +98,11 @@ class DeviceController extends Controller
                     'active_vlans' => ! $i->mac_auth ? [] : ($i->active_vlans ?? $active[$i->name] ?? []),
                     'endpoint_names' => $endpoints[$i->name] ?? [],
                     'connected' => $connected[$i->name] ?? ['items' => [], 'total' => 0],
-                ] + Presenter::iface($i))
+                    // couleur de bordure de la face avant : VLAN auquel le port est raccordé
+                ] + \App\Support\PortVlan::of($i, ! $i->mac_auth ? [] : ($i->active_vlans ?? $active[$i->name] ?? [])) + Presenter::iface($i))
                 ->values(),
             'neighbors' => $device->neighbors->map(fn ($n) => [
-                'interface' => $n->interface_name, 'identity' => $n->remote_identity, 'address' => $n->remote_address,
+                'interface' => $n->interface_name, 'identity' => $n->remoteDevice?->name ?: $n->remote_identity, 'address' => $n->remote_address,
                 'mac' => $n->remote_mac, 'board' => $n->remote_board, 'platform' => $n->remote_platform,
                 'client_ip' => $n->remote_mac ? ($neighborIps[$n->remote_mac] ?? null) : null,
                 'remote_interface' => $n->remote_interface,
@@ -350,6 +351,28 @@ class DeviceController extends Controller
         return back()->with('success', "« {$device->name} » ignoré.");
     }
 
+    /** Acquitte la panne d'un équipement hors ligne : il sort de la synthèse jusqu'à son retour en ligne. */
+    public function offlineAck(Request $request, Device $device)
+    {
+        abort_if($device->status === 'online', 422, "« {$device->name} » est en ligne : rien à acquitter.");
+        $device->update([
+            'offline_ack_at' => now(),
+            'offline_ack_seen_at' => $device->getRawOriginal('last_seen_at'),
+            'offline_ack_by' => $request->user()->name,
+        ]);
+        Jobs::audit('device.offline_ack', $device->name);
+
+        return response()->json(['offline_ack' => Presenter::device($device->fresh())['offline_ack']]);
+    }
+
+    public function offlineUnack(Device $device)
+    {
+        $device->update(['offline_ack_at' => null, 'offline_ack_seen_at' => null, 'offline_ack_by' => null]);
+        Jobs::audit('device.offline_unack', $device->name);
+
+        return response()->json(['offline_ack' => null]);
+    }
+
     /** Enregistre la configuration courante de l'équipement comme configuration de démarrage. */
     public function saveConfig(Device $device)
     {
@@ -426,7 +449,7 @@ class DeviceController extends Controller
         foreach ($device->neighbors as $n) {
             if ($n->remote_mac && ! isset($rows[$n->interface_name][$n->remote_mac])) {
                 $rows[$n->interface_name][$n->remote_mac] = [
-                    'client_id' => null, 'mac' => $n->remote_mac, 'name' => $n->remote_identity, 'ip' => $n->remote_address ?: ($neighborIps[$n->remote_mac] ?? null),
+                    'client_id' => null, 'mac' => $n->remote_mac, 'name' => $n->remoteDevice?->name ?: $n->remote_identity, 'ip' => $n->remote_address ?: ($neighborIps[$n->remote_mac] ?? null),
                     'vlan' => null, 'source' => 'lldp', 'via_uplink' => false,
                 ];
             }

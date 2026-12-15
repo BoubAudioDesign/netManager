@@ -6,6 +6,7 @@ import { hasLiveLog, openDeviceLog } from '../lib/deviceLog';
 import Drawer from './ui/Drawer.vue';
 import Button from './ui/Button.vue';
 import StatusDot from './ui/StatusDot.vue';
+import OfflineAck from './OfflineAck.vue';
 import DeviceIcon from './DeviceIcon.vue';
 import SwitchPanel from './SwitchPanel.vue';
 import PortEditor from './PortEditor.vue';
@@ -107,6 +108,7 @@ function adopt() {
                     <h2 class="truncate text-base font-semibold">{{ selectedClient ? `${d.name} · ${clientName(selectedClient)}` : selectedPort ? `${d.name} · port ${portNum(selectedPort)}` : d.name }}</h2>
                     <p class="flex items-center gap-2 text-xs text-muted">
                         <StatusDot :status="d.status" :adoption="d.adoption_state" label />
+                        <OfflineAck :device="d" />
                         <span>{{ d.model || ROLE_LABELS[d.role] }}</span>
                         <span v-if="d.host">· {{ d.host }}</span>
                     </p>

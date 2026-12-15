@@ -1,10 +1,9 @@
 # Feuille de route
 
-Mis à jour : 2026-12-11. Phases du [plan](../../PLAN.md).
+Mis à jour : 2026-12-15. Phases du [plan](../../PLAN.md).
 
 | Phase | Contenu restant | Priorité |
 |---|---|---|
-| 7 — Routeur | NAT (redirections de ports, masquerade) | Haute |
 | 7 — Routeur | Restauration d'une sauvegarde du pare-feu en un clic | Haute |
 | 7 — Routeur | Adresses IP, interfaces VLAN, routes statiques | Haute |
 | 7 — Routeur | Serveurs DHCP par VLAN, baux statiques, DNS local | Moyenne |

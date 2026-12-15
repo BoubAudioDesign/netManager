@@ -27,13 +27,24 @@ Lorsqu'une action n'est pas permise, le bouton correspondant est absent ou désa
 ## Organisation de l'écran
 
 - **Barre latérale** (à gauche) : les pages principales. Sur un téléphone ou une tablette étroite, elle se replie derrière le bouton **Menu**.
-- **Barre supérieure** : le nom de la page en cours, et à droite le bouton de thème (clair ou sombre), le bouton de déconnexion et le numéro de version.
-- **Fiches latérales** : un clic sur un équipement, un port ou un client ouvre une fiche à droite de l'écran. La flèche « retour » et la croix la ferment. Plusieurs niveaux peuvent s'enchaîner (par exemple un équipement, puis un client de cet équipement).
+- **Barre supérieure** : le nom de la page en cours, et à droite le bouton des couleurs (palette), le bouton de thème (clair ou sombre), le bouton de déconnexion et le numéro de version.
+- **Fiches latérales** : un clic sur un équipement, un port ou un client ouvre une fiche à droite de l'écran. La flèche « retour » et la croix la ferment, tout comme la touche **Échap**. Plusieurs niveaux peuvent s'enchaîner (par exemple un équipement, puis un client de cet équipement).
 - **Fenêtre de suivi** : en bas de l'écran, elle affiche l'avancement des tâches longues (voir chapitre 12).
+- **Touche Échap** : elle ferme la fenêtre ouverte (boîte de dialogue, fiche latérale, menu sur téléphone). Si une boîte de dialogue est ouverte au-dessus d'une fiche, seule la boîte de dialogue se ferme ; un second appui ferme la fiche.
 
 ### Thème clair et sombre
 
 Le bouton de thème, en haut à droite, change l'apparence. Le choix est conservé pour votre compte.
+
+### Couleurs des graphiques et jauges
+
+Le bouton palette, à gauche du bouton de thème, ouvre le choix des couleurs :
+
+- **Trafic** : entrant (ou descendant) et sortant (ou montant), pour les courbes et les jauges, et les pics de l'historique.
+- **Taux d'utilisation** : normal, élevé, saturé. Les jauges passent à « élevé » à 80 % et à « saturé » à 95 %. Sur la carte, les seuils sont 30 % et 70 %.
+- **Face avant des équipements** : couleur des ports selon leur vitesse, et des ports déconnectés.
+
+Chaque changement s'applique tout de suite, aux thèmes clair et sombre, et est conservé pour votre compte. La flèche circulaire à droite d'une couleur la remet à celle du thème. **Tout réinitialiser** reprend toutes les couleurs du thème.
 
 ## Les listes
 

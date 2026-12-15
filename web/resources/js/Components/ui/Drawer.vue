@@ -1,5 +1,5 @@
 <script setup>
-import { onBeforeUnmount, onMounted } from 'vue';
+import { useEscape } from '../../lib/escape';
 import { X } from 'lucide-vue-next';
 
 const props = defineProps({
@@ -10,11 +10,7 @@ const props = defineProps({
 });
 const emit = defineEmits(['close']);
 
-function onKey(e) {
-    if (e.key === 'Escape' && props.open) emit('close');
-}
-onMounted(() => window.addEventListener('keydown', onKey));
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
+useEscape(() => props.open, () => emit('close'));
 </script>
 
 <template>

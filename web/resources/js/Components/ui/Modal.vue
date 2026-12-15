@@ -1,12 +1,15 @@
 <script setup>
 import { X } from 'lucide-vue-next';
 
-defineProps({
+import { useEscape } from '../../lib/escape';
+
+const props = defineProps({
     open: Boolean,
     title: { type: String, default: '' },
     width: { type: String, default: 'max-w-lg' },
 });
 const emit = defineEmits(['close']);
+useEscape(() => props.open, () => emit('close'));
 </script>
 
 <template>

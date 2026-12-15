@@ -1,8 +1,10 @@
 """Sondeur SNMP rapide : état des ports, vitesse, trafic, PoE, disponibilité et table MAC.
 
 Tourne en continu (service netmanager-poller). Chaque équipement dont la supervision SNMP est active est
-interrogé toutes les `snmp_poll_interval` secondes (10 s par défaut), ou immédiatement quand le récepteur
-de traps signale un événement (devices.poll_requested_at). La collecte complète (CLI / API) reste
+interrogé toutes les `snmp_poll_interval` secondes (10 s par défaut, 10 s à 5 min ; `devices.poll_interval` pour un
+intervalle propre à l'équipement), ou immédiatement quand le récepteur de traps signale un événement
+(devices.poll_requested_at). Chaque sondage enregistre un point de trafic par interface connectée
+(`interface_stats`, agrégé ensuite par stats.py). La collecte complète (CLI / API) reste
 périodique pour la configuration ; le sondeur a la priorité pour tout ce que SNMP sait remonter.
 """
 from __future__ import annotations
@@ -29,7 +31,7 @@ MTX_POE = "1.3.6.1.4.1.14988.1.1.15.1.1"  # MIKROTIK-MIB mtxrPOETable : .1 ifInd
 MTX_POE_STATUS = {1: "disabled", 2: "waiting-for-load", 3: "powered-on", 4: "overload"}
 SNMP_PLUGINS = {"netgear", "snmp"}  # collectés en SNMP : le sondage rapide fonctionne sans configuration
 NAMES_TTL = 600
-STATS_EVERY = 60
+MIN_INTERVAL, MAX_INTERVAL = 10, 300  # s
 FDB_EVERY = 60
 OFFLINE_AFTER = 3  # échecs consécutifs
 
@@ -52,7 +54,6 @@ class Memory:
     bp_to_if: dict[int, int] = field(default_factory=dict)
     counters: dict[int, tuple[int, int, float]] = field(default_factory=dict)
     poe: str | None = None  # "peth" | "mikrotik" | "none" (détecté au premier sondage)
-    stats_at: float = 0.0
     fdb_at: float = 0.0
     fails: int = 0
     ok_once: bool = False
@@ -79,12 +80,21 @@ class Poller:
 
     def targets(self) -> list[dict[str, Any]]:
         return self.db.all(
-            "SELECT id, name, host, plugin, credential_id, snmp_state, status, poll_requested_at, isolated, "
+            "SELECT id, name, host, plugin, credential_id, snmp_state, status, poll_requested_at, isolated, poll_interval, "
             "JSON_EXTRACT(facts, '$.flat_vlan.vid') AS flat_vlan "
             "FROM devices WHERE adoption_state='managed' AND host IS NOT NULL "
             "AND (snmp_state IS NOT NULL OR plugin IN ('netgear','snmp')) "
             "AND (reachable IS NULL OR reachable=1)"
         )
+
+    @staticmethod
+    def interval(value: Any, default: int = 10) -> int:
+        """Intervalle de sondage borné à 10 s – 5 min ; valeur absente ou invalide → défaut."""
+        try:
+            v = int(value)
+        except (TypeError, ValueError):
+            return default
+        return min(MAX_INTERVAL, max(MIN_INTERVAL, v)) if v > 0 else default
 
     def due(self, dev: dict[str, Any], interval: float) -> bool:
         last = self.last_poll.get(dev["id"], 0.0)
@@ -98,14 +108,14 @@ class Poller:
             next_targets, devices = 0.0, []
             while _running:
                 try:
-                    interval = max(5, int(self.db.setting("snmp_poll_interval", 10) or 10))
+                    interval = self.interval(self.db.setting("snmp_poll_interval", 10))
                     # liste des équipements relue toutes les secondes : réagit vite aux traps
                     if time.time() >= next_targets:
                         devices = self.targets()
                         next_targets = time.time() + 1
                     for dev in devices:
                         with self.lock:
-                            if dev["id"] in self.inflight or not self.due(dev, interval):
+                            if dev["id"] in self.inflight or not self.due(dev, self.interval(dev.get("poll_interval"), interval)):
                                 continue
                             self.inflight.add(dev["id"])
                             self.last_poll[dev["id"]] = time.time()
@@ -263,15 +273,14 @@ class Poller:
                     sets["poe_power_w"] = pe["power"]
             db.run(f"UPDATE interfaces SET {', '.join(f'{k}=%s' for k in sets)}, updated_at=%s WHERE id=%s",
                    (*sets.values(), now, row["id"]))
-            if row["physical"] and prev and rx_bps is not None and tx_bps is not None:
+            # historique : un point par sondage pour toute interface connectée (ports, VLAN, tunnels, agrégats…)
+            if up and prev and rx_bps is not None and tx_bps is not None:
                 stats.append((row["id"], rx_bps, tx_bps))
         linkcheck.evaluate(db, dev["id"], now)
         self.link_events(db, dev, mem, went_down)
-        if stats and time.time() - mem.stats_at >= STATS_EVERY:
-            mem.stats_at = time.time()
-            for iid, rxb, txb in stats:
-                db.run("INSERT INTO interface_stats (interface_id, ts, rx_bps, tx_bps) VALUES (%s,%s,%s,%s)",
-                       (iid, now, rxb, txb))
+        if stats:
+            db.run("INSERT INTO interface_stats (interface_id, ts, rx_bps, tx_bps) VALUES "
+                   + ",".join(["(%s,%s,%s,%s)"] * len(stats)), [v for iid, rxb, txb in stats for v in (iid, now, rxb, txb)])
 
         if data["fdb"]:
             if not dev.get("isolated"):  # routeur isolé : clients de son réseau local ignorés

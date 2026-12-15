@@ -216,7 +216,7 @@ def _transfer(ctx: Context, device: dict, plugin: Any, path: str, name: str, siz
 
     def tick() -> None:
         if t.started_at is None:
-            progress.gauge(f"Transfert TFTP — {name}", 0, size, text=f"en attente de {what}…")
+            progress.gauge(f"Transfert TFTP — {name}", 0, size, text=f"en attente {_de(what)}…")
             return
         rate = t.rate
         left = (size - t.sent) / rate if rate > 0 else None
@@ -251,23 +251,32 @@ def _port_open(host: str, port: int, timeout: float = 2.0) -> bool:
         return False
 
 
+def _de(what: str) -> str:
+    """« de » + complément, avec contraction : le switch → du switch, l'équipement → de l'équipement."""
+    if what.startswith("le "):
+        return "du " + what[3:]
+    if what.startswith("les "):
+        return "des " + what[4:]
+    return "de " + what
+
+
 def _wait_restart(ctx: Context, device: dict, port: int, what: str, typical: str) -> None:
     """Suivi d'un redémarrage : arrêt (port de gestion fermé), puis retour (port de nouveau ouvert)."""
     start = time.monotonic()
-    progress.step(f"Attente de l'arrêt de {what}")
+    progress.step(f"Attente de l'arrêt {_de(what)}")
     while _port_open(device["host"], port):
-        progress.gauge(f"Arrêt de {what}", None, None, text=f"{int(time.monotonic() - start)} s")
+        progress.gauge(f"Arrêt {_de(what)}", None, None, text=f"{int(time.monotonic() - start)} s")
         if time.monotonic() - start > 300:
             raise JobError(f"{what[0].upper() + what[1:]} répond toujours 5 min après la commande de redémarrage")
         time.sleep(3)
     ctx.db.run("UPDATE devices SET status='offline', last_error=%s, updated_at=%s WHERE id=%s",
                ("Redémarrage (mise à jour du firmware)", utcnow(), device["id"]))
 
-    progress.step(f"Redémarrage en cours : attente du retour de {what} ({typical} en général)")
+    progress.step(f"Redémarrage en cours : attente du retour {_de(what)} ({typical} en général)")
     down_at = time.monotonic()
     while not _port_open(device["host"], port):
         elapsed = time.monotonic() - down_at
-        progress.gauge(f"Redémarrage de {what}", None, None, text=f"{int(elapsed // 60)} min {int(elapsed % 60):02d} s")
+        progress.gauge(f"Redémarrage {_de(what)}", None, None, text=f"{int(elapsed // 60)} min {int(elapsed % 60):02d} s")
         if elapsed > 1500:
             raise JobError(f"{what[0].upper() + what[1:]} n'est pas revenu 25 min après son redémarrage : "
                            "vérifier sur place (console)")
@@ -336,7 +345,7 @@ def handle_firmware_reboot(ctx: Context, job: dict, payload: dict, device: dict 
         else:
             progress.step("Sauvegarde de la configuration (save force)")
             plugin.firmware_save()
-        progress.step("Rétrogradation et redémarrage" if downgrade else f"Redémarrage de {what}")
+        progress.step("Rétrogradation et redémarrage" if downgrade else f"Redémarrage {_de(what)}")
         try:
             plugin.firmware_reboot(downgrade=True) if downgrade else plugin.firmware_reboot()
         except PluginError as exc:

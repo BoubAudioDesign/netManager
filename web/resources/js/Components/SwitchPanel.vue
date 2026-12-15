@@ -36,11 +36,14 @@ function color(p) {
     return 'bg-[var(--nm-port-100)] border-transparent text-white';
 }
 
+// bordure à la couleur du VLAN auquel le port est raccordé (calculé par le serveur : PortVlan)
+const vlanBorder = (p) => (p.admin_up && p.vlan_color ? { borderColor: p.vlan_color, borderWidth: '1px' } : undefined);
+
 function tooltip(p) {
     const parts = [p.name, p.oper_up ? speed(p.speed_mbps) : p.admin_up ? 'Déconnecté' : 'Désactivé'];
     if (p.mode === 'trunk') parts.push(`Trunk ${p.tagged_vlans.join(', ')}`);
     else if (p.mac_auth && p.active_vlans?.length) parts.push(`VLAN ${p.active_vlans.join(', ')} (auth. MAC, défaut ${p.pvid})`);
-    else if (p.pvid) parts.push(`VLAN ${p.pvid}${p.mac_auth ? ' (auth. MAC, défaut)' : ''}`);
+    else if (p.pvid) parts.push(`VLAN ${p.pvid}${p.vlan_name ? ` ${p.vlan_name}` : ''}${p.mac_auth ? ' (auth. MAC, défaut)' : ''}`);
     if (p.poe_power_w) parts.push(`PoE ${p.poe_power_w} W`);
     if (p.neighbor_name) parts.push(`→ ${p.neighbor_name}`);
     if (p.endpoint_names?.length) parts.push(p.endpoint_names.join(', '));
@@ -65,6 +68,7 @@ function tooltip(p) {
                         :key="p.name"
                         type="button"
                         :title="tooltip(p)"
+                        :style="vlanBorder(p)"
                         :class="[
                             'relative grid place-items-center border-2 text-[10px] font-semibold tabular-nums transition',
                             compact ? 'h-7 w-8' : 'h-9 w-10',

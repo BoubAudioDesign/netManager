@@ -1,7 +1,7 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue';
-import { usePage } from '@inertiajs/vue3';
-import { AlertTriangle, ArrowUp, CheckCircle2, Eye, Loader2, RotateCw, ShieldCheck, ShieldPlus, Zap } from 'lucide-vue-next';
+import { Link, usePage } from '@inertiajs/vue3';
+import { AlertTriangle, ArrowUp, ChevronDown, CheckCircle2, Eye, Loader2, RotateCw, ShieldCheck, ShieldPlus, Zap } from 'lucide-vue-next';
 import Button from './ui/Button.vue';
 import Field from './ui/Field.vue';
 import Toggle from './ui/Toggle.vue';
@@ -9,6 +9,9 @@ import Badge from './ui/Badge.vue';
 import ChangeList from './ChangeList.vue';
 import EndpointForm from './EndpointForm.vue';
 import TrunkClone from './TrunkClone.vue';
+import TrafficGauges from './TrafficGauges.vue';
+import TrafficHistory from './TrafficHistory.vue';
+import { useLive } from '../lib/traffic';
 import { bps, portNum, speed } from '../lib/format';
 import { errorMessage, http } from '../lib/api';
 import { toastError } from '../lib/toasts';
@@ -26,6 +29,11 @@ const emit = defineEmits(['applied']);
 const page = usePage();
 const canEdit = computed(() => ['operator', 'admin'].includes(page.props.auth?.user?.role));
 const vlanCapable = computed(() => ['access', 'trunk'].includes(props.port.mode));
+
+// trafic : jauges temps réel (rafraîchies toutes les 5 s) et historique dépliable (choix mémorisé)
+const live = useLive(() => [props.port.id]);
+const showHistory = ref(localStorage.getItem('nm-port-history') === '1');
+watch(showHistory, (v) => localStorage.setItem('nm-port-history', v ? '1' : '0'));
 
 const form = reactive({});
 let snapshot = '';
@@ -188,9 +196,22 @@ function poeCycle() {
                     <ArrowUp class="mr-0.5 inline size-3" />Montant</Badge>
             </div>
             <div><div class="nm-label">Vitesse</div>{{ port.oper_up ? speed(port.speed_mbps) : '—' }}</div>
-            <div><div class="nm-label">Réception</div>{{ bps(port.rx_bps) }}</div>
-            <div><div class="nm-label">Émission</div>{{ bps(port.tx_bps) }}</div>
+            <div><div class="nm-label">Reçu</div>{{ bps(live[port.id]?.rx_bps ?? port.rx_bps) }}</div>
+            <div><div class="nm-label">Émis</div>{{ bps(live[port.id]?.tx_bps ?? port.tx_bps) }}</div>
         </div>
+        <!-- Trafic : jauges et historique -->
+        <section v-if="port.id" class="rounded-lg border border-line p-3">
+            <div class="flex items-center gap-2">
+                <span class="nm-label mb-0 flex-1">Trafic</span>
+                <Link :href="`/traffic?tab=ports&device=${device.id}&port=${port.id}`" class="text-xs text-primary hover:underline">Page Trafic</Link>
+                <button type="button" class="flex items-center gap-1 text-xs text-muted hover:text-fg" @click="showHistory = !showHistory">
+                    Historique <ChevronDown :class="['size-3.5 transition', showHistory && 'rotate-180']" />
+                </button>
+            </div>
+            <TrafficGauges v-if="port.oper_up" :iface="live[port.id] || port" size="sm" class="mt-1" />
+            <p v-else class="mt-1 text-xs text-muted">Port déconnecté.</p>
+            <TrafficHistory v-if="showHistory" :interface-id="port.id" range="6h" height="h-48" class="mt-2" />
+        </section>
         <div v-if="port.mac_auth" class="text-sm text-muted">
             <AlertTriangle v-if="device.facts?.mac_auth_issue" class="mr-1 inline size-4 text-warn"
                 :title="`${device.facts.mac_auth_issue} Réparation : bouton « Réparer l'auth. MAC » de la fiche de l'équipement.`" />

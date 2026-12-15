@@ -2,14 +2,15 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AddressList;
 use App\Models\Client;
 use App\Models\ConfigExport;
 use App\Models\Device;
-use App\Models\FirewallAddressGroup;
 use App\Models\FirewallPortGroup;
 use App\Models\FirewallRule;
 use App\Models\FirewallZone;
 use App\Models\NetJob;
+use App\Models\NatRule;
 use App\Models\NetInterface;
 use App\Support\Jobs;
 use Illuminate\Http\Request;
@@ -18,8 +19,8 @@ use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 
 /**
- * Pare-feu simplifié : règles netManager par routeur (filtrage / autorisation par interface), groupes d'adresses
- * et de ports partagés, verrouillage de règles, lecture des règles en place, application avec sauvegarde préalable.
+ * Pare-feu simplifié : règles netManager par routeur (filtrage / autorisation par interface), services (groupes de
+ * ports) partagés, listes d'adresses du routeur (AddressListController), verrouillage de règles, lecture des règles en place, application avec sauvegarde préalable.
  * Générique : tout équipement dont le plug-in annonce facts.firewall (MikroTik pour l'instant).
  *
  * Zones (façon UniFi) : regroupement d'interfaces (VLAN, bridge, ports) d'un routeur ; la zone « Routeur » (kind
@@ -29,8 +30,8 @@ use Inertia\Inertia;
  */
 class FirewallController extends Controller
 {
-    private const ADDRESS_RE = '/^(\d{1,3}(\.\d{1,3}){3})(\/\d{1,2}|-\d{1,3}(\.\d{1,3}){3})?$/';
-    private const PORTS_RE = '/^\d{1,5}(-\d{1,5})?(,\d{1,5}(-\d{1,5})?)*$/';
+    public const ADDRESS_RE = '/^(\d{1,3}(\.\d{1,3}){3})(\/\d{1,2}|-\d{1,3}(\.\d{1,3}){3})?$/';
+    public const PORTS_RE = '/^\d{1,5}(-\d{1,5})?(,\d{1,5}(-\d{1,5})?)*$/';
 
     private function routers()
     {
@@ -57,7 +58,6 @@ class FirewallController extends Controller
 
         $props = [
             'routers' => $routers->map(fn ($d) => $d->only('id', 'name', 'host', 'model'))->values(),
-            'addressGroups' => FirewallAddressGroup::orderBy('name')->get(),
             'portGroups' => FirewallPortGroup::orderBy('name')->get(),
             'device' => null,
         ];
@@ -71,6 +71,10 @@ class FirewallController extends Controller
             $this->gatewayZone($device);
             $props['rules'] = FirewallRule::with('lockedBy:id,name')->where('device_id', $device->id)
                 ->where('is_zone_default', false)->orderBy('position')->orderBy('id')->get();
+            $props['natRules'] = NatRule::with('lockedBy:id,name')->where('device_id', $device->id)
+                ->orderBy('position')->orderBy('id')->get();
+            $props['routerLists'] = AddressList::where('device_id', $device->id)->orderBy('name')->get();
+            $props['listUsage'] = AddressListController::usage($device->id);
             $props['zones'] = FirewallZone::where('device_id', $device->id)
                 ->orderByRaw("kind = 'gateway'")->orderBy('position')->orderBy('id')->get();
             $props['zonePolicies'] = FirewallRule::where('device_id', $device->id)->where('is_zone_default', true)
@@ -99,9 +103,9 @@ class FirewallController extends Controller
             'action' => ['required', 'in:accept,drop,reject'],
             'in_interface' => ['nullable', 'string', 'max:64'],
             'out_interface' => ['nullable', 'string', 'max:64'],
-            'src_type' => ['required', 'in:any,address,group'],
+            'src_type' => ['required', 'in:any,address,list'],
             'src_value' => ['nullable', 'string', 'max:255'],
-            'dst_type' => ['required', 'in:any,address,group'],
+            'dst_type' => ['required', 'in:any,address,list'],
             'dst_value' => ['nullable', 'string', 'max:255'],
             'protocol' => ['required', 'in:any,tcp,udp,tcp-udp,icmp'],
             'port_type' => ['required', 'in:any,ports,group'],
@@ -114,8 +118,8 @@ class FirewallController extends Controller
             $value = trim((string) ($data["{$side}_value"] ?? ''));
             if ($type === 'address' && ! preg_match(self::ADDRESS_RE, $value)) {
                 $errors["{$side}_value"] = 'Adresse IP, réseau (CIDR) ou plage attendu.';
-            } elseif ($type === 'group' && ! FirewallAddressGroup::whereKey($value)->exists()) {
-                $errors["{$side}_value"] = "Groupe d'adresses à choisir.";
+            } elseif ($type === 'list' && (! preg_match('/^[\w.\-]{1,64}$/u', $value) || str_starts_with(strtolower($value), 'nm-'))) {
+                $errors["{$side}_value"] = "Liste d'adresses du routeur à choisir.";
             }
             $data["{$side}_value"] = $type === 'any' ? null : $value;
         }
@@ -546,26 +550,6 @@ class FirewallController extends Controller
     }
 
     // ------------------------------------------------------------------ groupes
-    public function saveAddressGroup(Request $request, ?FirewallAddressGroup $group = null)
-    {
-        $data = $request->validate([
-            'name' => ['required', 'string', 'max:64', 'unique:firewall_address_groups,name'.($group?->id ? ','.$group->id : '')],
-            'addresses' => ['required', 'string'],
-            'description' => ['nullable', 'string', 'max:255'],
-        ]);
-        $addresses = collect(preg_split('/[\s,;]+/', $data['addresses']))->map('trim')->filter()->unique()->values();
-        $bad = $addresses->reject(fn ($a) => preg_match(self::ADDRESS_RE, $a));
-        if ($bad->isNotEmpty()) {
-            throw ValidationException::withMessages(['addresses' => 'Adresse(s) invalide(s) : '.$bad->implode(', ')]);
-        }
-        $values = ['name' => $data['name'], 'addresses' => $addresses->all(), 'description' => $data['description'] ?? null];
-        $group ? $group->update($values) : $group = FirewallAddressGroup::create($values);
-        $this->touchUsing('group', $group->id, ['src', 'dst']);
-        Jobs::audit('firewall.group.save', $group->name, $values);
-
-        return back()->with('success', "Groupe d'adresses « {$group->name} » enregistré.");
-    }
-
     public function savePortGroup(Request $request, ?FirewallPortGroup $group = null)
     {
         $data = $request->validate([
@@ -579,37 +563,19 @@ class FirewallController extends Controller
             throw ValidationException::withMessages(['ports' => 'Ports séparés par des virgules (ex. 80,443,8000-8100).']);
         }
         $group ? $group->update($data) : $group = FirewallPortGroup::create($data);
-        $this->touchUsing('port', $group->id, ['port']);
+        $this->touchUsing($group->id);
         Jobs::audit('firewall.portgroup.save', $group->name, $data);
 
         return back()->with('success', "Groupe de ports « {$group->name} » enregistré.");
     }
 
-    /** Routeurs dont des règles utilisent ce groupe : modifications à appliquer. */
-    private function touchUsing(string $kind, int $id, array $sides): void
+    /** Routeurs dont des règles utilisent ce service (groupe de ports) : modifications à appliquer. */
+    private function touchUsing(int $id): void
     {
-        $q = FirewallRule::query()->where(function ($q) use ($sides, $id) {
-            foreach ($sides as $s) {
-                $q->orWhere(fn ($w) => $w->where("{$s}_type", 'group')->where("{$s}_value", (string) $id));
-            }
-        });
-        $devices = $q->pluck('device_id');
-        if ($kind === 'port') { // services des politiques de zones « limitées »
-            $devices = $devices->merge(FirewallRule::where('action', 'limited')->get(['device_id', 'services'])
+        $devices = FirewallRule::where('port_type', 'group')->where('port_value', (string) $id)->pluck('device_id')
+            ->merge(FirewallRule::where('action', 'limited')->get(['device_id', 'services']) // politiques « limitées »
                 ->filter(fn ($r) => in_array($id, $r->services ?? []))->pluck('device_id'));
-        }
         Device::whereIn('id', $devices->unique())->update(['firewall_changed_at' => now()]);
-    }
-
-    public function destroyAddressGroup(FirewallAddressGroup $group)
-    {
-        $used = FirewallRule::where(fn ($q) => $q->where(fn ($w) => $w->where('src_type', 'group')->where('src_value', (string) $group->id))
-            ->orWhere(fn ($w) => $w->where('dst_type', 'group')->where('dst_value', (string) $group->id)))->count();
-        abort_if($used > 0, 422, "Groupe utilisé par {$used} règle(s).");
-        Jobs::audit('firewall.group.delete', $group->name);
-        $group->delete();
-
-        return back()->with('success', 'Groupe supprimé.');
     }
 
     public function destroyPortGroup(FirewallPortGroup $group)

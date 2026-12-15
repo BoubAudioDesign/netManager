@@ -6,13 +6,15 @@ Principes de sûreté :
 - ses règles forment un bloc placé, dans chaque chaîne, juste après les règles d'état (fasttrack, « accept
   established,related », « drop invalid ») : seules les nouvelles connexions sont filtrées, le fasttrack est
   préservé, et le bloc passe avant les « drop all » par défaut ;
-- groupes d'adresses → listes d'adresses « nm-g<id> » ; groupes de ports → développés dans la règle ;
+- source / destination : adresse, ou liste d'adresses du routeur par son nom (gérée dans address_lists.py) ;
+  groupes de ports → développés dans la règle ; les anciennes listes « nm-g<id> » (groupes d'adresses netManager,
+  remplacés par les listes du routeur) sont retirées ;
 - dès qu'une règle bloque du trafic vers le routeur (chaîne input), une règle protégée garde l'accès de
   netManager à l'API (anti-verrouillage).
 
-Opération « firewall.sync » : {"rules": [...], "groups": {id: [adresses]}, "manager": "ip netManager"}.
+Opération « firewall.sync » : {"rules": [...], "zones": {...}, "manager": "ip netManager"}.
 Règle : {"id", "chain": forward|input, "action": accept|drop|reject, "enabled", "in_interface", "out_interface",
-         "src": {"type": any|address|group, "value"}, "dst": {...}, "protocol": any|tcp|udp|tcp-udp|icmp,
+         "src": {"type": any|address|list, "value"}, "dst": {...}, (list : liste d'adresses du routeur, par son nom) "protocol": any|tcp|udp|tcp-udp|icmp,
          "ports": "80,443,8000-8100" | None, "comment"}.
 """
 from __future__ import annotations
@@ -53,10 +55,6 @@ def ros_text(value: Any) -> str:
 def zone_list(zid: Any) -> str:
     """Zone netManager → liste d'interfaces RouterOS."""
     return f"nm-z{zid}"
-
-
-def group_list(gid: Any) -> str:
-    return f"nm-g{gid}"
 
 
 def rule_key(comment: Any) -> str | None:
@@ -149,8 +147,11 @@ class Firewall:
                 ref = rule.get(side) or {}
                 if ref.get("type") == "address" and ref.get("value"):
                     base[f"{prefix}-address"] = str(ref["value"]).strip()
-                elif ref.get("type") == "group" and ref.get("value"):
-                    base[f"{prefix}-address-list"] = group_list(ref["value"])
+                elif ref.get("type") == "list" and ref.get("value"):  # liste d'adresses du routeur, par son nom
+                    name = str(ref["value"]).strip()
+                    if name.startswith("nm-"):
+                        raise PluginError(f"Règle #{rule['id']} : liste « {name} » réservée à netManager")
+                    base[f"{prefix}-address-list"] = name
             proto, ports = rule.get("protocol") or "any", (rule.get("ports") or "").replace(" ", "")
             protocols = ["tcp", "udp"] if proto == "tcp-udp" else [] if proto == "any" else [proto]
             if ports and not protocols:
@@ -184,7 +185,7 @@ class Firewall:
 
     def op_sync(self, op: dict[str, Any]) -> list[Change]:
         zone_adds, zone_removes = self._sync_zones(op)
-        changes = zone_adds + self._sync_lists(op)
+        changes = zone_adds
         current = self.rules()
         managed = {rule_key(r.get("comment")): r for r in current if rule_key(r.get("comment"))}
         wanted = self.desired(op)
@@ -212,7 +213,7 @@ class Firewall:
                     before = {k: (existing.get(k) if k in existing else "") for k in diff}
                     changes.append(Change(f"Modification : {params['comment']}", FILTER, "set", diff,
                                           target_id=existing[".id"], before=before))
-        return changes + zone_removes
+        return changes + zone_removes + self._remove_old_groups()
 
     @staticmethod
     def _norm(v: Any) -> str:
@@ -245,20 +246,13 @@ class Firewall:
                                       target_id=row[".id"], before={"name": name, "comment": row.get("comment", "")}))
         return adds, removes
 
-    def _sync_lists(self, op: dict[str, Any]) -> list[Change]:
-        changes = []
-        groups = {str(k): [str(a).strip() for a in v if str(a).strip()] for k, v in (op.get("groups") or {}).items()}
-        entries = [e for e in self.ros.print(ADDR_LIST) if str(e.get("list", "")).startswith("nm-g")]
-        have: dict[tuple[str, str], dict[str, Any]] = {(e["list"], str(e.get("address"))): e for e in entries}
-        want = {(group_list(g), a) for g, addrs in groups.items() for a in addrs}
-        for (lst, addr) in sorted(want - set(have)):
-            changes.append(Change(f"Groupe {lst} : ajout de {addr}", ADDR_LIST, "add",
-                                  {"list": lst, "address": addr, "comment": "netManager"}))
-        for (lst, addr), e in have.items():
-            if (lst, addr) not in want:
-                changes.append(Change(f"Groupe {lst} : retrait de {addr}", ADDR_LIST, "remove",
-                                      target_id=e[".id"], before={"list": lst, "address": addr, "comment": "netManager"}))
-        return changes
+    def _remove_old_groups(self) -> list[Change]:
+        """Entrées des anciens groupes d'adresses netManager (listes « nm-g<id> », remplacés par les listes
+        d'adresses du routeur) : retirées après les règles qui pouvaient les citer."""
+        return [Change(f"Ancien groupe {e['list']} : retrait de {e.get('address')}", ADDR_LIST, "remove", target_id=e[".id"],
+                       before={"list": e["list"], "address": e.get("address"), "comment": e.get("comment", "")})
+                for e in self.ros.print(ADDR_LIST)
+                if str(e.get("list", "")).startswith("nm-g") and not ros_bool(e.get("dynamic"))]
 
     def op_order(self, op: dict[str, Any]) -> list[Change]:
         """Remet le bloc netManager dans l'ordre voulu, juste avant l'ancre de chaque chaîne."""

@@ -8,6 +8,7 @@ from datetime import timedelta
 
 from .config import get_settings
 from .db import Database, utcnow
+from . import stats
 from .reachability import Reachability
 from .sync import cleanup_infra_clients, merge_duplicates
 
@@ -120,7 +121,6 @@ def housekeeping(db: Database, state: dict) -> None:
     purged = purge_clients(db)
     if purged:
         log.info("%s client(s) hors ligne depuis longtemps supprimé(s)", purged)
-    db.run("DELETE FROM interface_stats WHERE ts < %s", (now - timedelta(days=7),))
     merge_duplicates(db)  # même équipement enregistré deux fois (autre adresse IP / interface)
     removed = cleanup_infra_clients(db)  # adresses d'équipements comptées comme clients
     if removed:
@@ -148,6 +148,7 @@ def main() -> None:
             schedule_discovery(db, state)
             clients_presence(db)
             housekeeping(db, state)
+            stats.maintain(db, state)  # historique du trafic : agrégation et purge
         except Exception as exc:  # noqa: BLE001
             log.warning("Cycle du planificateur en échec : %s", exc)
             db.conn = None

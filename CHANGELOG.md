@@ -2,6 +2,17 @@
 
 Une entrée par commit, la plus récente en haut, ajoutée **dans le commit lui-même** : date, version (`VERSION`) et résumé de ce que le commit apporte. Le détail de chaque version (cas d'origine, tables, opérations) se trouve dans le [journal des versions](docs/suivi/journal-des-versions.md). Règle : [conventions générales](docs/conventions/general.md#commits).
 
+## 2026-12-15 — 0.2.12151
+- Trafic (nouveau menu) : sondage SNMP de 10 s à 5 min (réglable par équipement), historique par paliers (brut, 5 min, 1 h, 1 jour ; 2 ans), jauges temps réel, graphique zoomable, liaisons suivies (Internet, VPN, trunks). Sondage SNMP de MainGW activé.
+- Tableau de bord :
+  - widgets à déplacer, redimensionner, ajouter ou retirer ; disposition enregistrée par utilisateur ;
+  - widgets trafic d'un port, d'une liaison et vue switch (jauges verticales et % d'utilisation par port, bordure à la couleur du VLAN, teinte rouge hors ligne) ; clic sur un port : jauges et historique ;
+  - tableaux enregistrés, partagés par les administrateurs (modèles), et lien public sans authentification pour un écran de contrôle (ajusté à l'écran, option d'affichage des clients).
+- Pare-feu MikroTik : NAT (adoption à son rang, ordre par glisser-déposer, règles masquées signalées, effacement d'un champ par `unset`) ; listes d'adresses du routeur, qui remplacent les groupes d'adresses.
+- Couleurs des graphiques et jauges réglables par utilisateur ; acquittement d'un équipement hors ligne ; touche Échap sur toutes les fenêtres ; noms d'équipements de netManager partout (voisins LLDP / MNDP / CDP).
+- Journal : filtre d'enregistrement des tâches automatiques réussies.
+- Correctifs : valeurs instantanées absentes au-delà de 200 ports affichés, page publique bloquée en erreur 429, copie du lien en HTTP.
+
 ## 2026-12-14 — 0.2.12141
 - Firmware (nouveau menu) :
   - HP 5130 (Comware 7) : bibliothèque d'images `.ipe`, mise à jour dans une file dédiée du worker (save force, place sur la flash, transfert TFTP avec jauge, `boot-loader`), redémarrage proposé et suivi jusqu'au contrôle de la version ;

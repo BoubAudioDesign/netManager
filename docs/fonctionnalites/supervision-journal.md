@@ -4,9 +4,10 @@ Pour les opérateurs. Mis à jour : 2026-12-10 (fenêtre de suivi, journal en di
 
 ## Supervision
 - **Joignabilité** : ping des équipements (repli sur les ports d'administration si le ping est bloqué). Un équipement hors ligne n'est plus interrogé ; seuls ses passages hors ligne et en ligne sont journalisés.
-- **Temps réel** : sondage SNMP (≈ 10 s) pour l'état des ports, débits, PoE ; traps pour réagir immédiatement.
+- **Acquittement d'une panne** (opérateurs ; icône cloche barrée à côté de « Hors ligne », dans la liste des équipements et leur panneau) : l'équipement hors ligne ne compte plus comme défaut dans la synthèse du tableau de bord (ex. équipement temporaire débranché). L'acquittement tombe de lui-même dès que l'équipement est revu en ligne : une nouvelle panne sera de nouveau signalée. Annulation par un clic sur « acquitté ». Journalisé (`device.offline_ack`, `device.offline_unack`). Colonnes `devices.offline_ack_at`, `offline_ack_seen_at` (valeur de `last_seen_at` au moment de l'acquittement), `offline_ack_by` ; routes `POST` / `DELETE /devices/{device}/offline-ack`.
+- **Temps réel** : sondage SNMP (10 s par défaut, 10 s à 5 min, réglable par équipement) pour l'état des ports, débits, PoE ; traps pour réagir immédiatement. Débits, historique et liaisons : [Trafic](trafic.md).
 - **Contrôle de liaison** : port connecté qui ne reçoit rien (ou n'émet rien) depuis 30 secondes (réglable), signalé comme câble suspect ; voir [Ports](ports-poe.md#contrôle-de-liaison-câble-suspect). Chaque nouvelle anomalie est écrite dans le journal du worker ou du sondeur.
-- **Tableau de bord** : équipements en ligne / hors ligne, clients filaires et Wi-Fi, consommation PoE.
+- **Tableau de bord** : widgets (équipements en ligne / hors ligne, clients filaires et Wi-Fi, consommation PoE, adoptions en attente, échecs sur 24 h, trafic Internet, bornes, ports les plus chargés, activité récente, et autant de widgets [trafic d'un port ou d'une liaison](trafic.md#widgets-du-tableau-de-bord) que voulu). Chaque utilisateur les réorganise par glisser-déposer, change leur largeur, en retire ou en ajoute (bouton *Personnaliser*) ; la disposition est enregistrée dans son profil et le retour à la disposition par défaut est possible. Des dispositions peuvent être enregistrées sous un nom. Celles d'un administrateur sont partagées avec tous (lecture seule, utilisables comme modèles). Un administrateur peut publier un tableau par un lien sans authentification, pour un écran de contrôle ([décision 0011](../decisions/0011-tableau-de-bord-public-par-lien.md)). Fonctionnement et ajout d'un widget : [interface utilisateur](../architecture/interface-utilisateur.md#tableau-de-bord--widgets).
 
 ## Fenêtre de suivi des tâches
 - Toute action qui dure plus de 1,5 s (synchronisation, application d'une modification, prévisualisation, export, pare-feu,
@@ -27,6 +28,7 @@ Pour les opérateurs. Mis à jour : 2026-12-10 (fenêtre de suivi, journal en di
 ## Journal des tâches
 - Liste de toutes les tâches (applications, prévisualisations, collectes), filtrable.
 - Effaçable : sélection, échecs seulement, terminées, par équipement.
+- **Filtre d'enregistrement** (administrateurs, bouton *Filtre*) : types de tâches dont les **réussites automatiques** ne sont pas gardées (ex. synchronisations, environ 5 000 par jour). Le worker retire la tâche du journal dès sa fin (`worker.not_logged`, réglage `journal_skip_success`). Les échecs et les tâches lancées par un utilisateur sont toujours gardés. Option pour retirer aussi les réussites déjà enregistrées. Le bouton est mis en évidence quand un filtre est actif ; la fenêtre affiche le nombre de réussites automatiques des dernières 24 h par type.
 - Pour une application : résultat et erreur éventuelle. Les temps d'exécution (planification, envoi, vérification, enregistrement, synchronisation) sont enregistrés dans le résultat de la tâche (voir [moteur-et-taches](../architecture/moteur-et-taches.md)).
 
 ## Audit
