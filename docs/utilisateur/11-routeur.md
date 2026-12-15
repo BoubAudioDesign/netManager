@@ -1,12 +1,46 @@
 # 11. Routeur
 
-La page **Routeur** présente le routeur principal (MikroTik) : ses interfaces, son état et ses liens.
+La page **Routeur** présente le routeur principal (MikroTik) : ses interfaces, ses adresses IP, sa table de routage et les baux de ses serveurs DHCP. Si plusieurs routeurs sont gérés, une liste en haut de la page permet d'en choisir un autre.
 
-> **Capture à faire** : la page Routeur, avec la liste des interfaces et leur type (`images/routeur.png`).
+> **Capture à faire** : la page Routeur, onglets Adresses IP et Routes (`images/routeur.png`).
 
 ## Ce que montre la page
 
-- **Interfaces** : nom, type, état et l'interface WAN (celle de la route par défaut). Le numéro de port est affiché seul ; le nom complet est dans l'infobulle (chapitre 4).
+La page a quatre onglets :
+
+- **Interfaces** : nom, type, état, débit, et l'interface WAN (celle de la route par défaut). Le numéro de port est affiché seul ; le nom complet est dans l'infobulle (chapitre 4).
+- **Adresses IP** : chaque adresse du routeur, avec son réseau et son interface. La colonne *VLAN* indique le VLAN de l'interface, avec un lien vers la page VLAN, où cette adresse se modifie (chapitre 7). L'origine indique si l'adresse est statique ou obtenue automatiquement (client DHCP du lien Internet, par exemple). Le badge *Accès netManager* marque l'adresse par laquelle netManager joint le routeur.
+- **Routes** : la table de routage. Pour chaque route : destination, passerelle, interface de sortie, distance, origine (statique, connectée, DHCP, VPN…) et état. Une route *inactive* a une passerelle injoignable, ou elle est remplacée par une route plus prioritaire. Le badge *Par défaut* marque la route vers Internet. Des filtres permettent de n'afficher que les routes actives ou celles d'une origine.
+- **Baux DHCP** : les adresses distribuées par le routeur, regroupées par serveur DHCP (un par VLAN en général). Un bail **dynamique** est attribué pour une durée limitée et peut changer. Un bail **statique** (réservé) garantit toujours la même adresse à l'appareil. Un clic sur le nom de l'appareil ouvre sa fiche.
+
+### Modifier une adresse ou une route
+
+Réservé aux opérateurs et administrateurs.
+
+- **Ajouter** : bouton *Ajouter une adresse* ou *Ajouter une route*, à droite de la barre d'outils.
+  - Adresse : saisie avec son préfixe (`192.168.10.1/24`), sur une interface du routeur.
+  - Route : une destination (`10.20.0.0/16`), une passerelle (adresse IP du routeur suivant, ou interface), une distance (la plus petite l'emporte quand deux routes visent la même destination) et une table (`main` en général).
+- **Modifier** : clic sur la ligne.
+- **Supprimer** : icône corbeille en fin de ligne.
+
+Pour les baux DHCP :
+- **Réserver** l'adresse d'un appareil : icône signet sur un bail dynamique, ou lien *Réserver cette adresse* sur la fiche du client. L'adresse proposée est celle qu'il a déjà ; vous pouvez en choisir une autre du même réseau.
+- **Ajouter un bail statique** pour un appareil pas encore connecté : son adresse MAC et l'adresse voulue. Le serveur est trouvé d'après l'adresse.
+- Un changement d'adresse est pris en compte quand l'appareil renouvelle son bail. Pour l'accélérer, redémarrez son port (chapitre 4).
+
+Ne sont pas modifiables ici :
+- les adresses obtenues automatiquement ;
+- les adresses d'un VLAN (elles se changent depuis la page VLAN) ;
+- les routes qui ne sont pas statiques.
+
+Comme partout, la modification est d'abord **prévisualisée** : la fenêtre liste ce qui sera envoyé au routeur, puis **Appliquer** l'exécute. En cas d'échec, tout est annulé.
+
+Une **confirmation supplémentaire** est demandée quand la modification peut couper un accès :
+- modification ou suppression de l'adresse par laquelle netManager joint le routeur ;
+- toute modification de la route par défaut (accès à Internet) ;
+- une route qui détournerait le trafic vers le serveur netManager.
+
+Les données sont lues sur le routeur à chaque collecte ; la date de la dernière lecture est affichée en haut de la page. **Relire le routeur** lance une lecture immédiate.
 
 Les ports du routeur se gèrent comme ceux d'un switch (chapitre 4) : renommage, état, redémarrage.
 
@@ -20,6 +54,6 @@ Les règles du routeur se gèrent dans la page **Pare-feu** (chapitre 10).
 
 ## Limites
 
-Les fonctions suivantes du routeur ne sont pas encore disponibles dans netManager : adresses IP et interfaces VLAN en gestion complète, routes statiques, serveurs DHCP par VLAN et DNS local, QoS. Voir la [feuille de route](../suivi/feuille-de-route.md).
+Pas encore disponibles : DNS local, QoS. Les options avancées d'une route (vérification de la passerelle, adresse source préférée) ne se modifient pas depuis netManager. Voir la [feuille de route](../suivi/feuille-de-route.md).
 
 Voir aussi : [Équipements](03-equipements.md), [Pare-feu](10-pare-feu.md), [Topologie](05-topologie.md).

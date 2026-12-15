@@ -55,7 +55,7 @@ Feuille de route détaillée : [docs/suivi/feuille-de-route.md](docs/suivi/feuil
 
 ## Prochaines étapes
 
-1. Phase 7 : restauration d'une sauvegarde du pare-feu en un clic, puis adresses IP, interfaces VLAN et routes statiques.
+1. Phase 7 : adresses IP, interfaces VLAN et routes statiques (page Routeur) ; la restauration du pare-feu en un clic passe en priorité basse.
 2. Mesurer les temps d'application réels et optimiser l'étape la plus lente.
 3. Terminer le guide utilisateur (captures d'écran).
 4. Zones de routage : gérer les réseaux derrière un routeur NAT (aujourd'hui seulement isolés).

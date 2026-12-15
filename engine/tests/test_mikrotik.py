@@ -396,3 +396,228 @@ def test_default_name_collected(make_plugin):
     p, _ = make_plugin(t)
     by = {i.name: i for i in p.collect().interfaces}
     assert by["ether4"].default_name == "ether4" and by["bridge"].default_name is None
+
+
+def test_routing_state_addresses_and_routes(make_plugin):
+    t = rb4011()
+    t.update({
+        "/ip/address": [
+            {"address": "192.0.2.10/24", "network": "192.0.2.0", "interface": "ether1", "dynamic": True},
+            {"address": "10.0.0.1/24", "network": "10.0.0.0", "interface": "bridge", "comment": "LAN", "dynamic": False},
+            {"address": "10.9.0.1/24", "network": "10.9.0.0", "interface": "ether5", "disabled": True, "invalid": True},
+        ],
+        "/ip/dhcp-client": [{"interface": "ether1", "status": "bound"}],
+        "/ip/route": [  # RouterOS 7
+            {"dst-address": "0.0.0.0/0", "gateway": "192.0.2.1", "immediate-gw": "192.0.2.1%ether1", "distance": "1",
+             "routing-table": "main", "active": True, "dynamic": True, "dhcp": True},
+            {"dst-address": "10.0.0.0/24", "gateway": "bridge", "immediate-gw": "bridge", "distance": "0",
+             "routing-table": "main", "active": True, "dynamic": True, "connect": True},
+            {"dst-address": "172.16.0.0/16", "gateway": "10.0.0.254", "immediate-gw": "10.0.0.254%bridge", "distance": "1",
+             "routing-table": "main", "active": True, "dynamic": False, "static": True, "comment": "Site B"},
+            {"dst-address": "198.51.100.0/24", "gateway": "10.0.0.253", "distance": "2", "active": False, "dynamic": False,
+             "disabled": True},
+        ],
+    })
+    p, _ = make_plugin(t)
+    ip = p.collect().facts.extra["ip"]
+    addrs = {a["address"]: a for a in ip["addresses"]}
+    assert addrs["192.0.2.10/24"]["source"] == "dhcp" and addrs["192.0.2.10/24"]["dynamic"]
+    assert addrs["10.0.0.1/24"]["source"] == "static" and addrs["10.0.0.1/24"]["comment"] == "LAN"
+    assert addrs["10.9.0.1/24"]["disabled"] and addrs["10.9.0.1/24"]["invalid"]
+    routes = {r["dst"]: r for r in ip["routes"]["items"]}
+    assert routes["0.0.0.0/0"]["source"] == "dhcp" and routes["0.0.0.0/0"]["interface"] == "ether1"
+    assert routes["10.0.0.0/24"]["source"] == "connected" and routes["10.0.0.0/24"]["interface"] == "bridge"
+    assert routes["172.16.0.0/16"]["source"] == "static" and routes["172.16.0.0/16"]["interface"] == "bridge"
+    assert routes["172.16.0.0/16"]["distance"] == 1 and routes["172.16.0.0/16"]["comment"] == "Site B"
+    assert routes["198.51.100.0/24"]["disabled"] and not routes["198.51.100.0/24"]["active"]
+    assert routes["198.51.100.0/24"]["table"] == "main" and routes["198.51.100.0/24"]["interface"] is None
+    assert ip["routes"]["total"] == 4 and not ip["routes"]["truncated"]
+
+
+def test_routing_route_ros6_interface_from_gateway_status():
+    from plugins.mikrotik.routing import route_interface, route_source
+
+    row = {"dst-address": "0.0.0.0/0", "gateway": "203.0.113.1", "gateway-status": "203.0.113.1 reachable via  ether1",
+           "static": "true", "dynamic": "false", "routing-mark": "wan2"}
+    assert route_interface(row) == "ether1" and route_source(row) == "static"
+    assert route_source({"dynamic": "true", "ospf": "true"}) == "ospf"
+    assert route_source({"dynamic": "true"}) == "dynamic"
+
+
+def _routing_router():
+    t = rb4011()
+    t.update({
+        "/ip/address": [
+            {".id": "*A1", "address": "10.0.0.1/24", "network": "10.0.0.0", "interface": "bridge", "dynamic": False},
+            {".id": "*A2", "address": "192.0.2.10/24", "network": "192.0.2.0", "interface": "ether1", "dynamic": True},
+        ],
+        "/ip/route": [
+            {".id": "*R1", "dst-address": "0.0.0.0/0", "gateway": "192.0.2.1", "distance": "1", "routing-table": "main",
+             "static": True, "dynamic": False, "active": True},
+            {".id": "*R2", "dst-address": "10.0.0.0/24", "gateway": "bridge", "routing-table": "main", "dynamic": True,
+             "connect": True, "active": True},
+            {".id": "*R3", "dst-address": "172.16.0.0/16", "gateway": "10.0.0.254", "distance": "1",
+             "routing-table": "main", "static": True, "dynamic": False, "active": True, "comment": "Site B",
+             "immediate-gw": "10.0.0.254%bridge"},
+        ],
+    })
+    return t
+
+
+def test_address_add_modify_remove_and_rollback(make_plugin):
+    from netmanager_engine.sdk import GuardrailError
+
+    p, fake = make_plugin(_routing_router())
+    add = {"op": "ip.address.set", "address": "10.9.0.1/24", "interface": "ether5", "comment": "Labo"}
+    chs = p.plan([add])
+    assert len(chs) == 1 and chs[0].action == "add" and chs[0].params == {
+        "address": "10.9.0.1/24", "interface": "ether5", "comment": "Labo", "disabled": "no"}
+    assert p.apply([add]).applied
+    assert any(r["address"] == "10.9.0.1/24" for r in fake.tables["/ip/address"])
+    # refus : réseau / diffusion, chevauchement sur une autre interface, interface inconnue, adresse dynamique
+    for bad in ({"address": "10.9.1.0/24", "interface": "ether4"}, {"address": "10.0.0.50/25", "interface": "ether4"},
+                {"address": "10.8.0.1/24", "interface": "ether9"}):
+        with pytest.raises(PluginError):
+            p.plan([{"op": "ip.address.set", **bad}])
+    with pytest.raises(PluginError):
+        p.plan([{"op": "ip.address.remove", "id": "*A2", "match": "192.0.2.10/24"}])
+    # modification : retrouvée par son adresse si l'identifiant a changé ; commentaire seul = pas de garde-fou
+    p.conn.host = "10.0.0.1"
+    chs = p.plan([{"op": "ip.address.set", "id": "*ZZ", "match": "10.0.0.1/24", "address": "10.0.0.1/24",
+                   "interface": "bridge", "comment": "LAN"}])
+    assert [(c.action, c.target_id, c.params) for c in chs] == [("set", "*A1", {"comment": "LAN"})]
+    # adresse d'accès de netManager : modification et suppression sous confirmation renforcée
+    with pytest.raises(GuardrailError):
+        p.plan([{"op": "ip.address.set", "id": "*A1", "match": "10.0.0.1/24", "address": "10.0.0.2/24", "interface": "bridge"}])
+    with pytest.raises(GuardrailError):
+        p.plan([{"op": "ip.address.remove", "id": "*A1", "match": "10.0.0.1/24"}])
+    chs = p.plan([{"op": "ip.address.remove", "id": "*A1", "match": "10.0.0.1/24", "force": True}])
+    assert chs[0].action == "remove" and chs[0].before == {"address": "10.0.0.1/24", "interface": "bridge"}
+    # suppression annulée par une erreur : l'adresse est remise
+    fake.fail_on = ("/ip/route", "add")
+    res = p.apply([{"op": "ip.address.remove", "id": "*A1", "match": "10.0.0.1/24", "force": True},
+                   {"op": "route.set", "dst": "10.50.0.0/16", "gateway": "10.0.0.254"}])
+    assert res.error and res.rolled_back
+    assert any(r["address"] == "10.0.0.1/24" and r["interface"] == "bridge" for r in fake.tables["/ip/address"])
+
+
+def test_route_add_modify_remove_and_guards(make_plugin):
+    from netmanager_engine.sdk import GuardrailError
+
+    p, fake = make_plugin(_routing_router())
+    add = {"op": "route.set", "dst": "10.20.5.7/16", "gateway": "10.0.0.253", "distance": 2, "comment": "Site C",
+           "manager": "10.0.0.5"}
+    chs = p.plan([add])
+    assert chs[0].action == "add" and chs[0].params == {
+        "dst-address": "10.20.0.0/16", "gateway": "10.0.0.253", "distance": "2", "comment": "Site C",
+        "disabled": "no", "routing-table": "main"}
+    assert p.apply([add]).applied
+    # doublon, passerelle invalide, distance hors limites, route connectée
+    for bad in ({"dst": "10.20.0.0/16", "gateway": "10.0.0.253", "distance": 2}, {"dst": "10.30.0.0/16", "gateway": "pas-une-itf"},
+                {"dst": "10.30.0.0/16", "gateway": "10.0.0.253", "distance": 300}):
+        with pytest.raises(PluginError):
+            p.plan([{"op": "route.set", **bad}])
+    with pytest.raises(PluginError):
+        p.plan([{"op": "route.remove", "id": "*R2", "match": "10.0.0.0/24"}])
+    # modification : seuls les champs changés ; passerelle sous forme d'interface acceptée
+    chs = p.plan([{"op": "route.set", "id": "*R3", "match": "172.16.0.0/16", "dst": "172.16.0.0/16",
+                   "gateway": "10.0.0.254", "distance": 5, "comment": "Site B"}])
+    assert [(c.action, c.params, c.before) for c in chs] == [("set", {"distance": "5"}, {"distance": "1"})]
+    assert p.plan([{"op": "route.set", "dst": "10.40.0.0/16", "gateway": "ether5"}])[0].params["gateway"] == "ether5"
+    # route par défaut et route qui couvre le serveur netManager : confirmation renforcée
+    with pytest.raises(GuardrailError):
+        p.plan([{"op": "route.set", "id": "*R1", "match": "0.0.0.0/0", "dst": "0.0.0.0/0", "gateway": "192.0.2.254"}])
+    with pytest.raises(GuardrailError):
+        p.plan([{"op": "route.remove", "id": "*R1", "match": "0.0.0.0/0"}])
+    with pytest.raises(GuardrailError):
+        p.plan([{"op": "route.set", "dst": "10.0.0.0/28", "gateway": "10.0.0.254", "manager": "10.0.0.5"}])
+    assert p.plan([{"op": "route.set", "dst": "10.0.0.0/28", "gateway": "10.0.0.254", "manager": "10.0.0.5", "force": True}])
+    # suppression : propriétés modifiables seulement, remises si annulation
+    chs = p.plan([{"op": "route.remove", "id": "*R3", "match": "172.16.0.0/16"}])
+    assert chs[0].before == {"dst-address": "172.16.0.0/16", "gateway": "10.0.0.254", "distance": "1",
+                             "routing-table": "main", "comment": "Site B"}
+    assert p.apply([{"op": "route.remove", "id": "*R3", "match": "172.16.0.0/16"}]).applied
+    assert not any(r.get("dst-address") == "172.16.0.0/16" for r in fake.tables["/ip/route"])
+
+
+def test_route_ros6_uses_routing_mark(make_plugin):
+    t = _routing_router()
+    t["/system/resource"][0]["version"] = "6.49.10 (long-term)"
+    for r in t["/ip/route"]:
+        r.pop("routing-table", None)
+    p, fake = make_plugin(t)
+    assert "routing-table" not in p.plan([{"op": "route.set", "dst": "10.60.0.0/16", "gateway": "10.0.0.254"}])[0].params
+    chs = p.plan([{"op": "route.set", "dst": "10.60.0.0/16", "gateway": "10.0.0.254", "table": "wan2"}])
+    assert chs[0].params["routing-mark"] == "wan2"
+    # retour à la table principale : routing-mark effacé (unset)
+    fake.tables["/ip/route"].append({".id": "*R9", "dst-address": "10.70.0.0/16", "gateway": "10.0.0.254",
+                                     "routing-mark": "wan2", "static": True, "dynamic": False})
+    op = {"op": "route.set", "id": "*R9", "match": "10.70.0.0/16", "dst": "10.70.0.0/16", "gateway": "10.0.0.254"}
+    assert p.plan([op])[0].params == {"routing-mark": ""}
+    assert p.apply([op]).applied
+    assert any("unset" in map(str, c) for c in fake.calls), fake.calls
+
+
+def _dhcp_router():
+    t = _routing_router()
+    t.update({
+        "/ip/dhcp-server": [{"name": "dhcp-lan", "interface": "bridge", "address-pool": "pool-lan"},
+                            {"name": "dhcp-iot", "interface": "ether5", "address-pool": "pool-iot"}],
+        "/ip/dhcp-server/lease": [
+            {".id": "*L1", "address": "10.0.0.50", "mac-address": "aa:bb:cc:dd:ee:01", "server": "dhcp-lan",
+             "dynamic": True, "status": "bound", "host-name": "pc-01", "active-address": "10.0.0.50"},
+            {".id": "*L2", "address": "10.0.0.20", "mac-address": "AA:BB:CC:DD:EE:02", "server": "dhcp-lan",
+             "dynamic": False, "comment": "Imprimante", "status": "bound"},
+        ],
+    })
+    t["/ip/address"].append({".id": "*A3", "address": "10.9.0.1/24", "interface": "ether5", "dynamic": False})
+    return t
+
+
+def test_dhcp_leases_read(make_plugin):
+    p, _ = make_plugin(_dhcp_router())
+    ip = p.collect().facts.extra["ip"]
+    servers = {s["name"]: s for s in ip["dhcp_servers"]}
+    assert servers["dhcp-lan"]["addresses"] == ["10.0.0.1/24"] and servers["dhcp-iot"]["addresses"] == ["10.9.0.1/24"]
+    leases = {x["mac"]: x for x in ip["leases"]["items"]}
+    assert leases["AA:BB:CC:DD:EE:01"]["dynamic"] and leases["AA:BB:CC:DD:EE:01"]["host"] == "pc-01"
+    assert not leases["AA:BB:CC:DD:EE:02"]["dynamic"] and leases["AA:BB:CC:DD:EE:02"]["comment"] == "Imprimante"
+
+
+def test_dhcp_lease_add_reserve_modify_remove(make_plugin):
+    p, fake = make_plugin(_dhcp_router())
+    # ajout : serveur déduit de l'adresse
+    add = {"op": "dhcp.lease.set", "mac": "aa-bb-cc-dd-ee-03", "address": "10.9.0.30", "comment": "Capteur"}
+    chs = p.plan([add])
+    assert [(c.action, c.params) for c in chs] == [("add", {"address": "10.9.0.30", "mac-address": "AA:BB:CC:DD:EE:03",
+                                                            "server": "dhcp-iot", "comment": "Capteur", "disabled": "no"})]
+    assert p.apply([add]).applied
+    # refus : hors réseau, adresse du routeur, adresse prise, MAC déjà réservée, MAC invalide, serveur inconnu
+    for bad in ({"mac": "AA:BB:CC:DD:EE:04", "address": "10.9.0.40", "server": "dhcp-lan"},
+                {"mac": "AA:BB:CC:DD:EE:04", "address": "10.0.0.1"},
+                {"mac": "AA:BB:CC:DD:EE:04", "address": "10.0.0.50"},
+                {"mac": "AA:BB:CC:DD:EE:02", "address": "10.0.0.21"},
+                {"mac": "AA:BB:CC", "address": "10.0.0.21"},
+                {"mac": "AA:BB:CC:DD:EE:04", "address": "10.0.0.21", "server": "dhcp-x"}):
+        with pytest.raises(PluginError):
+            p.plan([{"op": "dhcp.lease.set", **bad}])
+    # réservation d'un bail dynamique (depuis la fiche client : sans identifiant) : make-static puis commentaire
+    chs = p.plan([{"op": "dhcp.lease.set", "mac": "AA:BB:CC:DD:EE:01", "address": "10.0.0.50", "comment": "PC accueil"}])
+    assert [(c.action, c.command, c.target_id) for c in chs] == [("call", "make-static", None), ("set", None, "*L1")]
+    assert chs[0].params == {"numbers": "*L1"} and chs[1].params == {"comment": "PC accueil"}
+    # réservation à une autre adresse
+    chs = p.plan([{"op": "dhcp.lease.set", "id": "*L1", "match": "AA:BB:CC:DD:EE:01", "mac": "AA:BB:CC:DD:EE:01",
+                   "address": "10.0.0.60", "server": "dhcp-lan"}])
+    assert chs[1].params == {"address": "10.0.0.60"} and chs[1].before == {"address": "10.0.0.50"}
+    # modification d'un bail statique, retrouvé par sa MAC
+    chs = p.plan([{"op": "dhcp.lease.set", "id": "*ZZ", "match": "AA:BB:CC:DD:EE:02", "mac": "AA:BB:CC:DD:EE:02",
+                   "address": "10.0.0.21", "server": "dhcp-lan", "comment": "Imprimante"}])
+    assert [(c.action, c.target_id, c.params) for c in chs] == [("set", "*L2", {"address": "10.0.0.21"})]
+    # suppression : statique seulement, propriétés remises en cas d'annulation
+    with pytest.raises(PluginError):
+        p.plan([{"op": "dhcp.lease.remove", "id": "*L1", "match": "AA:BB:CC:DD:EE:01"}])
+    chs = p.plan([{"op": "dhcp.lease.remove", "id": "*L2", "match": "AA:BB:CC:DD:EE:02"}])
+    assert chs[0].before == {"address": "10.0.0.20", "mac-address": "AA:BB:CC:DD:EE:02", "server": "dhcp-lan",
+                             "comment": "Imprimante"}
+    assert p.apply([{"op": "dhcp.lease.remove", "id": "*L2", "match": "AA:BB:CC:DD:EE:02"}]).applied
+    assert not any(r.get(".id") == "*L2" for r in fake.tables["/ip/dhcp-server/lease"])

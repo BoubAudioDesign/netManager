@@ -15,5 +15,6 @@ Choix techniques, datés et numérotés. Un fichier par décision. Une décision
 | [0009](0009-listes-d-adresses-du-routeur.md) | Listes d'adresses du routeur à la place des groupes d'adresses | Acceptée |
 | [0010](0010-historique-trafic-par-paliers.md) | Historique du trafic par paliers dans MariaDB | Acceptée |
 | [0011](0011-tableau-de-bord-public-par-lien.md) | Tableau de bord publié par lien, sans authentification | Acceptée |
+| [0012](0012-adresses-et-routes-routeur-maitre.md) | Adresses IP et routes : le routeur reste maître, modifications ponctuelles | Acceptée |
 
 Gabarit : [../modeles/decision.md](../modeles/decision.md).

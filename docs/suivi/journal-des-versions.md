@@ -3,6 +3,24 @@
 Format : `0.2.MMDD`, suivi d'un numéro de publication du jour si besoin (voir [conventions générales](../conventions/general.md)).
 
 ## Non publié
+- **Page Routeur : adresses IP et routes** (lecture seule, [fonctionnalité](../fonctionnalites/routeur.md)) :
+  - onglets *Interfaces*, *Adresses IP*, *Routes* ; choix du routeur quand plusieurs sont gérés ; bouton *Relire le routeur* ;
+  - adresses : réseau, interface, VLAN de l'interface (lien vers la page VLAN), origine (statique, client DHCP, dynamique), état ; badge *Accès netManager* ;
+  - routes de toutes les tables : passerelle, interface de sortie (RouterOS 6 et 7), distance, origine (connectée, statique, DHCP, VPN, OSPF, BGP…), état ; badge *Par défaut* ; filtres ; 1 000 routes au plus ;
+  - moteur : `plugins/mikrotik/routing.py`, image dans `devices.facts.ip` à chaque collecte ; `Presenter::device` ne la renvoie plus aux autres pages.
+- **Page Routeur : écriture des adresses IP et des routes statiques** ([décision 0012](../decisions/0012-adresses-et-routes-routeur-maitre.md)) :
+  - ajout, modification (clic sur la ligne) et suppression, prévisualisés ; opérations `ip.address.set` / `ip.address.remove`, `route.set` / `route.remove` ; routes `POST /router/{device}/addresses`, `…/addresses/remove`, `…/routes`, `…/routes/remove` ;
+  - contrôles : adresse d'hôte, interface existante, chevauchement de réseaux, doublon, passerelle, distance ; RouterOS 6 : table par `routing-mark` (effacé par `unset`) ;
+  - garde-fous avec confirmation renforcée : adresse d'accès de netManager, route par défaut, route couvrant le serveur netManager ; adresses dynamiques, adresses de VLAN et routes non statiques non modifiables ;
+  - `useJobFlow` : option `forceWarning` (texte de la confirmation renforcée).
+  - Validé sur MainGW : commentaire de la route 10.0.2.0/24 modifié puis rétabli.
+- **Page Routeur : baux DHCP** ([fonctionnalité](../fonctionnalites/routeur.md)) :
+  - onglet *Baux DHCP* : baux de tous les serveurs, en sections repliables par serveur (VLAN et réseau) ; nom de l'appareil (authentification réseau, alias, nom d'hôte), fiche du client au clic ; filtres serveur et type ;
+  - ajout d'un bail statique (serveur déduit de l'adresse), réservation d'un bail dynamique (`make-static`), modification et suppression d'un bail statique ; opérations `dhcp.lease.set` / `dhcp.lease.remove`, routes `POST /router/{device}/leases` et `…/leases/remove` ;
+  - contrôles : MAC, adresse dans le réseau du serveur, hors adresses du routeur, du réseau et de diffusion, adresse déjà attribuée, un bail statique par MAC et par serveur ;
+  - fiche client : lien *Réserver cette adresse* pour un bail dynamique (`/router?tab=leases&reserve=<MAC>`, routeur qui porte le bail) ;
+  - `rosUptime` (durée RouterOS lisible) déplacée dans `lib/format.js`.
+  - Validé sur MainGW : bail statique fictif (192.168.130.240, dhcp-130) ajouté puis supprimé.
 
 ## 0.2.12151 — 15 décembre 2026
 - **Faces avant : bordure à la couleur du VLAN** du port (VLAN attribué par l'authentification MAC, sinon VLAN natif ; ports montants et trunks non colorés), dans la fiche d'équipement et le widget switch ; VLAN dans l'infobulle (`App\Support\PortVlan`, champs `vlan`, `vlan_name`, `vlan_color`).

@@ -154,6 +154,12 @@ Route::middleware('auth')->group(function () {
         Route::delete('/firewall/nat/{rule}', [NatController::class, 'destroy']);
         Route::post('/firewall/nat/{rule}/toggle', [NatController::class, 'toggle']);
         Route::post('/firewall/{device}/read', [FirewallController::class, 'read']);
+        Route::post('/router/{device}/addresses', [RouterController::class, 'saveAddress']);
+        Route::post('/router/{device}/addresses/remove', [RouterController::class, 'removeAddress']);
+        Route::post('/router/{device}/routes', [RouterController::class, 'saveRoute']);
+        Route::post('/router/{device}/routes/remove', [RouterController::class, 'removeRoute']);
+        Route::post('/router/{device}/leases', [RouterController::class, 'saveLease']);
+        Route::post('/router/{device}/leases/remove', [RouterController::class, 'removeLease']);
         Route::post('/firewall/{device}/apply', [FirewallController::class, 'apply']);
 
         // firmware : images et mises à jour (file dédiée du worker)

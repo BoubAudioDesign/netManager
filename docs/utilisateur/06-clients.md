@@ -43,7 +43,7 @@ La fiche réunit :
 - **Identité** : IP, MAC, fabricant (d'après le préfixe MAC), ou « MAC aléatoire (privée) ».
 - **Type d'appareil** : téléphone, ordinateur, imprimante, téléphone IP, etc., déduit de l'analyse.
 - **Connexion** : en ligne ou non, équipement, port ou SSID, VLAN, signal, débits, depuis quand (Wi-Fi), uptime, nombre de sauts, première et dernière apparition.
-- **Bail DHCP** lu sur le routeur : statique ou dynamique, serveur, expiration, classe annoncée par le client (par exemple « MSFT 5.0 » pour Windows).
+- **Bail DHCP** lu sur le routeur : statique ou dynamique, serveur, expiration, classe annoncée par le client (par exemple « MSFT 5.0 » pour Windows). Si le bail est dynamique, **Réserver cette adresse** ouvre la page Routeur pour que l'appareil garde toujours la même adresse (chapitre 11).
 - **Port d'accès** (filaire) : état, vitesse, PoE, mode VLAN, authentification MAC.
 - **Authentification réseau** : appareil déclaré ou non, groupe, utilisateur, état et cinq dernières authentifications RADIUS.
 - **Blocages pare-feu**, avec un lien vers les règles.

@@ -7,11 +7,11 @@ Point d'avancement. Mis à jour : 2026-12-15. Version : **0.2.12151** (`VERSION`
 | Phase | État |
 |---|---|
 | 0 à 6 — socle, découverte, lecture, écriture switching, VLAN par MAC, wifi | ✅ réalisées |
-| 7 — routeur | 🟠 pare-feu, NAT, listes d'adresses, VLAN L3 / DHCP faits ; restauration du pare-feu, IP et routes, DNS, QoS à venir |
+| 7 — routeur | 🟠 pare-feu, NAT, listes d'adresses, VLAN L3 / DHCP faits, adresses IP, routes statiques et baux DHCP statiques (page Routeur) faits ; DNS, QoS, restauration du pare-feu à venir |
 | 8 — finalisation | ⬜ à venir |
 | Hors plan | ✅ firmware, trafic historisé, tableaux de bord partagés et écran de contrôle public |
 
-En chiffres : 5 plug-ins (`mikrotik`, `comware`, `procurve`, `netgear`, `snmp`) ; 260 tests du moteur ; 11 décisions d'architecture ; guide utilisateur en 17 chapitres (PDF).
+En chiffres : 5 plug-ins (`mikrotik`, `comware`, `procurve`, `netgear`, `snmp`) ; 267 tests du moteur ; 12 décisions d'architecture ; guide utilisateur en 17 chapitres (PDF).
 
 ## Réalisé
 
@@ -61,6 +61,11 @@ En chiffres : 5 plug-ins (`mikrotik`, `comware`, `procurve`, `netgear`, `snmp`) 
 - **15/12** : page publique ajustée à l'écran (HD), rafraîchie en continu, option d'affichage des clients.
 - **15/12** : couleurs des graphiques, jauges, seuils d'utilisation et faces avant, réglables par utilisateur (bouton palette).
 
+### Routeur
+- **15/12 (non publié)** : page Routeur en onglets *Interfaces*, *Adresses IP* et *Routes* (lecture seule) ; choix du routeur ; VLAN de chaque adresse, adresse d'accès de netManager, route par défaut, filtres par table, origine et état ([fonctionnalité](../fonctionnalites/routeur.md)). Déployée sur le serveur de test le 15/12.
+- **15/12 (non publié)** : ajout, modification et suppression des adresses IP et des routes statiques, prévisualisés, avec garde-fous (adresse d'accès de netManager, route par défaut, route vers le serveur netManager) ; le routeur reste maître ([décision 0012](../decisions/0012-adresses-et-routes-routeur-maitre.md)). Validé sur MainGW : commentaire d'une route statique modifié puis rétabli (relecture de fin de tâche en 2 s) ; garde-fous vérifiés en prévisualisation (route par défaut, adresse d'accès, route couvrant le serveur).
+- **15/12 (non publié)** : baux DHCP : onglet *Baux DHCP* (sections par serveur et VLAN, nom de l'appareil, fiche client), ajout, réservation d'un bail dynamique, modification et suppression d'un bail statique ; lien *Réserver cette adresse* sur la fiche client. Validé sur MainGW : bail statique fictif ajouté puis supprimé ; contrôles vérifiés en prévisualisation (adresse déjà attribuée, hors réseau, serveur déduit). Reste à valider sur un vrai appareil : réservation d'un bail dynamique (`make-static`).
+
 ### Clients
 - Filaires et Wi-Fi, classification, hors ligne après 10 minutes puis purge.
 - **09/12** : actions sur un client (autoriser, couper ou rétablir le port, bloquer sur le pare-feu, retirer de la liste) ; état du blocage (appliqué ou à appliquer) ; suppression du blocage.
@@ -100,11 +105,12 @@ En chiffres : 5 plug-ins (`mikrotik`, `comware`, `procurve`, `netgear`, `snmp`) 
 ## En cours
 - **Guide utilisateur** : chapitres 0 à 16 rédigés ([docs/utilisateur](../utilisateur/README.md)), PDF régénéré en 0.2.12151. Reste les captures d'écran signalées dans chaque chapitre.
 - **Mesure de la lenteur des applications** : les temps (planification, envoi, vérification, enregistrement, synchronisation) sont enregistrés. Reste à mesurer sur la prochaine application réelle pour savoir si l'enregistrement ou la synchronisation dominent.
-- **Phase 7 (routeur)** : restauration d'une sauvegarde du pare-feu, adresses IP, interfaces VLAN, routes, DHCP par VLAN, baux statiques, DNS local, QoS. Voir [feuille-de-route](feuille-de-route.md).
+- **Phase 7 (routeur)** : DNS local, QoS ; écriture des adresses et routes à vérifier à l'écran (fenêtres, confirmation renforcée) ; restauration d'une sauvegarde du pare-feu (priorité basse). Voir [feuille-de-route](feuille-de-route.md).
 
 ## Points ouverts
 - À vérifier à l'écran (livré le 15/12, contrôlé côté serveur mais pas dans un navigateur) : page publique ajustée à la hauteur d'un écran HD et lisibilité, touche Échap, bouton Copier en HTTP, couleurs des graphiques, bordures de VLAN.
 - Firmware MikroTik : la méthode manuelle (paquets de la bibliothèque en TFTP) et la rétrogradation restent à essayer sur un équipement réel.
 - Couleurs de VLAN : 11 VLAN sans couleur et plusieurs VLAN de même couleur ; à compléter sur la page VLAN pour que les bordures des ports se distinguent.
 - À confirmer : l'application interrompue sur SW-Main (ports 1/0/33 à 47, tâche #25395) a-t-elle été relancée en entier ? Vérifier la configuration du switch.
+- Test instable : `test_tftp_threads_released` (`test_firmware.py`) échoue environ une fois sur deux, selon le temps de fin des fils du serveur TFTP ; à rendre déterministe (attente de la fin des fils).
 - Documentation : restructurée le 09/12 (voir [docs/README](../README.md)).

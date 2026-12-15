@@ -31,6 +31,15 @@ export function uptime(seconds) {
     return `${m} min`;
 }
 
+// uptime RouterOS « 1d2h48m35s500ms » → « 1 j 2 h »
+export function rosUptime(v) {
+    if (!v) return null;
+    const m = String(v).match(/(?:(\d+)w)?(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m(?!s))?(?:(\d+)s)?/);
+    if (!m || !m[0]) return v;
+    const [, w = 0, d = 0, h = 0, min = 0, sec = 0] = m.map((x) => Number(x || 0));
+    return uptime(w * 604800 + d * 86400 + h * 3600 + min * 60 + sec);
+}
+
 export function dateTime(iso) {
     if (!iso) return '—';
     return new Date(iso).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });

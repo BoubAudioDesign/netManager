@@ -33,7 +33,8 @@ class Presenter
             'nat_hint' => \App\Support\RouterIsolation::natHint($d),
             'uptime_seconds' => $d->uptime_seconds,
             'cpu_load' => $d->cpu_load,
-            'facts' => $d->facts ?? [],
+            // adresses et routes (facts.ip, parfois longues) : servies seulement par la page Routeur
+            'facts' => array_diff_key($d->facts ?? [], ['ip' => true]),
             'last_seen_at' => $d->last_seen_at?->toIso8601String(),
             'offline_ack' => $d->offlineAcknowledged() ? ['at' => $d->offline_ack_at->toIso8601String(), 'by' => $d->offline_ack_by] : null,
             'last_sync_at' => $d->last_sync_at?->toIso8601String(),

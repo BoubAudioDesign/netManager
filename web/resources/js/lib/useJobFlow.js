@@ -22,8 +22,12 @@ export function useSkipPreview() {
  * Garde-fou (port montant / trunk, vu par netManager ou par l'équipement) : avec `forceable`, une demande de
  * confirmation s'affiche aussitôt et, si l'opérateur accepte, la requête est relancée avec `forced` = true
  * (2e argument, à reporter dans `force`). Sinon, la case « Je confirme… » du formulaire reste la voie.
+ * `forceWarning` : conséquence rappelée dans cette demande (par défaut, celle d'un port montant).
  */
-export function useJobFlow({ successMessage = 'Modification appliquée.', reloadOnly = null, onApplied, forceable = false } = {}) {
+export function useJobFlow({
+    successMessage = 'Modification appliquée.', reloadOnly = null, onApplied, forceable = false,
+    forceWarning = 'Le modifier peut couper les équipements situés derrière ce port.',
+} = {}) {
     const skip = useSkipPreview();
     const label = computed(() => (skip.value ? 'Appliquer' : 'Prévisualiser'));
     const state = ref('idle');
@@ -42,7 +46,7 @@ export function useJobFlow({ successMessage = 'Modification appliquée.', reload
     // garde-fou rencontré : confirmation proposée tout de suite, puis même requête relancée avec force
     function confirmForce(request, forced) {
         if (!forceable || forced || !needsForce.value) return false;
-        const ok = window.confirm(`${error.value}\n\nLe modifier peut couper les équipements situés derrière ce port.\n`
+        const ok = window.confirm(`${error.value}\n\n${forceWarning}\n`
             + `${skip.value ? 'Appliquer' : 'Prévisualiser'} quand même ?`);
         if (ok) preview(request, true);
         return ok;

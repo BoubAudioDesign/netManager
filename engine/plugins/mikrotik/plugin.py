@@ -24,13 +24,14 @@ from .capsman import Capsman
 from .firewall import Firewall
 from .l3 import VlanL3
 from .nat import Nat
+from .routing import Routing, RoutingWriter
 from .client import LibrouterosClient, RosClient
 from .drivers import BaseDriver, BridgeDriver, Crs1xxDriver
 from .upgrade import RouterOsFirmware, arch_of, extra_packages
 from .util import guess_role, is_crs1xx, parse_uptime, ros_bool, safe, split_list, to_int
 
 # pare-feu / NAT : une propriété vidée (adresse, port, interface…) s'efface par `unset` ; le commentaire accepte le vide
-UNSET_PATHS = ("/ip/firewall/",)
+UNSET_PATHS = ("/ip/firewall/", "/ip/route")
 KEEP_EMPTY = {"comment", "log-prefix"}
 READONLY_KEYS = {".id", ".nextid", "dynamic", "invalid", "running", "current-tagged", "current-untagged",
                  "next-run", "run-count", "owner", "default"}
@@ -252,6 +253,10 @@ class MikrotikPlugin(RouterOsFirmware, DevicePlugin):
         l3 = safe(lambda: VlanL3(self).state(), [])
         if l3:
             state.facts.extra["l3"] = l3
+        # adresses IP et routes (page Routeur) : image en lecture ; lecture échouée → l'image précédente est gardée
+        ip = safe(lambda: Routing(self).state(), None)
+        if ip is not None:
+            state.facts.extra["ip"] = ip
         capsman = Capsman(self)
         if capsman.enabled():
             state.capsman = True
@@ -289,6 +294,12 @@ class MikrotikPlugin(RouterOsFirmware, DevicePlugin):
             "address_list.sync": lambda op: AddressLists(self).op_sync(op),
             "nat.sync": lambda op: Nat(self).op_sync(op),
             "nat.order": lambda op: Nat(self).op_order(op),
+            "ip.address.set": lambda op: RoutingWriter(self).op_address_set(op),
+            "ip.address.remove": lambda op: RoutingWriter(self).op_address_remove(op),
+            "route.set": lambda op: RoutingWriter(self).op_route_set(op),
+            "route.remove": lambda op: RoutingWriter(self).op_route_remove(op),
+            "dhcp.lease.set": lambda op: RoutingWriter(self).op_lease_set(op),
+            "dhcp.lease.remove": lambda op: RoutingWriter(self).op_lease_remove(op),
         }
 
     @staticmethod

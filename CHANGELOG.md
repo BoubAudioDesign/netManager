@@ -2,6 +2,13 @@
 
 Une entrée par commit, la plus récente en haut, ajoutée **dans le commit lui-même** : date, version (`VERSION`) et résumé de ce que le commit apporte. Le détail de chaque version (cas d'origine, tables, opérations) se trouve dans le [journal des versions](docs/suivi/journal-des-versions.md). Règle : [conventions générales](docs/conventions/general.md#commits).
 
+## 2026-12-15 — 0.2.12151 (non publié : page Routeur)
+- Page Routeur en onglets : interfaces, adresses IP, routes, baux DHCP ; choix du routeur, relecture.
+- Adresses IP et routes statiques : ajout, modification, suppression prévisualisés ; garde-fous (adresse d'accès de netManager, route par défaut, route couvrant le serveur) ; le routeur reste maître (décision 0012).
+- Baux DHCP : liste par serveur et VLAN, ajout d'un bail statique, réservation d'un bail dynamique (aussi depuis la fiche client), modification et suppression.
+- Validé sur MainGW : commentaire de route modifié puis rétabli, bail fictif ajouté puis supprimé.
+- Feuille de route : restauration du pare-feu en priorité basse ; procédure de déploiement complétée.
+
 ## 2026-12-15 — 0.2.12151 (documentation)
 - Plan et état d'avancement mis à jour : synthèse par phase, réalisations hors plan initial, prochaines étapes, points ouverts (vérifications à l'écran, firmware MikroTik, couleurs de VLAN) ; pistes proposées dans la feuille de route.
 

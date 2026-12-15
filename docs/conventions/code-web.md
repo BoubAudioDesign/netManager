@@ -25,7 +25,7 @@ Chemin : `web/`.
   - la requête reçoit `dryRun` et l'envoie dans `dry_run` (`flow.preview((dry) => http.put(url, { ...form, dry_run: dry }))`) ;
   - le libellé du bouton vient de `flow.label` (« Prévisualiser » ou « Appliquer »).
 
-  Formulaires de port : `useJobFlow({ forceable: true })`. La requête reçoit aussi `forced` (`force: form.force || forced`) ; sur un garde-fou, la confirmation est demandée aussitôt, puis la requête est relancée avec force.
+  Formulaires de port : `useJobFlow({ forceable: true })` (`forceWarning` : conséquence rappelée dans la confirmation, par défaut celle d'un port montant ; ex. page Routeur). La requête reçoit aussi `forced` (`force: form.force || forced`) ; sur un garde-fou, la confirmation est demandée aussitôt, puis la requête est relancée avec force.
 
   Avec le réglage global « Appliquer sans prévisualisation » (`app.skipPreview`, `useSkipPreview`), la requête part avec `dry_run: false`. Un écran qui ne sait faire qu'une prévisualisation est confirmé aussitôt.
 - Les prévisualisations ne sont jamais journalisées comme modifications.

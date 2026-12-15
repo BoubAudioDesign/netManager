@@ -192,13 +192,21 @@ def _inject_snmp(ctx: Context, ops: list[dict]) -> list[dict]:
     return [{**op, "snmp": snmp} if op.get("op") == "snmp.configure" else op for op in ops]
 
 
+def _inject_manager(ctx: Context, ops: list[dict]) -> list[dict]:
+    """Adresse du serveur netManager pour les routes (garde-fou : une route ne doit pas en détourner l'accès)."""
+    if not any(op.get("op") in ("route.set", "route.remove") for op in ops):
+        return ops
+    manager = ctx.db.setting("snmp_trap_host") or ctx.db.setting("radius_server_ip")
+    return [{**op, "manager": manager} if op.get("op") in ("route.set", "route.remove") else op for op in ops]
+
+
 def handle_apply(ctx: Context, job: dict, payload: dict, device: dict | None) -> dict:
     device = _require(device)
     ops = payload.get("ops") or []
     dry_run = bool(payload.get("dry_run"))
     if not ops:
         raise JobError("Aucune opération à appliquer")
-    ops = _inject_snmp(ctx, _inject_radius(ctx, ops))
+    ops = _inject_manager(ctx, _inject_snmp(ctx, _inject_radius(ctx, ops)))
     # nom de port en dernier : sur MikroTik il renomme l'interface, les autres opérations visent encore l'ancien nom
     ops = sorted(ops, key=lambda o: o.get("op") == "port.set_description")
     with open_plugin(ctx, device) as plugin:

@@ -8,7 +8,7 @@ import EndpointForm from './EndpointForm.vue';
 import { runJob } from '../lib/useJobFlow';
 import { errorMessage, http, pollJob } from '../lib/api';
 import { toastError, toastSuccess } from '../lib/toasts';
-import { ago, clientPort, clientPortTitle, dateTime, portNum, speed, uptime } from '../lib/format';
+import { ago, clientPort, clientPortTitle, dateTime, portNum, speed, uptime, rosUptime } from '../lib/format';
 
 /** Fiche détail d'un device client (identifiant ou adresse MAC) : identité, emplacement, accès, analyse réseau. */
 const props = defineProps({ clientKey: { type: [Number, String], required: true } });
@@ -65,14 +65,6 @@ const c = computed(() => data.value?.client);
 const s = computed(() => data.value?.scan);
 const name = computed(() => c.value?.alias || c.value?.known?.name || c.value?.hostname || data.value?.endpoint?.name || 'Device inconnu');
 
-// uptime RouterOS « 1d2h48m35s500ms » → « 1 j 2 h »
-function rosUptime(v) {
-    if (!v) return null;
-    const m = String(v).match(/(?:(\d+)w)?(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m(?!s))?(?:(\d+)s)?/);
-    if (!m || !m[0]) return v;
-    const [, w = 0, d = 0, h = 0, min = 0, sec = 0] = m.map((x) => Number(x || 0));
-    return uptime(w * 604800 + d * 86400 + h * 3600 + min * 60 + sec);
-}
 
 const names = computed(() => {
     const out = [];
@@ -290,6 +282,8 @@ defineExpose({ name, reload: load });
                 <div><div class="nm-label">Bail</div>
                     {{ dhcp.static === true ? 'Statique (réservé)' : dhcp.static === false ? 'Dynamique' : '—' }}
                     <span v-if="dhcp.status && dhcp.status !== 'bound'" class="text-xs text-muted">· {{ dhcp.status }}</span>
+                    <Link v-if="canOperate && dhcp.static === false && data.mac" :href="`/router?tab=leases&reserve=${encodeURIComponent(data.mac)}`"
+                        class="ml-1 text-xs text-primary hover:underline" title="Bail statique : l'appareil gardera cette adresse">Réserver cette adresse</Link>
                 </div>
                 <div v-if="dhcp.server"><div class="nm-label">Serveur</div>{{ dhcp.server }}</div>
                 <div v-if="dhcp.expires_after"><div class="nm-label">Expire dans</div>{{ rosUptime(dhcp.expires_after) }}</div>
