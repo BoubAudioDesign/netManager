@@ -2,6 +2,17 @@
 
 Point d'avancement. Mis à jour : 2026-12-15. Version : **0.2.12151** (`VERSION`), publiée le 15/12.
 
+## Synthèse
+
+| Phase | État |
+|---|---|
+| 0 à 6 — socle, découverte, lecture, écriture switching, VLAN par MAC, wifi | ✅ réalisées |
+| 7 — routeur | 🟠 pare-feu, NAT, listes d'adresses, VLAN L3 / DHCP faits ; restauration du pare-feu, IP et routes, DNS, QoS à venir |
+| 8 — finalisation | ⬜ à venir |
+| Hors plan | ✅ firmware, trafic historisé, tableaux de bord partagés et écran de contrôle public |
+
+En chiffres : 5 plug-ins (`mikrotik`, `comware`, `procurve`, `netgear`, `snmp`) ; 260 tests du moteur ; 11 décisions d'architecture ; guide utilisateur en 17 chapitres (PDF).
+
 ## Réalisé
 
 ### Inventaire et découverte
@@ -41,11 +52,14 @@ Point d'avancement. Mis à jour : 2026-12-15. Version : **0.2.12151** (`VERSION`
 
 ### Temps réel et configuration
 - Sondage SNMP rapide, traps, configuration SNMP depuis l'interface, sauvegarde de la configuration, export pour tous les modules.
-- **15/12** : page Trafic : sondage de 10 s à 5 min (réglable par équipement), historique par paliers (brut 24 h, 5 min 8 j, 1 h 90 j, 1 j 2 ans), jauges temps réel, graphique zoomable, liaisons suivies (Internet, VPN, trunks), widgets port, liaison et vue switch (charge de chaque port). Sondage SNMP activé sur MainGW (accès Internet, WireGuard) le 15/12.
-- **16/12** : couleurs des graphiques, jauges, seuils d'utilisation et faces avant, réglables par utilisateur (bouton palette).
-- **16/12** : acquittement des pannes d'équipements hors ligne (exclus de la synthèse jusqu'à leur retour).
-- **16/12** : touche Échap sur toutes les fenêtres ; noms d'équipements de netManager partout (voisins LLDP / MNDP / CDP connus).
-- **16/12** : tableaux de bord enregistrés, partagés par les administrateurs (modèles) et publiables par lien sans authentification (écran de contrôle).
+
+### Trafic et tableaux de bord
+- **15/12** : page Trafic : sondage de 10 s à 5 min (réglable par équipement), historique par paliers (brut 24 h, 5 min 8 j, 1 h 90 j, 1 j 2 ans), jauges temps réel, graphique zoomable, liaisons suivies (Internet, VPN, trunks). Sondage SNMP activé sur MainGW (accès Internet, WireGuard).
+- **15/12** : tableau de bord en widgets : réorganisation par glisser-déposer, largeur réglable, ajout et retrait, disposition enregistrée par utilisateur.
+- **15/12** : widgets trafic d'un port, d'une liaison et vue switch (jauges verticales et % d'utilisation par port, bordure à la couleur du VLAN, teinte rouge hors ligne) ; clic sur un port : jauges et historique, avec le client branché.
+- **15/12** : tableaux de bord enregistrés, partagés par les administrateurs (modèles) et publiables par lien sans authentification (écran de contrôle).
+- **15/12** : page publique ajustée à l'écran (HD), rafraîchie en continu, option d'affichage des clients.
+- **15/12** : couleurs des graphiques, jauges, seuils d'utilisation et faces avant, réglables par utilisateur (bouton palette).
 
 ### Clients
 - Filaires et Wi-Fi, classification, hors ligne après 10 minutes puis purge.
@@ -65,16 +79,17 @@ Point d'avancement. Mis à jour : 2026-12-15. Version : **0.2.12151** (`VERSION`
 
 ### Pare-feu
 - Règles ordonnées (glisser-déposer, verrouillage), zones, matrice des flux, catalogue de services (groupes de ports), sauvegarde avant application, prévisualisation.
-- **15/12** : NAT des routeurs MikroTik (onglet *NAT*) : redirections de port, redirections vers le routeur, masquerade, NAT source fixe ; appliqué avec le pare-feu ; reprise des règles manuelles sans doublon. Listes d'adresses du routeur gérées (onglet *Listes d'adresses*, reprise des listes existantes), dépliables depuis les règles de NAT, utilisables dans les règles de filtrage ; elles remplacent les groupes d'adresses (onglet *Groupes* devenu *Services*).
+- **15/12** : NAT des routeurs MikroTik (onglet *NAT*) : redirections de port, redirections vers le routeur, masquerade, NAT source fixe ; appliqué avec le pare-feu ; reprise des règles manuelles sans doublon. Listes d'adresses du routeur gérées (onglet *Listes d'adresses*, reprise des listes existantes), dépliables depuis les règles de NAT, utilisables dans les règles de filtrage ; elles remplacent les groupes d'adresses (onglet *Groupes* devenu *Services*). NAT : règles reprises insérées à leur rang (cas du NAS de MainGW masqué par « Local loop », corrigé et appliqué), ordre par glisser-déposer, règle masquée signalée, champ vidé effacé par `unset`.
 - **09/12** : blocage de client lié à la MAC, poussé automatiquement sur le routeur (blocage et déblocage) ; les règles de blocage apparaissent dans l'onglet *Zones* (bandeau) et *Règles netManager* (icône), avec un lien depuis la page Clients qui ouvre l'onglet et met les règles en évidence.
 
 ### Supervision
 - Joignabilité par ping, journal des tâches filtrable et effaçable, audit.
+- **15/12** : acquittement des pannes d'équipements hors ligne (exclus de la synthèse jusqu'à leur retour).
 - **15/12** : filtre d'enregistrement du journal (réussites automatiques non gardées pour les types choisis, ex. synchronisations).
 
 ### Interface
 - Tri de toutes les listes, thème clair / sombre, version et copyright en pied de page, rafraîchissement automatique des pages concernées.
-- **15/12** : tableau de bord en widgets : réorganisation par glisser-déposer, largeur réglable, ajout et retrait, disposition enregistrée par utilisateur.
+- **15/12** : touche Échap sur toutes les fenêtres ; noms d'équipements de netManager partout (voisins LLDP / MNDP / CDP connus).
 - **11/12** : l'avancement du projet n'est plus affiché dans l'interface (bloc retiré de la page Routeur) ; il n'apparaît que dans cette page.
 - **11/12** : ports affichés par leur numéro (nom complet au survol). Sur MikroTik, le nom d'un port est porté par le nom de l'interface (`ether8-<nom>`), et un renommage est suivi dans la base.
 - **11/12** : clonage de la configuration d'un trunk sur un autre port (un ou plusieurs ports, tout équipement géré).
@@ -83,10 +98,13 @@ Point d'avancement. Mis à jour : 2026-12-15. Version : **0.2.12151** (`VERSION`
 - **11/12** : modification de port sans relecture complète de l'équipement en fin de tâche (environ 11 s de moins sur un HP 5130).
 
 ## En cours
-- **Guide utilisateur** : chapitres 0 à 15 rédigés ([docs/utilisateur](../utilisateur/README.md)), PDF généré. Reste les captures d'écran signalées dans chaque chapitre.
+- **Guide utilisateur** : chapitres 0 à 16 rédigés ([docs/utilisateur](../utilisateur/README.md)), PDF régénéré en 0.2.12151. Reste les captures d'écran signalées dans chaque chapitre.
 - **Mesure de la lenteur des applications** : les temps (planification, envoi, vérification, enregistrement, synchronisation) sont enregistrés. Reste à mesurer sur la prochaine application réelle pour savoir si l'enregistrement ou la synchronisation dominent.
 - **Phase 7 (routeur)** : restauration d'une sauvegarde du pare-feu, adresses IP, interfaces VLAN, routes, DHCP par VLAN, baux statiques, DNS local, QoS. Voir [feuille-de-route](feuille-de-route.md).
 
 ## Points ouverts
+- À vérifier à l'écran (livré le 15/12, contrôlé côté serveur mais pas dans un navigateur) : page publique ajustée à la hauteur d'un écran HD et lisibilité, touche Échap, bouton Copier en HTTP, couleurs des graphiques, bordures de VLAN.
+- Firmware MikroTik : la méthode manuelle (paquets de la bibliothèque en TFTP) et la rétrogradation restent à essayer sur un équipement réel.
+- Couleurs de VLAN : 11 VLAN sans couleur et plusieurs VLAN de même couleur ; à compléter sur la page VLAN pour que les bordures des ports se distinguent.
 - À confirmer : l'application interrompue sur SW-Main (ports 1/0/33 à 47, tâche #25395) a-t-elle été relancée en entier ? Vérifier la configuration du switch.
 - Documentation : restructurée le 09/12 (voir [docs/README](../README.md)).

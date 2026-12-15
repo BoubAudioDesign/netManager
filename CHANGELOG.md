@@ -2,6 +2,9 @@
 
 Une entrée par commit, la plus récente en haut, ajoutée **dans le commit lui-même** : date, version (`VERSION`) et résumé de ce que le commit apporte. Le détail de chaque version (cas d'origine, tables, opérations) se trouve dans le [journal des versions](docs/suivi/journal-des-versions.md). Règle : [conventions générales](docs/conventions/general.md#commits).
 
+## 2026-12-15 — 0.2.12151 (documentation)
+- Plan et état d'avancement mis à jour : synthèse par phase, réalisations hors plan initial, prochaines étapes, points ouverts (vérifications à l'écran, firmware MikroTik, couleurs de VLAN) ; pistes proposées dans la feuille de route.
+
 ## 2026-12-15 — 0.2.12151
 - Trafic (nouveau menu) : sondage SNMP de 10 s à 5 min (réglable par équipement), historique par paliers (brut, 5 min, 1 h, 1 jour ; 2 ans), jauges temps réel, graphique zoomable, liaisons suivies (Internet, VPN, trunks). Sondage SNMP de MainGW activé.
 - Tableau de bord :

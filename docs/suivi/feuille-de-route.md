@@ -12,8 +12,20 @@ Mis à jour : 2026-12-15. Phases du [plan](../../PLAN.md).
 | Pare-feu | Autres équipements que MikroTik | Basse |
 | VLAN | Suppression d'un VLAN sur les équipements | Moyenne |
 | Mesure | Mesurer les temps d'application réels et optimiser le plus lent | Haute |
+| Firmware | Valider sur un MikroTik réel la méthode manuelle (paquets en TFTP) et la rétrogradation | Moyenne |
+| Documentation | Captures d'écran du guide utilisateur | Moyenne |
 | 8 — Finalisation | Installation de plug-ins via l'interface, documentation du SDK, durcissement, tests | Basse |
 | Zones de routage | Réseaux distincts derrière des routeurs NAT, chacun avec ses VLAN, clients et carte (voir ci-dessous) | Moyenne |
+
+## Pistes proposées (à valider)
+
+Idées apparues pendant les derniers développements, non décidées :
+
+- **Seuils d'utilisation réglables** : aujourd'hui fixes (jauges 80 / 95 %, carte 30 / 70 %).
+- **Couleur automatique des VLAN** sans couleur, distincte pour chacun (bordures des ports).
+- **HTTPS** sur le serveur : presse-papiers moderne, et lien public du tableau de bord moins exposé sur le réseau.
+- **Cache atomique** (base de données ou Redis au lieu du cache fichier) pour pouvoir limiter à nouveau le débit des routes publiques ([décision 0011](../decisions/0011-tableau-de-bord-public-par-lien.md)).
+- **Widgets port et liaison** teintés quand leur équipement est hors ligne, comme la vue switch.
 
 ## Zones de routage distinctes (étape future)
 
