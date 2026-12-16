@@ -621,3 +621,101 @@ def test_dhcp_lease_add_reserve_modify_remove(make_plugin):
                              "comment": "Imprimante"}
     assert p.apply([{"op": "dhcp.lease.remove", "id": "*L2", "match": "AA:BB:CC:DD:EE:02"}]).applied
     assert not any(r.get(".id") == "*L2" for r in fake.tables["/ip/dhcp-server/lease"])
+
+
+# ---------------------------------------------------------------- liaisons Internet (liste WAN, détection)
+def _internet_router(detect="none"):
+    t = _routing_router()
+    t.update({
+        "/interface/detect-internet": [{"detect-interface-list": detect, "lan-interface-list": "none",
+                                        "wan-interface-list": "WAN", "internet-interface-list": "WAN"}],
+        "/interface/detect-internet/state": [{"name": "ether1", "state": "internet", "cloud-rtt": "12ms"},
+                                             {"name": "vlan10", "state": "wan"}],
+        "/interface/list": [{"name": "all", "builtin": True}, {"name": "WAN"}, {"name": "LAN"}],
+        "/interface/list/member": [
+            {".id": "*M1", "list": "WAN", "interface": "ether1", "dynamic": False},
+            {".id": "*M2", "list": "LAN", "interface": "bridge", "dynamic": False},
+            {".id": "*M3", "list": "WAN", "interface": "ether5", "dynamic": True, "comment": "WAN detected"},
+        ],
+        "/ip/dhcp-server": [{"name": "dhcp-lan", "interface": "bridge", "address-pool": "pool1"}],
+    })
+    return t
+
+
+def test_internet_state_links_modes(make_plugin):
+    from plugins.mikrotik.internet import Internet
+
+    p, _fake = make_plugin(_internet_router())
+    st = Internet(p).state()
+    assert st["supported"] and st["detect"]["enabled"] is False and st["list"] == "WAN"
+    assert [(x["interface"], x["mode"], x["state"]) for x in st["links"]] == [("ether1", "manual", "internet"), ("ether5", "auto", None)]
+    assert st["states"]["vlan10"]["state"] == "wan" and "WAN" in st["interface_lists"]
+    # RouterOS sans détection : liste WAN seule
+    t = _internet_router()
+    del t["/interface/detect-internet"]
+    st = Internet(make_plugin(t)[0]).state()
+    assert not st["supported"] and st["detect"] is None and [x["interface"] for x in st["links"]] == ["ether1", "ether5"]
+
+
+def test_internet_detect_switch_and_guard(make_plugin):
+    from netmanager_engine.sdk import GuardrailError
+
+    p, fake = make_plugin(_internet_router(detect="all"))
+    chs = p.plan([{"op": "internet.detect.set", "enabled": False}])
+    assert [(c.path, c.action, c.params, c.before) for c in chs] == [
+        ("/interface/detect-internet", "set", {"detect-interface-list": "none"}, {"detect-interface-list": "all"})]
+    assert p.apply([{"op": "internet.detect.set", "enabled": False}]).applied
+    assert fake.tables["/interface/detect-internet"][0]["detect-interface-list"] == "none"
+    assert p.plan([{"op": "internet.detect.set", "enabled": False}]) == []
+    # réactivation sur toutes les interfaces : confirmation renforcée ; sur une liste limitée : libre
+    with pytest.raises(GuardrailError):
+        p.plan([{"op": "internet.detect.set", "enabled": True, "detect_list": "all"}])
+    assert p.plan([{"op": "internet.detect.set", "enabled": True, "detect_list": "all", "force": True}])
+    chs = p.plan([{"op": "internet.detect.set", "enabled": True, "detect_list": "WAN"}])
+    assert chs[0].params == {"detect-interface-list": "WAN"}
+    with pytest.raises(PluginError):
+        p.plan([{"op": "internet.detect.set", "enabled": True, "detect_list": "inconnue"}])
+    # listes de sortie vides : WAN (créée si absente)
+    fake.tables["/interface/detect-internet"][0].update({"wan-interface-list": "none", "internet-interface-list": "none"})
+    fake.tables["/interface/list"] = [{".id": "*L1", "name": "all", "builtin": True}]
+    chs = p.plan([{"op": "internet.detect.set", "enabled": True, "detect_list": "all", "force": True}])
+    assert [(c.path, c.action) for c in chs] == [("/interface/list", "add"), ("/interface/detect-internet", "set")]
+    assert chs[1].params == {"detect-interface-list": "all", "wan-interface-list": "WAN", "internet-interface-list": "WAN"}
+    # RouterOS sans détection : refus
+    t = _internet_router()
+    del t["/interface/detect-internet"]
+    with pytest.raises(PluginError):
+        make_plugin(t)[0].plan([{"op": "internet.detect.set", "enabled": False}])
+
+
+def test_internet_link_add_remove_and_guards(make_plugin):
+    from netmanager_engine.sdk import GuardrailError
+
+    p, fake = make_plugin(_internet_router())
+    add = {"op": "internet.link.set", "interface": "ether2", "enabled": True}
+    chs = p.plan([add])
+    assert [(c.path, c.action, c.params) for c in chs] == [
+        ("/interface/list/member", "add", {"list": "WAN", "interface": "ether2", "comment": "Liaison Internet (netManager)"})]
+    assert p.apply([add]).applied and fake.row("/interface/list/member", interface="ether2", list="WAN")
+    assert p.plan([add]) == []  # déjà manuelle
+    # membre statique désactivé : réactivé, pas doublé
+    fake.tables["/interface/list/member"].append({".id": "*M9", "list": "WAN", "interface": "ether3", "dynamic": False, "disabled": True})
+    chs = p.plan([{"op": "internet.link.set", "interface": "ether3", "enabled": True}])
+    assert [(c.action, c.target_id, c.params) for c in chs] == [("set", "*M9", {"disabled": "no"})]
+    # interface interne (serveur DHCP) ou inconnue
+    with pytest.raises(GuardrailError):
+        p.plan([{"op": "internet.link.set", "interface": "bridge", "enabled": True}])
+    assert p.plan([{"op": "internet.link.set", "interface": "bridge", "enabled": True, "force": True}])
+    with pytest.raises(PluginError):
+        p.plan([{"op": "internet.link.set", "interface": "ether9", "enabled": True}])
+    # liaison automatique : non retirable à la main
+    with pytest.raises(PluginError):
+        p.plan([{"op": "internet.link.set", "interface": "ether5", "enabled": False}])
+    # interface de la route par défaut : retrait sous confirmation renforcée, remis en cas d'annulation
+    p.wan_interface = lambda: "ether1"
+    with pytest.raises(GuardrailError):
+        p.plan([{"op": "internet.link.set", "interface": "ether1", "enabled": False}])
+    fake.fail_on = ("/ip/route", "add")
+    res = p.apply([{"op": "internet.link.set", "interface": "ether1", "enabled": False, "force": True},
+                   {"op": "route.set", "dst": "10.50.0.0/16", "gateway": "10.0.0.254"}])
+    assert res.error and res.rolled_back and fake.row("/interface/list/member", interface="ether1", list="WAN")

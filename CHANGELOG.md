@@ -2,6 +2,11 @@
 
 Une entrée par commit, la plus récente en haut, ajoutée **dans le commit lui-même** : date, version (`VERSION`) et résumé de ce que le commit apporte. Le détail de chaque version (cas d'origine, tables, opérations) se trouve dans le [journal des versions](docs/suivi/journal-des-versions.md). Règle : [conventions générales](docs/conventions/general.md#commits).
 
+## 2026-12-16 — 0.2.12151 (non publié : liaisons Internet, clients wifi)
+- Page Routeur : liaisons Internet (liste WAN) en mode manuel ou automatique, commutateur de la détection Internet de RouterOS, ajout et retrait d'une liaison manuelle, prévisualisés, avec garde-fous ; pastille « globe A / M » sur les ports concernés (faces avant).
+- Correction : les clients wifi disparaissaient environ 5 min sur 15 ; leur présence suit désormais la relecture du contrôleur CAPsMAN, et non la collecte de la borne.
+- Dépannage : détection Internet de MikroTik qui classe des VLAN internes en WAN après une mise à jour (cas GW-BAD-1).
+
 ## 2026-12-15 — 0.2.12151 (non publié : page Routeur)
 - Page Routeur en onglets : interfaces, adresses IP, routes, baux DHCP ; choix du routeur, relecture.
 - Adresses IP et routes statiques : ajout, modification, suppression prévisualisés ; garde-fous (adresse d'accès de netManager, route par défaut, route couvrant le serveur) ; le routeur reste maître (décision 0012).

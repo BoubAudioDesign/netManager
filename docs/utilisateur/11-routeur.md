@@ -8,10 +8,21 @@ La page **Routeur** présente le routeur principal (MikroTik) : ses interfaces, 
 
 La page a quatre onglets :
 
-- **Interfaces** : nom, type, état, débit, et l'interface WAN (celle de la route par défaut). Le numéro de port est affiché seul ; le nom complet est dans l'infobulle (chapitre 4).
+- **Interfaces** : nom, type, état, débit, et l'interface WAN (celle de la route par défaut). Le numéro de port est affiché seul ; le nom complet est dans l'infobulle (chapitre 4). En tête de l'onglet, les **liaisons Internet** (voir plus bas).
 - **Adresses IP** : chaque adresse du routeur, avec son réseau et son interface. La colonne *VLAN* indique le VLAN de l'interface, avec un lien vers la page VLAN, où cette adresse se modifie (chapitre 7). L'origine indique si l'adresse est statique ou obtenue automatiquement (client DHCP du lien Internet, par exemple). Le badge *Accès netManager* marque l'adresse par laquelle netManager joint le routeur.
 - **Routes** : la table de routage. Pour chaque route : destination, passerelle, interface de sortie, distance, origine (statique, connectée, DHCP, VPN…) et état. Une route *inactive* a une passerelle injoignable, ou elle est remplacée par une route plus prioritaire. Le badge *Par défaut* marque la route vers Internet. Des filtres permettent de n'afficher que les routes actives ou celles d'une origine.
 - **Baux DHCP** : les adresses distribuées par le routeur, regroupées par serveur DHCP (un par VLAN en général). Un bail **dynamique** est attribué pour une durée limitée et peut changer. Un bail **statique** (réservé) garantit toujours la même adresse à l'appareil. Un clic sur le nom de l'appareil ouvre sa fiche.
+
+### Liaisons Internet
+
+Une liaison Internet est une interface par laquelle le routeur sort vers Internet. Le routeur traduit les adresses du réseau local sur ces interfaces (NAT) et y bloque les connexions entrantes. Il y a deux façons de les définir :
+
+- **Manuelle** (badge bleu *Manuel*) : vous choisissez l'interface. Icône globe en fin de ligne pour l'ajouter, corbeille pour la retirer.
+- **Automatique** (badge orange *Auto*) : le routeur teste lui-même l'accès à Internet sur ses interfaces et ajoute celles qui y parviennent. Le commutateur **Détection automatique**, en haut de l'onglet, l'active ou la désactive.
+
+Sur la face avant du routeur (fiche de l'équipement), une pastille **globe M** (manuelle) ou **globe A** (automatique) marque ces ports.
+
+> **Attention** : si la détection examine toutes les interfaces, elle peut classer un réseau interne (un VLAN) comme liaison Internet. Ses appareils perdent alors l'accès au web, alors que le routeur lui-même continue de joindre Internet. Une confirmation supplémentaire est demandée dans ce cas ; mieux vaut limiter la détection à une liste d'interfaces externes, ou définir les liaisons à la main.
 
 ### Modifier une adresse ou une route
 
@@ -38,7 +49,8 @@ Comme partout, la modification est d'abord **prévisualisée** : la fenêtre lis
 Une **confirmation supplémentaire** est demandée quand la modification peut couper un accès :
 - modification ou suppression de l'adresse par laquelle netManager joint le routeur ;
 - toute modification de la route par défaut (accès à Internet) ;
-- une route qui détournerait le trafic vers le serveur netManager.
+- une route qui détournerait le trafic vers le serveur netManager ;
+- la détection automatique sur toutes les interfaces, une liaison Internet sur un réseau interne, ou le retrait de la liaison de la route par défaut.
 
 Les données sont lues sur le routeur à chaque collecte ; la date de la dernière lecture est affichée en haut de la page. **Relire le routeur** lance une lecture immédiate.
 

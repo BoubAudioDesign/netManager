@@ -1,13 +1,13 @@
 # Avancement
 
-Point d'avancement. Mis à jour : 2026-12-15. Version : **0.2.12151** (`VERSION`), publiée le 15/12.
+Point d'avancement. Mis à jour : 2026-12-16. Version : **0.2.12151** (`VERSION`), publiée le 15/12.
 
 ## Synthèse
 
 | Phase | État |
 |---|---|
 | 0 à 6 — socle, découverte, lecture, écriture switching, VLAN par MAC, wifi | ✅ réalisées |
-| 7 — routeur | 🟠 pare-feu, NAT, listes d'adresses, VLAN L3 / DHCP faits, adresses IP, routes statiques et baux DHCP statiques (page Routeur) faits ; DNS, QoS, restauration du pare-feu à venir |
+| 7 — routeur | 🟠 pare-feu, NAT, listes d'adresses, VLAN L3 / DHCP faits, adresses IP, routes statiques, baux DHCP statiques et liaisons Internet (page Routeur) faits ; DNS, QoS, restauration du pare-feu à venir |
 | 8 — finalisation | ⬜ à venir |
 | Hors plan | ✅ firmware, trafic historisé, tableaux de bord partagés et écran de contrôle public |
 
@@ -63,6 +63,8 @@ En chiffres : 5 plug-ins (`mikrotik`, `comware`, `procurve`, `netgear`, `snmp`) 
 
 ### Routeur
 - **15/12 (non publié)** : page Routeur en onglets *Interfaces*, *Adresses IP* et *Routes* (lecture seule) ; choix du routeur ; VLAN de chaque adresse, adresse d'accès de netManager, route par défaut, filtres par table, origine et état ([fonctionnalité](../fonctionnalites/routeur.md)). Déployée sur le serveur de test le 15/12.
+- **16/12 (non publié)** : correction des clients wifi qui disparaissaient par intermittence (environ 5 min toutes les 15 min) : leur présence suit désormais la relecture du contrôleur CAPsMAN et non la collecte de la borne ([fonctionnalité](../fonctionnalites/clients.md)).
+- **15/12 (non publié)** : liaisons Internet (liste WAN) en mode manuel ou automatique, commutateur de la détection Internet de RouterOS, pastille sur les ports concernés ([fonctionnalité](../fonctionnalites/routeur.md)). Fait suite à la coupure du web derrière GW-BAD-1 (VLAN internes classés WAN par la détection).
 - **15/12 (non publié)** : ajout, modification et suppression des adresses IP et des routes statiques, prévisualisés, avec garde-fous (adresse d'accès de netManager, route par défaut, route vers le serveur netManager) ; le routeur reste maître ([décision 0012](../decisions/0012-adresses-et-routes-routeur-maitre.md)). Validé sur MainGW : commentaire d'une route statique modifié puis rétabli (relecture de fin de tâche en 2 s) ; garde-fous vérifiés en prévisualisation (route par défaut, adresse d'accès, route couvrant le serveur).
 - **15/12 (non publié)** : baux DHCP : onglet *Baux DHCP* (sections par serveur et VLAN, nom de l'appareil, fiche client), ajout, réservation d'un bail dynamique, modification et suppression d'un bail statique ; lien *Réserver cette adresse* sur la fiche client. Validé sur MainGW : bail statique fictif ajouté puis supprimé ; contrôles vérifiés en prévisualisation (adresse déjà attribuée, hors réseau, serveur déduit). Reste à valider sur un vrai appareil : réservation d'un bail dynamique (`make-static`).
 

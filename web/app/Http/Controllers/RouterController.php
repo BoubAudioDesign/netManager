@@ -7,16 +7,18 @@ use App\Models\Device;
 use App\Models\Endpoint;
 use App\Models\NetInterface;
 use App\Models\Vlan;
+use App\Support\InternetLinks;
 use App\Support\Jobs;
 use App\Support\Presenter;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 
 /**
- * Page Routeur : interfaces, adresses IP, routes et baux DHCP du routeur choisi (routeur principal par défaut).
+ * Page Routeur : interfaces, liaisons Internet, adresses IP, routes et baux DHCP du routeur choisi (routeur principal
+ * par défaut).
  * Adresses et routes : image lue à la collecte (`facts.ip`, plug-in MikroTik). Le routeur reste maître : une
  * modification est une tâche « apply » ponctuelle (ip.address.set / remove, route.set / remove,
- * dhcp.lease.set / remove), prévisualisée,
+ * dhcp.lease.set / remove, internet.detect.set, internet.link.set), prévisualisée,
  * sans état voulu en base ; la collecte de fin de tâche met l'image à jour.
  */
 class RouterController extends Controller
@@ -38,16 +40,20 @@ class RouterController extends Controller
             ?? Device::where('is_seed', true)->first();
 
         $ip = $router ? ($router->facts['ip'] ?? null) : null;
+        $internet = InternetLinks::of($router);
 
         return Inertia::render('Router/Index', [
             'routers' => $routers->map(fn ($d) => $d->only('id', 'name', 'host'))->values(),
             'router' => $router ? Presenter::device($router) : null,
             'interfaces' => $router
-                ? NetInterface::where('device_id', $router->id)->orderBy('position')->get()->map(fn ($i) => Presenter::iface($i))
+                ? NetInterface::where('device_id', $router->id)->orderBy('position')->get()
+                    ->map(fn ($i) => Presenter::iface($i) + ['internet' => $internet[$i->name] ?? null])
                 : [],
             'addresses' => $ip['addresses'] ?? null,
             'routes' => $ip['routes'] ?? null,
             'leases' => $ip['leases'] ?? null,
+            // liaisons Internet : liste WAN et détection automatique (null : pas encore lues)
+            'internet' => $router ? ($router->facts['internet'] ?? null) : null,
             'dhcpServers' => $ip['dhcp_servers'] ?? [],
             'leaseNames' => $this->leaseNames($ip['leases']['items'] ?? []),
             // réservation demandée depuis la fiche d'un client (?tab=leases&reserve=<MAC>)
@@ -224,5 +230,44 @@ class RouterController extends Controller
         ]);
 
         return $this->runOp($device, ['op' => 'dhcp.lease.remove', 'id' => $data['id'], 'match' => $data['match']], $data);
+    }
+
+    // ------------------------------------------------------------------ liaisons Internet
+    private function ensureInternet(Device $device): void
+    {
+        abort_unless($device->role === 'router' && isset($device->facts['internet']), 422,
+            "Liaisons Internet non gérées pour {$device->name} (routeur MikroTik relu requis).");
+    }
+
+    /** Commutateur de la détection automatique (RouterOS `/interface detect-internet`). */
+    public function internetDetect(Request $request, Device $device)
+    {
+        $this->ensureInternet($device);
+        $data = $request->validate([
+            'enabled' => ['required', 'boolean'],
+            'detect_list' => ['nullable', 'string', 'max:64', 'regex:/^[\w.@+\-]+$/'],
+            'force' => ['boolean'],
+            'dry_run' => ['boolean'],
+        ]);
+
+        return $this->runOp($device, [
+            'op' => 'internet.detect.set', 'enabled' => (bool) $data['enabled'], 'detect_list' => $data['detect_list'] ?? null,
+        ], $data);
+    }
+
+    /** Liaison Internet manuelle : interface ajoutée à la liste WAN (ou retirée). */
+    public function internetLink(Request $request, Device $device)
+    {
+        $this->ensureInternet($device);
+        $data = $request->validate([
+            'interface' => ['required', 'string', 'max:64'],
+            'enabled' => ['required', 'boolean'],
+            'force' => ['boolean'],
+            'dry_run' => ['boolean'],
+        ]);
+
+        return $this->runOp($device, [
+            'op' => 'internet.link.set', 'interface' => $data['interface'], 'enabled' => (bool) $data['enabled'],
+        ], $data);
     }
 }

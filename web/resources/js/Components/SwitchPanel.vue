@@ -1,8 +1,9 @@
 <script setup>
 import { computed } from 'vue';
-import { AlertTriangle, ArrowUp, Loader2, Zap } from 'lucide-vue-next';
+import { AlertTriangle, ArrowUp, Globe, Loader2, Zap } from 'lucide-vue-next';
 import { portNum, speed } from '../lib/format';
 import { isAsleep, linkIssueInfo } from '../lib/linkIssue';
+import { internetInfo } from '../lib/internet';
 
 /** Vue « face avant » : ports colorés selon l'état et la vitesse, comme sur l'équipement. */
 const props = defineProps({
@@ -15,6 +16,7 @@ const props = defineProps({
 const emit = defineEmits(['select']);
 
 const physical = computed(() => props.interfaces.filter((i) => i.physical));
+const hasInternet = computed(() => physical.value.some((p) => p.internet));
 const isFiber = (p) => ['sfp', 'sfp-plus'].includes(p.type);
 // Bloc séparé : uniquement les cages SFP situées après les ports cuivre (fin de façade). Un port « combo »
 // (cuivre / SFP, ex. 21-24 d'une 2510G) avec un module inséré garde sa place parmi les ports cuivre.
@@ -44,6 +46,7 @@ function tooltip(p) {
     if (p.mode === 'trunk') parts.push(`Trunk ${p.tagged_vlans.join(', ')}`);
     else if (p.mac_auth && p.active_vlans?.length) parts.push(`VLAN ${p.active_vlans.join(', ')} (auth. MAC, défaut ${p.pvid})`);
     else if (p.pvid) parts.push(`VLAN ${p.pvid}${p.vlan_name ? ` ${p.vlan_name}` : ''}${p.mac_auth ? ' (auth. MAC, défaut)' : ''}`);
+    if (p.internet) parts.push(internetInfo(p.internet));
     if (p.poe_power_w) parts.push(`PoE ${p.poe_power_w} W`);
     if (p.neighbor_name) parts.push(`→ ${p.neighbor_name}`);
     if (p.endpoint_names?.length) parts.push(p.endpoint_names.join(', '));
@@ -85,7 +88,10 @@ function tooltip(p) {
                             title="Port combo : module SFP inséré">SFP</span>
                         <Zap v-if="p.poe_power_w > 0" class="absolute -right-1 -top-1 size-3.5 rounded-full bg-surface p-0.5 text-warn" />
                         <Loader2 v-if="busy?.[p.name]" :class="['absolute -bottom-1.5 -right-1.5 size-4 rounded-full bg-surface p-0.5 text-warn', busy[p.name] === 'running' && 'animate-spin']" />
-                        <ArrowUp v-if="p.is_uplink" class="absolute -left-1 -top-1 size-3.5 rounded-full bg-surface p-0.5 text-primary" />
+                        <!-- liaison Internet : globe et mode (A : détection automatique, M : manuelle) -->
+                        <span v-if="p.internet" :class="['absolute -left-1.5 -top-1.5 flex items-center rounded-full bg-surface px-0.5 text-[7px] font-bold leading-[10px]',
+                            p.internet.mode === 'auto' ? 'text-warn' : 'text-primary']"><Globe class="size-2.5" />{{ p.internet.mode === 'auto' ? 'A' : 'M' }}</span>
+                        <ArrowUp v-else-if="p.is_uplink" class="absolute -left-1 -top-1 size-3.5 rounded-full bg-surface p-0.5 text-primary" />
                         <AlertTriangle v-if="p.link_issue" :class="['absolute -bottom-1.5 -left-1.5 size-4 rounded-full bg-surface p-0.5', isAsleep(p) ? 'text-warn' : 'text-bad']" />
                     </button>
                 </div>
@@ -100,6 +106,10 @@ function tooltip(p) {
             <span class="flex items-center gap-1"><i class="grid size-2.5 place-items-center border border-muted"><i class="size-1.5 border border-muted/60" /></i> SFP</span>
             <span class="flex items-center gap-1"><Zap class="size-3 text-warn" /> PoE</span>
             <span class="flex items-center gap-1"><ArrowUp class="size-3 text-primary" /> Montant</span>
+            <template v-if="hasInternet">
+                <span class="flex items-center gap-0.5 text-primary"><Globe class="size-3" /><b class="text-[9px]">M</b><span class="ml-0.5 text-muted">Internet (manuel)</span></span>
+                <span class="flex items-center gap-0.5 text-warn"><Globe class="size-3" /><b class="text-[9px]">A</b><span class="ml-0.5 text-muted">Internet (détection auto.)</span></span>
+            </template>
         </div>
     </div>
 </template>

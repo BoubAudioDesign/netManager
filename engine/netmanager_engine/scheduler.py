@@ -86,13 +86,18 @@ def clients_presence(db: Database) -> None:
     `client_offline_minutes` (10 min par défaut) ET que l'équipement où il était vu a été relu depuis sans le revoir
     (ou est injoignable). Un switch interrogé en SNMP toutes les 15 min retire donc un client débranché dès la
     collecte suivante, sans attendre deux collectes complètes.
-    Filet de sécurité : hors ligne dans tous les cas après deux collectes complètes sans être revu."""
+    Filet de sécurité : hors ligne dans tous les cas après deux collectes complètes sans être revu.
+    Client wifi rattaché à une borne CAPsMAN : il n'est revu que par la collecte du contrôleur (table
+    d'enregistrement), pas par celle de la borne — c'est donc la relecture du contrôleur qui compte. Sinon la
+    collecte directe de la borne, plus fréquente, éteint tous les clients wifi entre deux collectes du contrôleur."""
     now = utcnow()
     timeout = now - timedelta(seconds=max(2, int(db.setting("client_offline_minutes", 10) or 10)) * 60)
     db.run(
-        "UPDATE clients c LEFT JOIN devices d ON d.id = c.device_id SET c.online = 0 "
+        "UPDATE clients c LEFT JOIN devices d ON d.id = c.device_id "
+        "LEFT JOIN devices ctl ON ctl.id = d.managed_by_device_id AND c.connection = 'wifi' SET c.online = 0 "
         "WHERE c.online = 1 AND (c.last_seen_at IS NULL OR (c.last_seen_at < %s AND ("
-        "c.device_id IS NULL OR d.id IS NULL OR d.reachable = 0 OR d.last_sync_at > c.last_seen_at)))",
+        "c.device_id IS NULL OR d.id IS NULL OR d.reachable = 0 OR ctl.reachable = 0 "
+        "OR COALESCE(ctl.last_sync_at, d.last_sync_at) > c.last_seen_at)))",
         (timeout,),
     )
     collect = int(db.setting("poll_interval", 300))

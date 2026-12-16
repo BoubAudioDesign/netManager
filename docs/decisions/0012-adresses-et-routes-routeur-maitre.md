@@ -24,6 +24,8 @@ Pour les adresses IP et les routes, le routeur reste maître, comme pour la couc
 
 Le même principe s'applique aux **baux DHCP statiques** (`dhcp.lease.set`, `dhcp.lease.remove`, image dans `facts.ip.leases`), ajoutés le même jour.
 
+Il s'applique aussi aux **liaisons Internet** (`internet.detect.set`, `internet.link.set`, image dans `facts.internet`), ajoutées le 15/12 : membres statiques de la liste WAN et commutateur de la détection automatique de RouterOS.
+
 ## Conséquences
 - Aucune migration ni table nouvelle. Une modification faite à la main sur le routeur apparaît à la collecte suivante, sans conflit.
 - L'annulation en cas d'erreur reste assurée par la tâche : propriétés précédentes, élément supprimé recréé.

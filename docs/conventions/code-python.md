@@ -17,7 +17,7 @@ Chemin : `engine/netmanager_engine/` (moteur) et `engine/plugins/<nom>/` (plug-i
 - Opérations existantes : `port.set_access`, `port.set_trunk`, `port.set_admin`, `port.set_description`, `port.set_mac_auth`, `mac_auth.ensure` (réglages globaux seuls) ;
   `poe.set`, `poe.cycle`, `poe.global` ; `vlan.ensure`, `vlan.propagate`, `vlan.l3` ;
   `macvlan.set`, `macvlan.remove`, `macvlan.sync` ; `firewall.sync`, `firewall.order`, `nat.sync`, `nat.order`, `address_list.sync` ;
-  `ip.address.set`, `ip.address.remove`, `route.set`, `route.remove`, `dhcp.lease.set`, `dhcp.lease.remove` (ponctuelles, le routeur reste maître : [décision 0012](../decisions/0012-adresses-et-routes-routeur-maitre.md)) ;
+  `ip.address.set`, `ip.address.remove`, `route.set`, `route.remove`, `dhcp.lease.set`, `dhcp.lease.remove`, `internet.detect.set`, `internet.link.set` (ponctuelles, le routeur reste maître : [décision 0012](../decisions/0012-adresses-et-routes-routeur-maitre.md)) ;
   `wifi.ssid.upsert`, `wifi.ssid.delete`, `wifi.ssid.expiry`, `wifi.acl.set`, `capsman.enable`, `cap.enable` ;
   `security.encryption`, `security.passphrase` ; `config.save`, `snmp.configure`.
 - Une opération nouvelle est ajoutée à `VERIFIED_OPS` (`sdk/cli.py`) si son résultat doit être relu après application.

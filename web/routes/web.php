@@ -160,6 +160,8 @@ Route::middleware('auth')->group(function () {
         Route::post('/router/{device}/routes/remove', [RouterController::class, 'removeRoute']);
         Route::post('/router/{device}/leases', [RouterController::class, 'saveLease']);
         Route::post('/router/{device}/leases/remove', [RouterController::class, 'removeLease']);
+        Route::post('/router/{device}/internet/detect', [RouterController::class, 'internetDetect']);
+        Route::post('/router/{device}/internet/links', [RouterController::class, 'internetLink']);
         Route::post('/firewall/{device}/apply', [FirewallController::class, 'apply']);
 
         // firmware : images et mises à jour (file dédiée du worker)

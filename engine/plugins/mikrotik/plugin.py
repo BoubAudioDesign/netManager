@@ -24,6 +24,7 @@ from .capsman import Capsman
 from .firewall import Firewall
 from .l3 import VlanL3
 from .nat import Nat
+from .internet import Internet, InternetWriter
 from .routing import Routing, RoutingWriter
 from .client import LibrouterosClient, RosClient
 from .drivers import BaseDriver, BridgeDriver, Crs1xxDriver
@@ -257,6 +258,10 @@ class MikrotikPlugin(RouterOsFirmware, DevicePlugin):
         ip = safe(lambda: Routing(self).state(), None)
         if ip is not None:
             state.facts.extra["ip"] = ip
+        # liaisons Internet (liste WAN, détection automatique) : page Routeur et face avant des ports
+        internet = safe(lambda: Internet(self).state(), None)
+        if internet is not None:
+            state.facts.extra["internet"] = internet
         capsman = Capsman(self)
         if capsman.enabled():
             state.capsman = True
@@ -300,6 +305,8 @@ class MikrotikPlugin(RouterOsFirmware, DevicePlugin):
             "route.remove": lambda op: RoutingWriter(self).op_route_remove(op),
             "dhcp.lease.set": lambda op: RoutingWriter(self).op_lease_set(op),
             "dhcp.lease.remove": lambda op: RoutingWriter(self).op_lease_remove(op),
+            "internet.detect.set": lambda op: InternetWriter(self).op_detect_set(op),
+            "internet.link.set": lambda op: InternetWriter(self).op_link_set(op),
         }
 
     @staticmethod

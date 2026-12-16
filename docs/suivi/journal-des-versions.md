@@ -3,6 +3,7 @@
 Format : `0.2.MMDD`, suivi d'un numéro de publication du jour si besoin (voir [conventions générales](../conventions/general.md)).
 
 ## Non publié
+- **Correction : clients wifi marqués hors ligne par intermittence** : la règle de présence comparait la dernière vue d'un client wifi à la collecte de sa borne CAPsMAN (toutes les 5 min environ), alors que seul le contrôleur (collecte toutes les 15 min, sondé en SNMP) relit la table d'enregistrement. Tous les clients wifi disparaissaient environ 5 min sur 15 ; c'est maintenant la relecture du contrôleur qui compte (`scheduler.clients_presence`).
 - **Page Routeur : adresses IP et routes** (lecture seule, [fonctionnalité](../fonctionnalites/routeur.md)) :
   - onglets *Interfaces*, *Adresses IP*, *Routes* ; choix du routeur quand plusieurs sont gérés ; bouton *Relire le routeur* ;
   - adresses : réseau, interface, VLAN de l'interface (lien vers la page VLAN), origine (statique, client DHCP, dynamique), état ; badge *Accès netManager* ;
@@ -21,6 +22,13 @@ Format : `0.2.MMDD`, suivi d'un numéro de publication du jour si besoin (voir [
   - fiche client : lien *Réserver cette adresse* pour un bail dynamique (`/router?tab=leases&reserve=<MAC>`, routeur qui porte le bail) ;
   - `rosUptime` (durée RouterOS lisible) déplacée dans `lib/format.js`.
   - Validé sur MainGW : bail statique fictif (192.168.130.240, dhcp-130) ajouté puis supprimé.
+- **Page Routeur : liaisons Internet** ([fonctionnalité](../fonctionnalites/routeur.md)) :
+  - en tête de l'onglet *Interfaces* : interfaces de la liste WAN, en mode manuel (membre statique) ou automatique (détection Internet de RouterOS) ; colonne *Internet* avec le classement de la détection ;
+  - commutateur *Détection automatique* (choix des interfaces examinées) ; ajout et retrait d'une liaison manuelle ; opérations `internet.detect.set` / `internet.link.set`, routes `POST /router/{device}/internet/detect` et `/internet/links` ;
+  - garde-fous : détection sur toutes les interfaces, liaison sur un réseau interne ou sur l'interface d'accès de netManager, retrait de la liaison de la route par défaut ;
+  - face avant des ports : pastille « globe A / M » et infobulle (`lib/internet.js`, `App\Support\InternetLinks`) ;
+  - moteur : `plugins/mikrotik/internet.py`, image dans `devices.facts.internet`.
+  - Origine : sur GW-BAD-1, après le passage en RouterOS 7.25.3, la détection (sur toutes les interfaces) avait classé les VLAN internes en WAN ; leurs clients n'avaient plus le web. Détection désactivée le 15/12 ([dépannage](../exploitation/depannage.md)).
 
 ## 0.2.12151 — 15 décembre 2026
 - **Faces avant : bordure à la couleur du VLAN** du port (VLAN attribué par l'authentification MAC, sinon VLAN natif ; ports montants et trunks non colorés), dans la fiche d'équipement et le widget switch ; VLAN dans l'infobulle (`App\Support\PortVlan`, champs `vlan`, `vlan_name`, `vlan_color`).

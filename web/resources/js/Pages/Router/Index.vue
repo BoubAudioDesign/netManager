@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { Head, Link, router as inertia, usePage } from '@inertiajs/vue3';
-import { AlertTriangle, BookmarkPlus, CheckCircle2, Eye, Network, Plus, RefreshCw, Route, Router, Search, Server, Trash2 } from 'lucide-vue-next';
+import { AlertTriangle, BookmarkPlus, CheckCircle2, Eye, Globe, Network, Plus, RefreshCw, Route, Router, Search, Server, Trash2 } from 'lucide-vue-next';
 import Card from '../../Components/ui/Card.vue';
 import Badge from '../../Components/ui/Badge.vue';
 import Button from '../../Components/ui/Button.vue';
@@ -21,6 +21,7 @@ import { useAutoRefresh } from '../../lib/useAutoRefresh';
 import { runJob, useJobFlow } from '../../lib/useJobFlow';
 import { http } from '../../lib/api';
 import { ago, bps, portNum, portTitle, rosUptime, uptime } from '../../lib/format';
+import { DETECT_STATES, internetInfo } from '../../lib/internet';
 
 const props = defineProps({
     routers: { type: Array, default: () => [] },
@@ -33,6 +34,8 @@ const props = defineProps({
     dhcpServers: { type: Array, default: () => [] },
     leaseNames: { type: [Object, Array], default: () => ({}) }, // MAC → nom de l'appareil
     reserve: { type: String, default: null }, // MAC à réserver (lien depuis la fiche d'un client)
+    // liaisons Internet : { supported, detect, list, links, states, interface_lists } ; null : pas encore lues
+    internet: { type: Object, default: null },
 });
 const page = usePage();
 const canOperate = computed(() => ['operator', 'admin'].includes(page.props.auth?.user?.role));
@@ -48,7 +51,8 @@ watch(tab, (t) => {
 });
 const routeItems = computed(() => props.routes?.items || []);
 const leaseItems = computed(() => props.leases?.items || []);
-const activeIfaces = computed(() => props.interfaces.filter((x) => x.oper_up || !x.physical));
+// interfaces actives, et liaisons Internet même sans lien (liaison de secours débranchée…)
+const activeIfaces = computed(() => props.interfaces.filter((x) => x.oper_up || !x.physical || x.internet));
 const tabs = computed(() => [
     { key: 'interfaces', label: 'Interfaces', count: activeIfaces.value.length },
     { key: 'addresses', label: 'Adresses IP', count: props.addresses?.length ?? 0 },
@@ -68,7 +72,7 @@ function readRouter() {
         success: 'Routeur relu.', pending: () => (reading.value = false),
     });
 }
-useAutoRefresh(['router', 'interfaces', 'addresses', 'routes', 'vlanInterfaces', 'leases', 'dhcpServers', 'leaseNames'], { ms: 15000, paused: () => reading.value || editor.open || clientMac.value !== null });
+useAutoRefresh(['router', 'interfaces', 'addresses', 'routes', 'vlanInterfaces', 'leases', 'dhcpServers', 'leaseNames', 'internet'], { ms: 15000, paused: () => reading.value || editor.open || clientMac.value !== null });
 
 // ---- interfaces : port physique affiché par son numéro, interface logique par son nom
 const byName = computed(() => Object.fromEntries(props.interfaces.map((i) => [i.name, i])));
@@ -83,7 +87,32 @@ const ifaceTitle = (name) => {
 const vlanOf = (name) => (name && props.vlanInterfaces[name]) || null;
 const wan = computed(() => props.router?.facts?.wan_interface);
 
-const ifSort = useSort(() => activeIfaces.value, 'router-interfaces');
+const ifSort = useSort(() => activeIfaces.value, 'router-interfaces', {
+    internet: (i) => (i.internet ? (i.internet.mode === 'manual' ? 0 : 1) : 2),
+});
+
+// ---- liaisons Internet : liste WAN (manuelle) et détection automatique de RouterOS
+const detect = computed(() => props.internet?.detect || null);
+const wanList = computed(() => props.internet?.list || 'WAN');
+// toutes les interfaces examinées : une interface interne classée « wan » perd l'accès à Internet
+const detectBroad = computed(() => ['all', 'dynamic', 'static'].includes(detect.value?.detect_list));
+const detectLists = computed(() => [...new Set(['all', ...(props.internet?.interface_lists || [])])].filter((n) => !['none', 'dynamic', 'static'].includes(n)));
+const detectState = (name) => props.internet?.states?.[name] || null;
+const detectForm = reactive({ enabled: false, detect_list: 'all' });
+const linkForm = reactive({ interface: '', enabled: true });
+function openDetect(enabled) {
+    if (!canOperate.value || !props.internet?.supported) return;
+    // reprise du réglage en place, sinon toutes les interfaces (garde-fou : confirmation renforcée)
+    Object.assign(detectForm, { enabled, detect_list: detectLists.value.includes(detect.value?.detect_list) ? detect.value.detect_list : 'all' });
+    Object.assign(editor, { open: true, kind: 'detect', mode: 'save', item: null });
+    flow.reset();
+}
+function openLink(i, enabled) {
+    if (!canOperate.value) return;
+    Object.assign(linkForm, { interface: i.name, enabled });
+    Object.assign(editor, { open: true, kind: 'link', mode: 'save', item: i });
+    flow.reset();
+}
 
 // ---- adresses IP
 const SOURCE_LABELS = {
@@ -169,7 +198,7 @@ const addrLock = (a) => (a.dynamic ? 'Adresse dynamique (client DHCP, PPP…) : 
     : vlanOf(a.interface) ? 'Adresse du VLAN : à modifier depuis la page VLAN' : '');
 const routeEditable = (r) => r.source === 'static';
 
-const editor = reactive({ open: false, kind: 'address', mode: 'save', item: null });
+const editor = reactive({ open: false, kind: 'address', mode: 'save', item: null }); // kind : address | route | lease | detect | link
 const addrForm = reactive({ address: '', interface: '', comment: '', enabled: true });
 const routeForm = reactive({ dst: '', gateway: '', distance: 1, table: 'main', comment: '', enabled: true });
 const leaseForm = reactive({ mac: '', address: '', server: '', comment: '', enabled: true });
@@ -218,10 +247,18 @@ const editorTitle = computed(() => {
         if (editor.mode === 'remove') return `Supprimer le bail de ${it?.mac}`;
         return !it ? 'Nouveau bail statique' : it.dynamic ? `Réserver l'adresse de ${leaseName(it) || it.mac}` : `Bail statique de ${leaseName(it) || it.mac}`;
     }
+    if (editor.kind === 'detect') return detectForm.enabled ? 'Activer la détection Internet automatique' : 'Désactiver la détection Internet automatique';
+    if (editor.kind === 'link') return linkForm.enabled ? `Définir ${ifaceLabel(it?.name)} comme liaison Internet` : `Retirer la liaison Internet ${ifaceLabel(it?.name)}`;
     if (editor.kind === 'address') return editor.mode === 'remove' ? `Supprimer l'adresse ${it?.address}` : it ? `Adresse ${it.address}` : 'Nouvelle adresse IP';
     return editor.mode === 'remove' ? `Supprimer la route ${it?.dst}` : it ? `Route ${it.dst}` : 'Nouvelle route statique';
 });
 function previewEditor() {
+    if (editor.kind === 'detect' || editor.kind === 'link') {
+        const url = `/router/${props.router.id}/internet/${editor.kind === 'detect' ? 'detect' : 'links'}`;
+        const form = editor.kind === 'detect' ? detectForm : linkForm;
+        flow.preview((dry, forced) => http.post(url, { ...form, dry_run: dry, force: forced }));
+        return;
+    }
     const kinds = { address: ['addresses', addrForm, (x) => x.address], route: ['routes', routeForm, (x) => x.dst], lease: ['leases', leaseForm, (x) => x.mac] };
     const [path, form, key] = kinds[editor.kind];
     const base = `/router/${props.router.id}/${path}`;
@@ -231,7 +268,7 @@ function previewEditor() {
         ? http.post(`${base}/remove`, { ...target, dry_run: dry, force: forced })
         : http.post(base, { ...form, ...target, dry_run: dry, force: forced })));
 }
-watch([addrForm, routeForm, leaseForm], () => { if (flow.state.value === 'preview' || flow.state.value === 'error') flow.reset(); });
+watch([addrForm, routeForm, leaseForm, detectForm], () => { if (flow.state.value === 'preview' || flow.state.value === 'error') flow.reset(); });
 </script>
 
 <template>
@@ -263,22 +300,59 @@ watch([addrForm, routeForm, leaseForm], () => { if (flow.state.value === 'previe
             <div class="px-4 pt-2"><Tabs v-model="tab" :tabs="tabs" /></div>
 
             <!-- ============================================================ interfaces -->
-            <div v-if="tab === 'interfaces'" class="overflow-x-auto">
-                <table class="nm-table">
-                    <thead><tr><SortTh :sort="ifSort" k="name">Interface</SortTh><SortTh :sort="ifSort" k="type">Type</SortTh>
-                        <SortTh :sort="ifSort" k="oper_up">État</SortTh><SortTh :sort="ifSort" k="rx_bps" align="right">↓</SortTh>
-                        <SortTh :sort="ifSort" k="tx_bps" align="right">↑</SortTh></tr></thead>
-                    <tbody>
-                        <tr v-for="i in ifSort.rows.value" :key="i.id">
-                            <td class="nm-mono" :title="portTitle(i)">{{ i.physical ? portNum(i) : i.name }} <Badge v-if="wan === i.name" tone="blue">WAN</Badge></td>
-                            <td>{{ i.type }}</td>
-                            <td><Badge :tone="i.oper_up ? 'green' : 'gray'">{{ i.oper_up ? 'Actif' : 'Inactif' }}</Badge></td>
-                            <td class="text-right tabular-nums">{{ bps(i.rx_bps) }}</td>
-                            <td class="text-right tabular-nums">{{ bps(i.tx_bps) }}</td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
+            <template v-if="tab === 'interfaces'">
+                <!-- liaisons Internet : liste WAN du routeur ; détection automatique de RouterOS -->
+                <div v-if="internet" class="flex flex-wrap items-center gap-x-4 gap-y-2 p-3">
+                    <span class="flex items-center gap-1.5 text-sm font-medium"><Globe class="size-4 text-primary" /> Liaisons Internet</span>
+                    <span v-if="!internet.links.length" class="text-sm text-muted">aucune (liste {{ wanList }} vide)</span>
+                    <span v-for="l in internet.links" :key="l.interface" class="inline-flex items-center gap-1 text-sm" :title="internetInfo(l)">
+                        <span class="nm-mono">{{ ifaceLabel(l.interface) }}</span>
+                        <Badge :tone="l.mode === 'auto' ? 'amber' : 'blue'">{{ l.mode === 'auto' ? 'Auto' : 'Manuel' }}</Badge>
+                    </span>
+                    <div class="flex-1" />
+                    <span v-if="!internet.supported" class="text-xs text-muted" title="RouterOS 6.44 ou plus requis">Détection automatique non disponible</span>
+                    <template v-else>
+                        <AlertTriangle v-if="detect?.enabled && detectBroad" class="size-4 text-warn"
+                            title="La détection examine toutes les interfaces : une interface interne classée « wan » est ajoutée à la liste WAN et ses clients perdent l'accès à Internet." />
+                        <span :title="detect?.enabled ? `Interfaces examinées : ${detect.detect_list} ; ajoutées à la liste ${detect.wan_list}` : 'Liaisons Internet définies à la main uniquement'">
+                            <Toggle :model-value="!!detect?.enabled" :disabled="!canOperate" label="Détection automatique" @update:model-value="openDetect" />
+                        </span>
+                    </template>
+                </div>
+                <div class="overflow-x-auto">
+                    <table class="nm-table">
+                        <thead><tr><SortTh :sort="ifSort" k="name">Interface</SortTh><SortTh :sort="ifSort" k="type">Type</SortTh>
+                            <SortTh :sort="ifSort" k="oper_up">État</SortTh><SortTh v-if="internet" :sort="ifSort" k="internet">Internet</SortTh>
+                            <SortTh :sort="ifSort" k="rx_bps" align="right">↓</SortTh>
+                            <SortTh :sort="ifSort" k="tx_bps" align="right">↑</SortTh><th v-if="internet && canOperate" /></tr></thead>
+                        <tbody>
+                            <tr v-for="i in ifSort.rows.value" :key="i.id">
+                                <td class="nm-mono" :title="portTitle(i)">{{ i.physical ? portNum(i) : i.name }}
+                                    <Badge v-if="wan === i.name" tone="blue" title="Interface de la route par défaut">WAN</Badge></td>
+                                <td>{{ i.type }}</td>
+                                <td><Badge :tone="i.oper_up ? 'green' : 'gray'">{{ i.oper_up ? 'Actif' : 'Inactif' }}</Badge></td>
+                                <td v-if="internet">
+                                    <span v-if="i.internet" class="inline-flex items-center gap-1" :title="internetInfo(i.internet)">
+                                        <Globe :class="['size-3.5', i.internet.mode === 'auto' ? 'text-warn' : 'text-primary']" />
+                                        <Badge :tone="i.internet.mode === 'auto' ? 'amber' : 'blue'">{{ i.internet.mode === 'auto' ? 'Auto' : 'Manuel' }}</Badge>
+                                    </span>
+                                    <span v-else-if="detectState(i.name)?.state" class="text-xs text-muted" title="Classement de la détection automatique">
+                                        {{ DETECT_STATES[detectState(i.name).state] || detectState(i.name).state }}</span>
+                                </td>
+                                <td class="text-right tabular-nums">{{ bps(i.rx_bps) }}</td>
+                                <td class="text-right tabular-nums">{{ bps(i.tx_bps) }}</td>
+                                <td v-if="internet && canOperate" class="whitespace-nowrap text-right">
+                                    <button v-if="!i.internet" type="button" class="rounded p-1 text-muted hover:bg-hover hover:text-primary"
+                                        title="Définir comme liaison Internet (manuelle)" @click="openLink(i, true)"><Globe class="size-4" /></button>
+                                    <button v-else-if="i.internet.mode === 'manual'" type="button" class="rounded p-1 text-muted hover:bg-hover hover:text-bad"
+                                        title="Retirer la liaison Internet" @click="openLink(i, false)"><Trash2 class="size-4" /></button>
+                                    <span v-else class="px-1 text-xs text-muted" title="Ajoutée par la détection automatique : désactiver la détection ou limiter les interfaces examinées">auto</span>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </template>
 
             <!-- ============================================================ adresses IP -->
             <template v-else-if="tab === 'addresses'">
@@ -475,6 +549,24 @@ watch([addrForm, routeForm, leaseForm], () => { if (flow.state.value === 'previe
                 <template v-else>Le bail statique <b class="nm-mono">{{ editor.item?.address }}</b> de <b>{{ leaseName(editor.item) || editor.item?.mac }}</b>
                     sera supprimé. L'appareil recevra une adresse du pool au renouvellement de son bail.</template>
             </p>
+            <template v-else-if="editor.kind === 'detect'">
+                <p v-if="detectForm.enabled" class="text-sm text-muted">RouterOS teste l'accès à Internet sur les interfaces examinées. Celles qu'il classe
+                    « wan » ou « internet » sont ajoutées automatiquement à la liste <b class="nm-mono">{{ detect?.wan_list && detect.wan_list !== 'none' ? detect.wan_list : 'WAN' }}</b>.</p>
+                <p v-else class="text-sm text-muted">Les interfaces ajoutées par la détection sortent de la liste <b class="nm-mono">{{ wanList }}</b> ;
+                    les liaisons manuelles restent en place.</p>
+                <Field v-if="detectForm.enabled" label="Interfaces examinées"
+                    hint="« all » examine aussi les VLAN et ponts internes : préférer une liste limitée aux interfaces externes.">
+                    <select v-model="detectForm.detect_list" class="nm-input">
+                        <option v-for="n in detectLists" :key="n" :value="n">{{ n === 'all' ? 'Toutes les interfaces (all)' : `Liste ${n}` }}</option>
+                    </select>
+                </Field>
+            </template>
+            <template v-else-if="editor.kind === 'link'">
+                <p v-if="linkForm.enabled" class="text-sm">L'interface <b class="nm-mono">{{ linkForm.interface }}</b> est ajoutée à la liste
+                    <b class="nm-mono">{{ wanList }}</b> : le masquage NAT et les règles du pare-feu liées à cette liste s'y appliquent.</p>
+                <p v-else class="text-sm">L'interface <b class="nm-mono">{{ linkForm.interface }}</b> est retirée de la liste <b class="nm-mono">{{ wanList }}</b>.
+                    Le masquage NAT et les règles liées à cette liste ne s'y appliquent plus.</p>
+            </template>
             <template v-else-if="editor.kind === 'lease'">
                 <p v-if="editor.item?.dynamic" class="text-sm text-muted">Le bail est rendu statique : l'appareil gardera cette adresse.
                     Une nouvelle adresse est prise en compte au renouvellement de son bail (ou en redémarrant son port).</p>
@@ -536,7 +628,7 @@ watch([addrForm, routeForm, leaseForm], () => { if (flow.state.value === 'previe
         </div>
         <template #footer>
             <Button @click="editor.open = false">Fermer</Button>
-            <Button v-if="flow.state.value !== 'preview'" variant="primary" :icon="editor.mode === 'remove' ? Trash2 : Eye"
+            <Button v-if="flow.state.value !== 'preview'" variant="primary" :icon="editor.mode === 'remove' || (editor.kind === 'link' && !linkForm.enabled) ? Trash2 : Eye"
                 :loading="['previewing', 'applying'].includes(flow.state.value)" @click="previewEditor">{{ flow.label.value }}</Button>
             <Button v-else variant="primary" :disabled="!flow.changes.value.length" :loading="flow.state.value === 'applying'" @click="flow.apply()">Appliquer</Button>
         </template>

@@ -86,6 +86,7 @@ class DeviceController extends Controller
         $active = self::activeVlans($device, $clients);
         $endpoints = self::endpointNames($device, $clients);
         $connected = self::connected($device, $clients, $neighborIps);
+        $internet = \App\Support\InternetLinks::of($device);
 
         return [
             'device' => Presenter::device($device) + [
@@ -98,6 +99,8 @@ class DeviceController extends Controller
                     'active_vlans' => ! $i->mac_auth ? [] : ($i->active_vlans ?? $active[$i->name] ?? []),
                     'endpoint_names' => $endpoints[$i->name] ?? [],
                     'connected' => $connected[$i->name] ?? ['items' => [], 'total' => 0],
+                    // liaison Internet (routeur) : mode manuel ou détection automatique
+                    'internet' => $internet[$i->name] ?? null,
                     // couleur de bordure de la face avant : VLAN auquel le port est raccordé
                 ] + \App\Support\PortVlan::of($i, ! $i->mac_auth ? [] : ($i->active_vlans ?? $active[$i->name] ?? [])) + Presenter::iface($i))
                 ->values(),
