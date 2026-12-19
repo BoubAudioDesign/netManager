@@ -6,6 +6,8 @@ import Modal from '../../Components/ui/Modal.vue';
 import Button from '../../Components/ui/Button.vue';
 import ChangeList from '../../Components/ChangeList.vue';
 import ClientDrawer from '../../Components/ClientDrawer.vue';
+import PortHistoryModal from '../../Components/PortHistoryModal.vue';
+import Sparkline from '../../Components/ui/Sparkline.vue';
 import { errorMessage, http, pollJob } from '../../lib/api';
 import { toastError, toastSuccess } from '../../lib/toasts';
 import { useJobFlow } from '../../lib/useJobFlow';
@@ -18,7 +20,7 @@ import SortTh from '../../Components/ui/SortTh.vue';
 import SectionRow from '../../Components/ui/SectionRow.vue';
 import { useCollapse } from '../../lib/useCollapse';
 import { useSort } from '../../lib/useSort';
-import { ago, clientPort, clientPortTitle, portNum } from '../../lib/format';
+import { ago, bps, clientPort, clientPortTitle, portNum } from '../../lib/format';
 import { useAutoRefresh } from '../../lib/useAutoRefresh';
 
 const props = defineProps({ clients: Array, firewalls: { type: Array, default: () => [] }, groups: { type: Array, default: () => [] } });
@@ -27,10 +29,11 @@ const canOperate = computed(() => ['operator', 'admin'].includes(page.props.auth
 const tab = ref('all');
 const q = ref('');
 const onlineOnly = ref(true);
-useAutoRefresh(['clients', 'firewalls'], { ms: 10000, paused: () => !!selectedId.value });
+useAutoRefresh(['clients', 'firewalls'], { ms: 10000, paused: () => !!selectedId.value || !!portHistory.value });
 
 // ------------------------------------------------------------ actions sur un client
 const selectedId = ref(null);
+const portHistory = ref(null); // historique du port d'un client filaire (clic sur le mini-graphique)
 const detailId = ref(null); // fiche détail (clic sur la ligne, tous les rôles) ; les actions s'ouvrent depuis la fiche
 const sel = computed(() => props.clients.find((c) => c.id === selectedId.value) || null);
 const displayName = (c) => c.alias || c.known?.name || c.hostname || 'Inconnu';
@@ -117,6 +120,8 @@ const sort = useSort(list, 'clients', {
     name: (c) => c.alias || c.known?.name || c.hostname,
     place: (c) => [c.device?.name, c.connection === 'wifi' ? c.ssid : c.interface_name].filter(Boolean).join(' · '),
     seen: (c) => (c.online ? Number.MAX_SAFE_INTEGER : Date.parse(c.last_seen_at) || null),
+    // filaire : débit mesuré sur le port ; wifi : débit de la liaison radio (« 866.6Mbps… »)
+    tx_rate: (c) => (c.traffic ? (c.traffic.down || 0) + (c.traffic.up || 0) : (parseFloat(c.tx_rate) || 0) * 1e6) || null,
 }, { reorder: true });
 // « Tous les groupes » : une section par groupe (ordre alphabétique), puis « Sans groupe » et « Non déclarés » ;
 // clients par nom dans chaque section, sauf si une colonne de tri est choisie ou un ordre manuel enregistré
@@ -135,6 +140,12 @@ const sections = computed(() => {
 });
 const icons = { wifi: Wifi, wired: Cable, unknown: HelpCircle };
 
+// infobulle du débit d'un client filaire : mesure du port du switch, partagée s'il y a plusieurs clients sur le port
+function trafficTitle(c) {
+    const t = c.traffic;
+    const shared = t.shared ? ` — port partagé avec ${t.shared} autre${t.shared > 1 ? 's' : ''} client${t.shared > 1 ? 's' : ''}` : '';
+    return `Mesuré sur le port ${c.port.name} de ${c.device?.name || 'switch'}${shared}\nReçu ↓ ${bps(t.down)} (sortant du port) · envoyé ↑ ${bps(t.up)} (entrant)\nDernière heure, tranches de 2 min — clic : historique du port`;
+}
 function signalTone(s) {
     if (!s) return 'text-muted';
     return s >= -60 ? 'text-ok' : s >= -72 ? 'text-warn' : 'text-bad';
@@ -207,8 +218,17 @@ function signalTone(s) {
                             </span>
                         </td>
                         <td>{{ c.vlan || '—' }}</td>
-                        <td :class="signalTone(c.signal)">{{ c.signal ? c.signal + ' dBm' : '—' }}</td>
-                        <td class="text-xs text-muted">{{ c.tx_rate || '—' }}</td>
+                        <td v-if="c.traffic" @click.stop>
+                            <button type="button" class="rounded hover:bg-hover" :title="trafficTitle(c)" @click="portHistory = c.port.id">
+                                <Sparkline :points="c.traffic.history" />
+                            </button>
+                        </td>
+                        <td v-else :class="signalTone(c.signal)">{{ c.signal ? c.signal + ' dBm' : '—' }}</td>
+                        <td v-if="c.traffic" class="whitespace-nowrap text-xs" :title="trafficTitle(c)">
+                            <span class="text-traffic-out">↓ {{ bps(c.traffic.down) }}</span>
+                            <span class="block text-traffic-in">↑ {{ bps(c.traffic.up) }}</span>
+                        </td>
+                        <td v-else class="text-xs text-muted">{{ c.tx_rate || '—' }}</td>
                         <td class="text-xs text-muted">{{ c.online ? 'En ligne' : ago(c.last_seen_at) }}</td>
                         <td class="text-right" @click.stop>
                             <span v-if="c.known" class="inline-flex items-center gap-1 text-xs text-ok"><ShieldCheck class="size-3.5" />Autorisé</span>
@@ -353,4 +373,5 @@ function signalTone(s) {
             </Button>
         </template>
     </ClientDrawer>
+    <PortHistoryModal :interface-id="portHistory" readonly @close="portHistory = null" />
 </template>

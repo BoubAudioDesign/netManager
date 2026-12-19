@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { Head, Link, router as inertia, usePage } from '@inertiajs/vue3';
-import { AlertTriangle, BookmarkPlus, CheckCircle2, Eye, Globe, Network, Plus, RefreshCw, Route, Router, Search, Server, Trash2 } from 'lucide-vue-next';
+import { AlertTriangle, BookmarkPlus, CheckCircle2, Eye, Gauge, Globe, Network, Plus, RefreshCw, Route, Router, Search, Server, Trash2 } from 'lucide-vue-next';
 import Card from '../../Components/ui/Card.vue';
 import Badge from '../../Components/ui/Badge.vue';
 import Button from '../../Components/ui/Button.vue';
@@ -14,6 +14,7 @@ import Modal from '../../Components/ui/Modal.vue';
 import Field from '../../Components/ui/Field.vue';
 import ChangeList from '../../Components/ChangeList.vue';
 import ClientDrawer from '../../Components/ClientDrawer.vue';
+import QosPanel from '../../Components/QosPanel.vue';
 import SectionRow from '../../Components/ui/SectionRow.vue';
 import { useCollapse } from '../../lib/useCollapse';
 import { useSort } from '../../lib/useSort';
@@ -36,14 +37,17 @@ const props = defineProps({
     reserve: { type: String, default: null }, // MAC à réserver (lien depuis la fiche d'un client)
     // liaisons Internet : { supported, detect, list, links, states, interface_lists } ; null : pas encore lues
     internet: { type: Object, default: null },
+    // bande passante (décision 0013) : { capacity, parent, policies, orphans, other_simple, tree, options } ; null : pas lue
+    qos: { type: Object, default: null },
+    qosNew: { type: String, default: null }, // « type:cible » : nouvelle politique préremplie
 });
 const page = usePage();
 const canOperate = computed(() => ['operator', 'admin'].includes(page.props.auth?.user?.role));
 
 // ---- onglets (mémorisés dans l'URL : ?tab=routes)
-const TABS = ['interfaces', 'addresses', 'routes', 'leases'];
+const TABS = ['interfaces', 'addresses', 'routes', 'leases', 'qos'];
 const query = new URLSearchParams(window.location.search);
-const tab = ref(TABS.includes(query.get('tab')) ? query.get('tab') : 'interfaces');
+const tab = ref(query.get('new') ? 'qos' : TABS.includes(query.get('tab')) ? query.get('tab') : 'interfaces');
 watch(tab, (t) => {
     const url = new URL(window.location.href);
     url.searchParams.set('tab', t);
@@ -58,7 +62,9 @@ const tabs = computed(() => [
     { key: 'addresses', label: 'Adresses IP', count: props.addresses?.length ?? 0 },
     { key: 'routes', label: 'Routes', count: routeItems.value.length },
     ...(props.leases ? [{ key: 'leases', label: 'Baux DHCP', count: leaseItems.value.length }] : []),
+    ...(props.qos ? [{ key: 'qos', label: 'Bande passante', count: props.qos.policies.length }] : []),
 ]);
+const qosEditing = ref(false);
 
 function switchRouter(id) {
     inertia.get('/router', { device: id, tab: tab.value }, { preserveState: false });
@@ -72,7 +78,7 @@ function readRouter() {
         success: 'Routeur relu.', pending: () => (reading.value = false),
     });
 }
-useAutoRefresh(['router', 'interfaces', 'addresses', 'routes', 'vlanInterfaces', 'leases', 'dhcpServers', 'leaseNames', 'internet'], { ms: 15000, paused: () => reading.value || editor.open || clientMac.value !== null });
+useAutoRefresh(['router', 'interfaces', 'addresses', 'routes', 'vlanInterfaces', 'leases', 'dhcpServers', 'leaseNames', 'internet', 'qos'], { ms: 15000, paused: () => reading.value || editor.open || qosEditing.value || clientMac.value !== null });
 
 // ---- interfaces : port physique affiché par son numéro, interface logique par son nom
 const byName = computed(() => Object.fromEntries(props.interfaces.map((i) => [i.name, i])));
@@ -342,6 +348,8 @@ watch([addrForm, routeForm, leaseForm, detectForm], () => { if (flow.state.value
                                 <td class="text-right tabular-nums">{{ bps(i.rx_bps) }}</td>
                                 <td class="text-right tabular-nums">{{ bps(i.tx_bps) }}</td>
                                 <td v-if="internet && canOperate" class="whitespace-nowrap text-right">
+                                    <button v-if="qos && i.name !== wan" type="button" class="rounded p-1 text-muted hover:bg-hover hover:text-primary"
+                                        title="Limiter / prioriser cette interface" @click="inertia.get('/router', { device: router.id, tab: 'qos', new: `interface:${i.name}` }, { preserveState: false })"><Gauge class="size-4" /></button>
                                     <button v-if="!i.internet" type="button" class="rounded p-1 text-muted hover:bg-hover hover:text-primary"
                                         title="Définir comme liaison Internet (manuelle)" @click="openLink(i, true)"><Globe class="size-4" /></button>
                                     <button v-else-if="i.internet.mode === 'manual'" type="button" class="rounded p-1 text-muted hover:bg-hover hover:text-bad"
@@ -535,6 +543,9 @@ watch([addrForm, routeForm, leaseForm, detectForm], () => { if (flow.state.value
                         :text="leaseItems.length ? 'Aucun bail ne correspond aux filtres.' : 'Les baux sont lus sur les serveurs DHCP du routeur à chaque collecte.'" />
                 </div>
             </template>
+            <!-- ============================================================ bande passante -->
+            <QosPanel v-else-if="tab === 'qos'" :router="router" :qos="qos" :interfaces="interfaces" :can-operate="canOperate"
+                :initial="qosNew" @editing="qosEditing = $event" />
         </Card>
     </div>
 

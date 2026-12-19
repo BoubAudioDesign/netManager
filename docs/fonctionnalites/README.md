@@ -13,6 +13,7 @@ Une page par domaine. Chaque page décrit ce que fait la fonction, où la trouve
 | Authentification réseau (VLAN par MAC, RADIUS) | [acces-radius.md](acces-radius.md) |
 | Pare-feu | [pare-feu.md](pare-feu.md) |
 | Routeur : interfaces, adresses IP, routes | [routeur.md](routeur.md) |
+| Bande passante : limites et priorités (MikroTik) | [bande-passante.md](bande-passante.md) |
 | Groupes et droits | [groupes-droits.md](groupes-droits.md) |
 | Supervision et journal | [supervision-journal.md](supervision-journal.md) |
 | Trafic : sondage, historique, liaisons, jauges | [trafic.md](trafic.md) |

@@ -33,7 +33,7 @@ Le panneau d'un port (chapitre 4) affiche aussi ses jauges, avec un bouton **His
 
 ## L'historique
 
-- Choisissez la **période** au-dessus du graphique : 1 h, 6 h, 24 h, 7 j, 30 j ou 1 an.
+- Choisissez la **période** au-dessus du graphique : 1 h, 6 h, 24 h, 7 j, 30 j ou 1 an. Chaque graphique s'ouvre sur 1 h.
 - **Zoomer** :
   - avec la molette, ou avec le curseur sous le graphique (dans un widget du tableau de bord : Ctrl + molette) ;
   - faites glisser le graphique pour vous déplacer dans le temps ;

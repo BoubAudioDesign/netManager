@@ -43,7 +43,7 @@ const title = computed(() => (iface.value
                 <template v-if="!iface.oper_up"> · déconnecté</template>
             </p>
             <TrafficGauges :iface="iface" />
-            <TrafficHistory :key="interfaceId" class="mt-3" :interface-id="interfaceId" range="24h" />
+            <TrafficHistory :key="interfaceId" class="mt-3" :interface-id="interfaceId" />
         </template>
         <template v-if="!readonly" #footer>
             <Button v-if="iface && !readonly" :icon="PanelRight" @click="emit('device', iface.device_id)">Panneau de l'équipement</Button>

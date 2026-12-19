@@ -1,7 +1,7 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue';
-import { Head, router, useForm, usePage } from '@inertiajs/vue3';
-import { AlertTriangle, CheckCircle2, Eye, Layers, Loader2, Network, Plus, Rocket, Send, Server, Trash2 } from 'lucide-vue-next';
+import { Head, Link, router, useForm, usePage } from '@inertiajs/vue3';
+import { AlertTriangle, CheckCircle2, Eye, Layers, Loader2, Network, Plus, RefreshCw, Rocket, Send, Server, Trash2, Wifi } from 'lucide-vue-next';
 import Card from '../../Components/ui/Card.vue';
 import Button from '../../Components/ui/Button.vue';
 import Modal from '../../Components/ui/Modal.vue';
@@ -14,6 +14,8 @@ import OrderReset from '../../Components/ui/OrderReset.vue';
 import SortTh from '../../Components/ui/SortTh.vue';
 import { useSort } from '../../lib/useSort';
 import ChangeList from '../../Components/ChangeList.vue';
+import ClientDrawer from '../../Components/ClientDrawer.vue';
+import { ago, portNumber } from '../../lib/format';
 import { errorMessage, http, pollJob } from '../../lib/api';
 import { useJobFlow, useSkipPreview } from '../../lib/useJobFlow';
 import { toastError, toastSuccess } from '../../lib/toasts';
@@ -36,8 +38,34 @@ const tab = ref('general');
 const form = useForm({ vid: null, name: '', description: '', color: COLORS[0], propagate: true });
 const tabs = computed(() => [
     { key: 'general', label: 'Général' },
-    ...(editing.value ? [{ key: 'network', label: 'Réseau & DHCP' }, { key: 'deploy', label: 'Déploiement' }] : []),
+    ...(editing.value ? [{ key: 'network', label: 'Réseau & DHCP' }] : []),
+    // serveur DHCP actif sur l'interface du VLAN : baux en cours
+    ...(editing.value?.l3?.dhcp?.enabled ? [{ key: 'leases', label: leases.data && leases.id === editing.value.id ? `Baux DHCP (${leases.data.items.length})` : 'Baux DHCP' }] : []),
+    ...(editing.value ? [{ key: 'deploy', label: 'Déploiement' }] : []),
 ]);
+
+// ------------------------------------------------------------ baux DHCP actifs (lus à la dernière collecte du routeur)
+const leases = reactive({ id: null, data: null, loading: false, error: null });
+const leaseClient = ref(null); // fiche détail du client (panneau par-dessus la fiche VLAN)
+async function loadLeases() {
+    const id = editing.value?.id;
+    if (!id) return;
+    leases.loading = true;
+    leases.error = null;
+    try {
+        const { data } = await http.get(`/vlans/${id}/leases`);
+        if (editing.value?.id === id) Object.assign(leases, { id, data });
+    } catch (e) {
+        leases.error = errorMessage(e);
+    } finally {
+        leases.loading = false;
+    }
+}
+watch(() => [tab.value, editingId.value, showForm.value], () => {
+    if (!showForm.value) leases.id = null; // fiche rouverte : baux relus
+    else if (tab.value === 'leases' && leases.id !== editingId.value) loadLeases();
+});
+const leasePort = (c) => (c.connection === 'wifi' ? c.ssid : c.interface_name ? portNumber(c.interface_name) : null);
 
 function openForm(v = null, startTab = 'general') {
     editingId.value = v?.id ?? null;
@@ -287,6 +315,8 @@ const STATUS = { previewing: ['gray', 'Prévisualisation…'], preview: ['blue',
                     : 'Renseigner la passerelle pour créer l\'interface VLAN, l\'adresse et, au besoin, le serveur DHCP sur le routeur. Laisser vide pour un VLAN de niveau 2 seulement.'">
                 <Server class="size-3.5 shrink-0" />
                 <span v-if="editing.l3">Lu sur {{ routerName(editing.l3_device_id) }} · <b class="nm-mono">{{ editing.l3.interface }}</b></span>
+                <Link v-if="editing.l3 && editing.id && canOperate" :href="`/router?device=${editing.l3_device_id}&tab=qos&new=vlan:${editing.id}`"
+                    class="ml-auto text-primary hover:underline" title="Limite de débit ou priorité du VLAN sur le routeur">Limiter / prioriser…</Link>
                 <span v-else>Pas encore d'interface routée</span>
             </p>
             <div class="grid gap-4 sm:grid-cols-2">
@@ -318,6 +348,55 @@ const STATUS = { previewing: ['gray', 'Prévisualisation…'], preview: ['blue',
             </fieldset>
             <div class="flex justify-end"><Button variant="primary" :icon="Rocket" @click="tab = 'deploy'"
                 title="Routage : les VLAN d'un même routeur se joignent par leurs routes connectées, aucune route statique n'est nécessaire. Le filtrage entre VLAN se fait avec les zones du pare-feu (onglet Déploiement).">Continuer vers le déploiement</Button></div>
+        </div>
+
+        <!-- Baux DHCP -->
+        <div v-if="editing" v-show="tab === 'leases'" class="space-y-3">
+            <div class="flex items-center gap-2 text-xs text-muted">
+                <Server class="size-3.5 shrink-0" />
+                <span v-if="leases.data">
+                    Baux actifs des serveurs <b class="nm-mono">{{ leases.data.servers.map((s) => s.name).join(', ') || '—' }}</b>
+                    sur {{ leases.data.router?.name }} · <span class="nm-mono">{{ leases.data.interface }}</span>
+                    <template v-if="leases.data.read_at"> · lus {{ ago(leases.data.read_at) }}</template>
+                </span>
+                <span v-else-if="leases.loading">Chargement…</span>
+                <div class="flex-1" />
+                <Button size="sm" :icon="leases.loading ? Loader2 : RefreshCw" :disabled="leases.loading" title="Relire la dernière collecte du routeur" @click="loadLeases">Actualiser</Button>
+            </div>
+            <p v-if="leases.error" class="text-sm text-bad">{{ leases.error }}</p>
+            <p v-if="leases.data?.truncated" class="text-xs text-warn">Liste du routeur tronquée : certains baux peuvent manquer.</p>
+            <div v-if="leases.data?.items.length" class="max-h-[55vh] overflow-auto rounded-lg border border-line">
+                <table class="nm-table">
+                    <thead><tr><th>Adresse IP</th><th>Appareil</th><th>MAC</th><th>Connecté à</th><th>Bail</th><th /></tr></thead>
+                    <tbody>
+                        <tr v-for="l in leases.data.items" :key="l.mac || l.address" :class="[l.client && 'clickable', l.client && !l.client.online && 'opacity-60']"
+                            :title="l.client ? 'Fiche détail du client' : 'Appareil pas encore vu dans la liste des clients'" @click="l.client && (leaseClient = l.client.id)">
+                            <td class="nm-mono">{{ l.address }}</td>
+                            <td>
+                                <span class="font-medium">{{ l.name || 'Inconnu' }}</span>
+                                <span v-if="l.host && l.host !== l.name" class="block text-xs text-muted">{{ l.host }}</span>
+                            </td>
+                            <td class="nm-mono text-xs">{{ l.mac }}</td>
+                            <td @click.stop>
+                                <template v-if="l.client?.device">
+                                    <a :href="`/devices/${l.client.device.id}`" class="hover:text-primary">{{ l.client.device.name }}</a>
+                                    <span class="text-muted" :title="l.client.interface_name"> · <Wifi v-if="l.client.connection === 'wifi'" class="inline size-3" /> {{ leasePort(l.client) }}</span>
+                                    <span v-if="l.client.via_uplink" class="block text-xs text-muted">derrière un port montant</span>
+                                </template>
+                                <span v-else class="text-muted">—</span>
+                            </td>
+                            <td class="text-xs">
+                                <Badge v-if="l.static" tone="blue">Statique</Badge>
+                                <span v-else class="text-muted" :title="l.last_seen ? `Vu il y a ${l.last_seen}` : ''">expire dans {{ l.expires_after || '—' }}</span>
+                            </td>
+                            <td class="text-right" @click.stop>
+                                <button v-if="l.client" type="button" class="text-muted hover:text-primary" title="Fiche détail du client" @click="leaseClient = l.client.id"><Eye class="size-4" /></button>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+            <EmptyState v-else-if="leases.data && !leases.loading" :icon="Server" title="Aucun bail actif" text="Aucun appareil n'a d'adresse attribuée par ce serveur DHCP à la dernière collecte du routeur." />
         </div>
 
         <!-- Déploiement -->
@@ -429,4 +508,5 @@ const STATUS = { previewing: ['gray', 'Prévisualisation…'], preview: ['blue',
             <Button v-else variant="primary" :disabled="!flow.changes.value.length" :loading="flow.state.value === 'applying'" @click="flow.apply()">Appliquer</Button>
         </template>
     </Modal>
+    <ClientDrawer stacked :client-key="leaseClient" @close="leaseClient = null" />
 </template>

@@ -284,6 +284,8 @@ defineExpose({ name, reload: load });
                     <span v-if="dhcp.status && dhcp.status !== 'bound'" class="text-xs text-muted">· {{ dhcp.status }}</span>
                     <Link v-if="canOperate && dhcp.static === false && data.mac" :href="`/router?tab=leases&reserve=${encodeURIComponent(data.mac)}`"
                         class="ml-1 text-xs text-primary hover:underline" title="Bail statique : l'appareil gardera cette adresse">Réserver cette adresse</Link>
+                    <Link v-if="canOperate && data.mac && c?.ip" :href="`/router?tab=qos&new=client:${encodeURIComponent(data.mac)}`"
+                        class="block text-xs text-primary hover:underline" title="Limite de débit ou priorité de ce client sur le routeur">Limiter / prioriser…</Link>
                 </div>
                 <div v-if="dhcp.server"><div class="nm-label">Serveur</div>{{ dhcp.server }}</div>
                 <div v-if="dhcp.expires_after"><div class="nm-label">Expire dans</div>{{ rosUptime(dhcp.expires_after) }}</div>

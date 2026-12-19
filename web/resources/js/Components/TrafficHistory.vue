@@ -22,7 +22,7 @@ const props = defineProps({
     interfaceId: { type: Number, required: true },
     invert: Boolean, // sens inversés (liaison mesurée côté distant)
     labels: { type: Array, default: () => ['Entrant', 'Sortant'] },
-    range: { type: String, default: '24h' },
+    range: { type: String, default: '1h' },
     height: { type: String, default: 'h-64' },
     compact: Boolean, // widget : pas de curseur de zoom, molette avec Ctrl
 });
@@ -36,6 +36,7 @@ let chart = null;
 let observer = null;
 let timer = null;
 let zoomTimer = null;
+let pointer = null; // [x, y] de la souris sur le graphique, null hors du graphique
 let seq = 0;
 
 const span = computed(() => RANGES.find((r) => r[0] === rangeKey.value)?.[1] ?? 86400);
@@ -118,6 +119,8 @@ function render() {
             peak('Pic ' + props.labels[1].toLowerCase(), mOut, token('traffic-out-peak')),
         ],
     }, { notMerge: true });
+    // rechargement sous la souris : repère replacé à sa position (sinon il reste sur l'ancienne heure, décalé)
+    if (pointer) chart.dispatchAction({ type: 'showTip', x: pointer[0], y: pointer[1] });
 }
 
 // zoom : fenêtre visible rechargée plus finement quand elle est nettement plus étroite que les données affichées
@@ -138,12 +141,15 @@ function onZoom() {
 onMounted(() => {
     chart = echarts.init(el.value);
     chart.on('datazoom', onZoom);
+    // position de la souris sur le graphique : la période glissante n'est pas avancée pendant le survol
+    chart.getZr().on('mousemove', (e) => (pointer = [e.offsetX, e.offsetY]));
+    chart.getZr().on('globalout', () => (pointer = null));
     observer = new ResizeObserver(() => chart?.resize());
     observer.observe(el.value);
     load();
     // période glissante : mise à jour toutes les 30 s (sauf zoom figé)
     timer = setInterval(() => {
-        if (!zoom.value && document.visibilityState === 'visible') load();
+        if (!zoom.value && !pointer && document.visibilityState === 'visible') load();
     }, 30000);
 });
 onBeforeUnmount(() => {

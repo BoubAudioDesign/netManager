@@ -193,11 +193,27 @@ def _inject_snmp(ctx: Context, ops: list[dict]) -> list[dict]:
 
 
 def _inject_manager(ctx: Context, ops: list[dict]) -> list[dict]:
-    """Adresse du serveur netManager pour les routes (garde-fou : une route ne doit pas en détourner l'accès)."""
-    if not any(op.get("op") in ("route.set", "route.remove") for op in ops):
+    """Adresse du serveur netManager pour les routes (garde-fou : une route ne doit pas en détourner l'accès) et les
+    files de bande passante (garde-fou : le serveur ne doit pas être bridé au point de ne plus gérer le routeur)."""
+    kinds = ("route.set", "route.remove", "qos.policy.set")
+    if not any(op.get("op") in kinds for op in ops):
         return ops
     manager = ctx.db.setting("snmp_trap_host") or ctx.db.setting("radius_server_ip")
-    return [{**op, "manager": manager} if op.get("op") in ("route.set", "route.remove") else op for op in ops]
+    return [{**op, "manager": manager} if op.get("op") in kinds else op for op in ops]
+
+
+# opérations du routeur (page Routeur) : export complet de la configuration avant toute écriture
+BACKUP_OPS = ("qos.", "internet.", "ip.address.", "route.", "dhcp.lease.")
+
+
+def backup_before(ctx: Context, job: dict, device: dict, plugin: DevicePlugin) -> int:
+    """Sauvegarde préalable (export complet conservé dans netManager) ; sans sauvegarde, rien n'est modifié."""
+    progress.step("Sauvegarde de la configuration avant modification")
+    try:
+        saved = store_export(ctx, device, plugin.export_config(), job.get("user_id"))
+    except Exception as exc:  # noqa: BLE001 - toute erreur d'export bloque l'écriture
+        raise JobError(f"Sauvegarde préalable impossible ({exc}) : aucune modification faite") from exc
+    return int(saved["export_id"])
 
 
 def handle_apply(ctx: Context, job: dict, payload: dict, device: dict | None) -> dict:
@@ -210,6 +226,9 @@ def handle_apply(ctx: Context, job: dict, payload: dict, device: dict | None) ->
     # nom de port en dernier : sur MikroTik il renomme l'interface, les autres opérations visent encore l'ancien nom
     ops = sorted(ops, key=lambda o: o.get("op") == "port.set_description")
     with open_plugin(ctx, device) as plugin:
+        backup_id = None
+        if not dry_run and any(str(op.get("op", "")).startswith(BACKUP_OPS) for op in ops):
+            backup_id = backup_before(ctx, job, device, plugin)
         try:
             result = plugin.apply(ops, dry_run=dry_run)
         except PluginError as exc:
@@ -218,6 +237,8 @@ def handle_apply(ctx: Context, job: dict, payload: dict, device: dict | None) ->
             raise JobError(str(exc), {"guardrail": True} if isinstance(exc, GuardrailError) else None) from exc
         out = result.to_dict()
         out["dry_run"] = dry_run
+        if backup_id:
+            out["backup_id"] = backup_id
         if result.error:
             raise JobError(result.error + (" (modifications annulées)" if result.rolled_back else ""), out)
         if not dry_run and any(op.get("op") == "snmp.configure" for op in ops):

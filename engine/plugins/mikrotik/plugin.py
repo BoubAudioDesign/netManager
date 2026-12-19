@@ -25,6 +25,7 @@ from .firewall import Firewall
 from .l3 import VlanL3
 from .nat import Nat
 from .internet import Internet, InternetWriter
+from .qos import Qos, QosWriter
 from .routing import Routing, RoutingWriter
 from .client import LibrouterosClient, RosClient
 from .drivers import BaseDriver, BridgeDriver, Crs1xxDriver
@@ -32,7 +33,7 @@ from .upgrade import RouterOsFirmware, arch_of, extra_packages
 from .util import guess_role, is_crs1xx, parse_uptime, ros_bool, safe, split_list, to_int
 
 # pare-feu / NAT : une propriété vidée (adresse, port, interface…) s'efface par `unset` ; le commentaire accepte le vide
-UNSET_PATHS = ("/ip/firewall/", "/ip/route")
+UNSET_PATHS = ("/ip/firewall/", "/ip/route", "/queue/simple")
 KEEP_EMPTY = {"comment", "log-prefix"}
 READONLY_KEYS = {".id", ".nextid", "dynamic", "invalid", "running", "current-tagged", "current-untagged",
                  "next-run", "run-count", "owner", "default"}
@@ -262,6 +263,10 @@ class MikrotikPlugin(RouterOsFirmware, DevicePlugin):
         internet = safe(lambda: Internet(self).state(), None)
         if internet is not None:
             state.facts.extra["internet"] = internet
+        # bande passante : files simples et arbre de files (politiques de netManager comprises)
+        qos = safe(lambda: Qos(self).state(), None)
+        if qos is not None:
+            state.facts.extra["qos"] = qos
         capsman = Capsman(self)
         if capsman.enabled():
             state.capsman = True
@@ -307,6 +312,9 @@ class MikrotikPlugin(RouterOsFirmware, DevicePlugin):
             "dhcp.lease.remove": lambda op: RoutingWriter(self).op_lease_remove(op),
             "internet.detect.set": lambda op: InternetWriter(self).op_detect_set(op),
             "internet.link.set": lambda op: InternetWriter(self).op_link_set(op),
+            "qos.policy.set": lambda op: QosWriter(self).op_policy_set(op),
+            "qos.policy.remove": lambda op: QosWriter(self).op_policy_remove(op),
+            "qos.capacity.set": lambda op: QosWriter(self).op_capacity_set(op),
         }
 
     @staticmethod

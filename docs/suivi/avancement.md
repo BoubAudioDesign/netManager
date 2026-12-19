@@ -1,13 +1,13 @@
 # Avancement
 
-Point d'avancement. Mis à jour : 2026-12-16. Version : **0.2.12151** (`VERSION`), publiée le 15/12.
+Point d'avancement. Mis à jour : 2026-12-19. Version : **0.2.12191** (`VERSION`), publiée le 19/12.
 
 ## Synthèse
 
 | Phase | État |
 |---|---|
 | 0 à 6 — socle, découverte, lecture, écriture switching, VLAN par MAC, wifi | ✅ réalisées |
-| 7 — routeur | 🟠 pare-feu, NAT, listes d'adresses, VLAN L3 / DHCP faits, adresses IP, routes statiques, baux DHCP statiques et liaisons Internet (page Routeur) faits ; DNS, QoS, restauration du pare-feu à venir |
+| 7 — routeur | 🟠 pare-feu, NAT, listes d'adresses, VLAN L3 / DHCP faits, adresses IP, routes statiques, baux DHCP statiques et liaisons Internet (page Routeur) faits, bande passante (files simples) faite ; DNS, reprise des files faites à la main, restauration du pare-feu à venir |
 | 8 — finalisation | ⬜ à venir |
 | Hors plan | ✅ firmware, trafic historisé, tableaux de bord partagés et écran de contrôle public |
 
@@ -63,6 +63,10 @@ En chiffres : 5 plug-ins (`mikrotik`, `comware`, `procurve`, `netgear`, `snmp`) 
 
 ### Routeur
 - **15/12 (non publié)** : page Routeur en onglets *Interfaces*, *Adresses IP* et *Routes* (lecture seule) ; choix du routeur ; VLAN de chaque adresse, adresse d'accès de netManager, route par défaut, filtres par table, origine et état ([fonctionnalité](../fonctionnalites/routeur.md)). Déployée sur le serveur de test le 15/12.
+- **19/12 (non publié)** : bande passante MikroTik : limites et priorités par client, groupe, VLAN ou interface (files simples `nm-qos-<id>`, exclusion du fasttrack, capacité Internet facultative), onglet *Bande passante* de la page Routeur ([fonctionnalité](../fonctionnalites/bande-passante.md)). Sauvegarde complète automatique avant toute écriture sur un routeur.
+- **19/12 (non publié)** : fiche VLAN : onglet *Baux DHCP* (baux actifs, port du client, lien vers sa fiche) quand un serveur DHCP est actif ([fonctionnalité](../fonctionnalites/vlans.md)).
+- **19/12 (non publié)** : liste des clients : pour un client filaire, mini-graphique de débit de la dernière heure et débit actuel, mesurés sur le port du switch ; clic → historique du port ([fonctionnalité](../fonctionnalites/clients.md)).
+- **19/12 (non publié)** : correction des clients filaires affichés par intermittence sur le port montant de SW-WiFi au lieu de leur port réel (port en authentification MAC menant à un équipement adopté : désormais traité comme montant) ([fonctionnalité](../fonctionnalites/clients.md)).
 - **16/12 (non publié)** : correction des clients wifi qui disparaissaient par intermittence (environ 5 min toutes les 15 min) : leur présence suit désormais la relecture du contrôleur CAPsMAN et non la collecte de la borne ([fonctionnalité](../fonctionnalites/clients.md)).
 - **15/12 (non publié)** : liaisons Internet (liste WAN) en mode manuel ou automatique, commutateur de la détection Internet de RouterOS, pastille sur les ports concernés ([fonctionnalité](../fonctionnalites/routeur.md)). Fait suite à la coupure du web derrière GW-BAD-1 (VLAN internes classés WAN par la détection).
 - **15/12 (non publié)** : ajout, modification et suppression des adresses IP et des routes statiques, prévisualisés, avec garde-fous (adresse d'accès de netManager, route par défaut, route vers le serveur netManager) ; le routeur reste maître ([décision 0012](../decisions/0012-adresses-et-routes-routeur-maitre.md)). Validé sur MainGW : commentaire d'une route statique modifié puis rétabli (relecture de fin de tâche en 2 s) ; garde-fous vérifiés en prévisualisation (route par défaut, adresse d'accès, route couvrant le serveur).
@@ -107,7 +111,7 @@ En chiffres : 5 plug-ins (`mikrotik`, `comware`, `procurve`, `netgear`, `snmp`) 
 ## En cours
 - **Guide utilisateur** : chapitres 0 à 16 rédigés ([docs/utilisateur](../utilisateur/README.md)), PDF régénéré en 0.2.12151. Reste les captures d'écran signalées dans chaque chapitre.
 - **Mesure de la lenteur des applications** : les temps (planification, envoi, vérification, enregistrement, synchronisation) sont enregistrés. Reste à mesurer sur la prochaine application réelle pour savoir si l'enregistrement ou la synchronisation dominent.
-- **Phase 7 (routeur)** : DNS local, QoS ; écriture des adresses et routes à vérifier à l'écran (fenêtres, confirmation renforcée) ; restauration d'une sauvegarde du pare-feu (priorité basse). Voir [feuille-de-route](feuille-de-route.md).
+- **Phase 7 (routeur)** : DNS local ; bande passante à vérifier à l'écran ; reprise des files faites à la main ; écriture des adresses et routes à vérifier à l'écran (fenêtres, confirmation renforcée) ; restauration d'une sauvegarde du pare-feu (priorité basse). Voir [feuille-de-route](feuille-de-route.md).
 
 ## Points ouverts
 - À vérifier à l'écran (livré le 15/12, contrôlé côté serveur mais pas dans un navigateur) : page publique ajustée à la hauteur d'un écran HD et lisibilité, touche Échap, bouton Copier en HTTP, couleurs des graphiques, bordures de VLAN.

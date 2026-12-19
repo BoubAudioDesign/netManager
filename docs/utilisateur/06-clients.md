@@ -8,6 +8,8 @@ La page **Clients** liste tous les appareils vus sur le réseau, filaires et Wi-
 
 Pour chaque appareil : adresse IP, adresse MAC, port ou SSID, VLAN, signal et débit pour le Wi-Fi.
 
+Pour un appareil filaire branché sur un switch géré, les colonnes **Signal** et **Débit** montrent le trafic mesuré sur son port : un petit graphique de la dernière heure (vert : reçu par l'appareil, bleu : envoyé, comme dans l'historique du port) et le débit actuel. Cliquez sur le graphique pour ouvrir l'historique du port. Si plusieurs appareils partagent le port (téléphone IP et PC, par exemple), l'infobulle le signale : la mesure est celle du port entier. Un appareil vu seulement derrière un port montant n'a pas de mesure.
+
 - **Onglets** : Tous, Wifi, Filaires.
 - **Recherche**, filtre **En ligne uniquement**, filtre par **groupe**.
 - Sans filtre de groupe, la liste est découpée en sections : un groupe par section, puis **Sans groupe** (déclarés sans groupe) et **Non déclarés**.

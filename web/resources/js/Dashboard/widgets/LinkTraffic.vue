@@ -24,7 +24,7 @@ const labels = computed(() => directionLabels(link.value?.kind));
         <template v-if="link">
             <TrafficGauges :iface="live[link.interface_id] || link.interface" :invert="link.invert" :labels="labels" size="sm"
                 :capacity-in="link.capacity_in_mbps" :capacity-out="link.capacity_out_mbps" />
-            <TrafficHistory class="mt-2" :interface-id="link.interface_id" :invert="link.invert" :labels="labels" range="6h" height="h-40" compact />
+            <TrafficHistory class="mt-2" :interface-id="link.interface_id" :invert="link.invert" :labels="labels" height="h-40" compact />
         </template>
         <EmptyState v-else-if="catalog" title="Liaison introuvable" text="Elle a été retirée de la page Trafic : choisissez-en une autre (roue dentée en mode Personnaliser)." />
         <div v-else class="py-8 text-center text-xs text-muted">Chargement…</div>

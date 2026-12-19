@@ -38,7 +38,8 @@ const clock = setInterval(() => (now.value = new Date()), 1000);
 onBeforeUnmount(() => clearInterval(clock));
 const time = computed(() => now.value.toLocaleString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', second: '2-digit' }));
 // ajusté à l'écran : toute la disposition tient dans la hauteur de la fenêtre, sans défilement (réduction par
-// `zoom`, recalculée au chargement des données et au redimensionnement) ; ?fit=0 pour garder la taille normale
+// `transform: scale`, largeur compensée, recalculée au chargement des données et au redimensionnement) ; ?fit=0 pour
+// garder la taille normale. Pas de `zoom` CSS : les graphiques (ECharts) y placent mal le repère sous la souris.
 const fitEnabled = query.get('fit') !== '0';
 const root = ref(null);
 const scale = ref(1);
@@ -52,9 +53,9 @@ async function fit(reset = false) {
         // la réduction élargit la mise en page, donc change sa hauteur : quelques itérations convergent
         for (let k = 0; k < 6; k++) {
             await nextTick();
-            // hauteur de la page en pixels de l'écran (zoom appliqué), quelle que soit la version du navigateur
-            const h = document.documentElement.scrollHeight;
-            const next = Math.max(0.3, Math.min(1, (scale.value * window.innerHeight) / h));
+            // hauteur de la mise en page avant réduction (une transformation ne change pas la mise en page)
+            const h = root.value.offsetHeight;
+            const next = Math.max(0.3, Math.min(1, window.innerHeight / h));
             if (Math.abs(next - scale.value) < 0.004) break;
             scale.value = Math.floor(next * 1000) / 1000;
         }
@@ -87,7 +88,7 @@ const fullscreen = () => (document.fullscreenElement ? document.exitFullscreen()
 
 <template>
     <Head :title="name" />
-    <div ref="root" :class="['bg-bg p-4', !fitEnabled && 'min-h-screen']" :style="fitEnabled ? { zoom: scale } : undefined">
+    <div ref="root" :class="['bg-bg p-4', !fitEnabled && 'min-h-screen']" :style="fitEnabled ? { transform: `scale(${scale})`, transformOrigin: '0 0', width: `${100 / scale}%` } : undefined">
         <header class="mb-4 flex items-center gap-3">
             <h1 class="text-lg font-semibold">{{ name }}</h1>
             <span class="ml-auto text-sm tabular-nums text-muted">{{ time }}</span>

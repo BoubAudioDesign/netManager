@@ -1,8 +1,8 @@
 # Routeur : interfaces, liaisons Internet, adresses IP, routes et baux DHCP
 
-Pour les administrateurs du réseau et les développeurs. Mis à jour : 2026-12-15.
+Pour les administrateurs du réseau et les développeurs. Mis à jour : 2026-12-19.
 
-Pages voisines : [VLAN (L3, DHCP)](vlans.md), [Pare-feu](pare-feu.md), [Trafic](trafic.md).
+Pages voisines : [Bande passante](bande-passante.md), [VLAN (L3, DHCP)](vlans.md), [Pare-feu](pare-feu.md), [Trafic](trafic.md).
 
 ## Ce que fait la fonction
 - **Choix du routeur** : routeur principal par défaut. Une liste apparaît quand plusieurs routeurs sont gérés (rôle `router`), par exemple un routeur isolé.
@@ -47,6 +47,8 @@ Pages voisines : [VLAN (L3, DHCP)](vlans.md), [Pare-feu](pare-feu.md), [Trafic](
     - Depuis la **fiche d'un client** dont le bail est dynamique, *Réserver cette adresse* ouvre cette fenêtre, pré-remplie, sur le routeur qui porte le bail.
     - Une nouvelle adresse est prise par l'appareil au renouvellement de son bail.
   - Chaque modification est **prévisualisée** (commandes envoyées), puis appliquée. Le routeur est relu à la fin.
+- **Onglet Bande passante** : limites et priorités par client, groupe, VLAN ou interface. Voir [bande-passante.md](bande-passante.md).
+- **Sauvegarde préalable** : avant chaque modification du routeur (liaisons, adresses, routes, baux, bande passante), un export complet de la configuration est enregistré ; si l'export échoue, rien n'est modifié.
 - **Relire le routeur** (opérateurs) : lance une collecte immédiate. Sinon, les données suivent la collecte périodique ; la date de la dernière lecture est affichée dans l'en-tête.
 
 ## Où

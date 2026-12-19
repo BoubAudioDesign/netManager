@@ -7,6 +7,7 @@ Pour les administrateurs réseau. Mis à jour : 2026-12-09. Le routeur MikroTik 
 - **Propager** un VLAN aux équipements de la topologie, de façon sélective : on choisit les ports ou les équipements, et la propagation suit les liens (trunk) entre les équipements.
 - **Nommage cohérent** : le même nom sur le routeur et les switches. Le nom est repris de la bonne source à la synchronisation (ex. VLAN 8 = « Vlan domotique », et non le nom d'un service Wi-Fi).
 - **Routeur MikroTik (L3)** : interface `vlan<vid>-<nom>`, pool DHCP `nm-vlan<vid>`, serveur `dhcp-vlan<vid>`, options DHCP et DNS.
+- **Onglet Baux DHCP** (fiche d'un VLAN dont le serveur DHCP est actif) : baux `bound` des serveurs DHCP de l'interface du VLAN, lus dans `devices.facts.ip` du routeur maître (dernière collecte), via `GET /vlans/{vlan}/leases` (`VlanController::leases`). Chaque bail est complété par le client connu (équipement, port ou SSID, port montant) et le nom de l'appareil (`App\Support\LeaseNames`, partagé avec la page Routeur) ; un clic ouvre la fiche détail du client (panneau par-dessus la fiche VLAN, `Drawer` `stacked`).
 - **Zone de pare-feu** : affectation du VLAN à une zone (voir [pare-feu](pare-feu.md)).
 
 ## Plan avant application

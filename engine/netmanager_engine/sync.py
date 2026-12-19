@@ -877,7 +877,9 @@ def store_state(db: Database, device: dict[str, Any], state: DeviceState, now: d
             continue
         # port montant : on ne retient la MAC que s'il mène à un équipement non adopté / inconnu (limite de ce que
         # netManager voit) ; vers un équipement adopté, c'est lui qui situera le client sur son port d'accès
-        via_uplink = m.interface in uplinks and m.interface not in mac_auth_ports
+        # … sauf s'il mène à un équipement adopté : c'est alors un vrai port montant (SW-WiFi, CRS1xx en RouterOS 7 :
+        # VLAN par adresse MAC actif sur tous les ports, port montant compris)
+        via_uplink = m.interface in uplinks and (m.interface not in mac_auth_ports or m.interface in managed_ports)
         if via_uplink and m.interface in managed_ports:
             continue
         vlan = flat_client_vlan(flat, m.vlan)

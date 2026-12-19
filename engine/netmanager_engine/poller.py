@@ -28,6 +28,9 @@ from .sync import InfraMacs, clear_ports, flat_client_vlan, record_wired, root_p
 log = logging.getLogger("netmanager.poller")
 
 MTX_POE = "1.3.6.1.4.1.14988.1.1.15.1.1"  # MIKROTIK-MIB mtxrPOETable : .1 ifIndex, .3 état, .6 puissance (dW)
+# MIKROTIK-MIB, files d'attente (bande passante, décision 0013) : débit calculé entre deux sondages
+MTX_QSIMPLE = "1.3.6.1.4.1.14988.1.1.2.1.1"  # mtxrQueueSimpleTable : .2 nom, .8 octets descendants, .9 octets montants
+MTX_QTREE = "1.3.6.1.4.1.14988.1.1.2.2.1"  # mtxrQueueTreeTable : .2 nom, .7 octets (64 bits)
 MTX_POE_STATUS = {1: "disabled", 2: "waiting-for-load", 3: "powered-on", 4: "overload"}
 SNMP_PLUGINS = {"netgear", "snmp"}  # collectés en SNMP : le sondage rapide fonctionne sans configuration
 NAMES_TTL = 600
@@ -59,6 +62,7 @@ class Memory:
     ok_once: bool = False
     discover_at: float = 0.0  # collecte + découverte prévue après la connexion d'un port (0 : aucune)
     linked_up: set[str] = field(default_factory=set)  # ports connectés depuis la dernière découverte
+    queues: dict[str, tuple[int, int | None, float]] = field(default_factory=dict)  # "kind:nom" -> octets ↓, ↑, instant
 
 
 class Poller:
@@ -80,7 +84,7 @@ class Poller:
 
     def targets(self) -> list[dict[str, Any]]:
         return self.db.all(
-            "SELECT id, name, host, plugin, credential_id, snmp_state, status, poll_requested_at, isolated, poll_interval, "
+            "SELECT id, name, host, plugin, role, credential_id, snmp_state, status, poll_requested_at, isolated, poll_interval, "
             "JSON_EXTRACT(facts, '$.flat_vlan.vid') AS flat_vlan "
             "FROM devices WHERE adoption_state='managed' AND host IS NOT NULL "
             "AND (snmp_state IS NOT NULL OR plugin IN ('netgear','snmp')) "
@@ -158,6 +162,8 @@ class Poller:
         try:
             sess.connect()
             data = self.read(sess, mem)
+            if dev.get("plugin") == "mikrotik" and dev.get("role") == "router":
+                data["queues"] = self.read_queues(sess)
         except Exception as exc:  # noqa: BLE001
             self.failed(db, dev, mem, str(exc))
             return
@@ -189,6 +195,51 @@ class Poller:
             mem.fdb_at = now
             data["fdb"] = self.read_fdb(sess, mem)
         return data
+
+    @staticmethod
+    def read_queues(sess: PysnmpSession) -> dict[str, tuple[int, int | None]] | None:
+        """Compteurs des files simples et de l'arbre de files : {"simple:nom" | "tree:nom": (octets ↓, octets ↑)}."""
+        try:
+            out: dict[str, tuple[int, int | None]] = {}
+            names = sub(sess.walk(MTX_QSIMPLE + ".2"), MTX_QSIMPLE + ".2")
+            if names:
+                down = sub(sess.walk(MTX_QSIMPLE + ".8"), MTX_QSIMPLE + ".8")
+                up = sub(sess.walk(MTX_QSIMPLE + ".9"), MTX_QSIMPLE + ".9")
+                for k, n in names.items():
+                    if isinstance(down.get(k), int) and isinstance(up.get(k), int):
+                        out[f"simple:{text(n)}"] = (down[k], up[k])
+            names = sub(sess.walk(MTX_QTREE + ".2"), MTX_QTREE + ".2")
+            if names:
+                octets = sub(sess.walk(MTX_QTREE + ".7"), MTX_QTREE + ".7")
+                for k, n in names.items():
+                    if isinstance(octets.get(k), int):
+                        out[f"tree:{text(n)}"] = (octets[k], None)
+            return out
+        except Exception as exc:  # noqa: BLE001 - facultatif : le sondage des interfaces continue
+            log.debug("files d'attente illisibles en SNMP : %s", exc)
+            return None
+
+    def store_queues(self, db: Database, dev: dict[str, Any], mem: Memory, counters: dict, t: float, now: datetime) -> None:
+        """Débit des files (bit/s) entre deux sondages, gardé dans `qos_rates` (une ligne par file présente)."""
+        rows: list[tuple[Any, ...]] = []
+        for key, (down, up) in counters.items():
+            prev = mem.queues.get(key)
+            mem.queues[key] = (down, up, t)
+            if not prev or t <= prev[2] or down < prev[0] or (up is not None and prev[1] is not None and up < prev[1]):
+                continue  # premier relevé, ou compteur remis à zéro (file recréée, redémarrage)
+            dt = t - prev[2]
+            kind, name = key.split(":", 1)
+            rate_up = int((up - prev[1]) * 8 / dt) if up is not None and prev[1] is not None else None
+            rows.append((dev["id"], kind, name[:191], int((down - prev[0]) * 8 / dt), rate_up, now))
+        for key in [k for k in mem.queues if k not in counters]:
+            del mem.queues[key]
+        if rows:
+            db.run("INSERT INTO qos_rates (device_id, kind, name, rate_down, rate_up, updated_at) VALUES "
+                   + ",".join(["(%s,%s,%s,%s,%s,%s)"] * len(rows))
+                   + " ON DUPLICATE KEY UPDATE rate_down=VALUES(rate_down), rate_up=VALUES(rate_up), updated_at=VALUES(updated_at)",
+                   [v for r in rows for v in r])
+        # files disparues du routeur
+        db.run("DELETE FROM qos_rates WHERE device_id=%s AND updated_at < %s - INTERVAL 5 MINUTE", (dev["id"], now))
 
     def read_poe(self, sess: PysnmpSession, mem: Memory) -> dict[int, dict[str, Any]]:
         """{ifIndex: {status, power}} via POWER-ETHERNET-MIB (standard) ou la MIB MikroTik."""
@@ -282,6 +333,9 @@ class Poller:
             db.run("INSERT INTO interface_stats (interface_id, ts, rx_bps, tx_bps) VALUES "
                    + ",".join(["(%s,%s,%s,%s)"] * len(stats)), [v for iid, rxb, txb in stats for v in (iid, now, rxb, txb)])
 
+        if data.get("queues") is not None:
+            self.store_queues(db, dev, mem, data["queues"], t, now)
+
         if data["fdb"]:
             if not dev.get("isolated"):  # routeur isolé : clients de son réseau local ignorés
                 self.store_fdb(db, dev, mem, rows, data["fdb"], now)
@@ -334,7 +388,9 @@ class Poller:
             row = rows.get(name or "")
             if not row or not row["physical"] or infra.owner(mac):
                 continue
-            via_uplink = bool(row["is_uplink"]) and not row["mac_auth"]
+            # port en authentification MAC : chaque MAC est un device authentifié, sauf si le port mène à un
+            # équipement adopté (vrai port montant, même règle que sync)
+            via_uplink = bool(row["is_uplink"]) and (not row["mac_auth"] or name in managed_ports)
             if via_uplink and name in managed_ports:
                 continue
             # switch sans VLAN : VLAN du port amont (relevé à la collecte)

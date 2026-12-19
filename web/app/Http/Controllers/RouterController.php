@@ -2,13 +2,12 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\Client;
 use App\Models\Device;
-use App\Models\Endpoint;
 use App\Models\NetInterface;
 use App\Models\Vlan;
 use App\Support\InternetLinks;
 use App\Support\Jobs;
+use App\Support\LeaseNames;
 use App\Support\Presenter;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
@@ -55,42 +54,14 @@ class RouterController extends Controller
             // liaisons Internet : liste WAN et détection automatique (null : pas encore lues)
             'internet' => $router ? ($router->facts['internet'] ?? null) : null,
             'dhcpServers' => $ip['dhcp_servers'] ?? [],
-            'leaseNames' => $this->leaseNames($ip['leases']['items'] ?? []),
+            'leaseNames' => LeaseNames::of($ip['leases']['items'] ?? []),
             // réservation demandée depuis la fiche d'un client (?tab=leases&reserve=<MAC>)
             'reserve' => $reserve ?: null,
             // interfaces VLAN routées par ce routeur : leur adresse se gère depuis la page VLAN
             'vlanInterfaces' => $router ? $this->vlanInterfaces($router) : (object) [],
-        ]);
-    }
-
-    /**
-     * Nom des appareils des baux : appareil déclaré (authentification réseau), sinon alias ou nom d'hôte du client.
-     *
-     * @return array<string, string> MAC → nom
-     */
-    private function leaseNames(array $leases): array
-    {
-        $macs = array_values(array_unique(array_filter(array_column($leases, 'mac'))));
-        if (! $macs) {
-            return [];
-        }
-        $out = [];
-        foreach (Client::whereIn('mac', $macs)->get(['mac', 'alias', 'hostname']) as $c) {
-            if ($name = $c->alias ?: $c->hostname) {
-                $out[$c->mac] = $name;
-            }
-        }
-        $byNorm = [];
-        foreach ($macs as $mac) {
-            $byNorm[Endpoint::normalizeMac($mac)] = $mac;
-        }
-        foreach (Endpoint::whereIn('mac_norm', array_keys($byNorm))->get(['mac_norm', 'name']) as $e) {
-            if ($e->name && isset($byNorm[$e->mac_norm])) {
-                $out[$byNorm[$e->mac_norm]] = $e->name;
-            }
-        }
-
-        return $out;
+            // bande passante (décision 0013) : politiques, capacité, files du routeur ; ?tab=qos&new=<type>:<cible>
+            'qosNew' => $request->query('new') ?: null,
+        ] + QosController::props($router));
     }
 
     /** @return array<string, array{id: int, vid: int, name: string, color: ?string}> */

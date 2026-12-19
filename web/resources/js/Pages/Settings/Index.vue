@@ -500,6 +500,8 @@ function deleteUser(u) {
             </div>
         </form>
         <template #footer>
+            <a v-if="groupEditing" :href="`/router?tab=qos&new=group:${groupEditing.id}`" class="mr-auto self-center text-sm text-primary hover:underline"
+                title="Limite de débit ou priorité partagée par les appareils du groupe, sur le routeur">Limiter / prioriser…</a>
             <Button @click="groupModal = false">Annuler</Button>
             <Button type="submit" form="group-form" variant="primary" :loading="grp.processing">Enregistrer</Button>
         </template>

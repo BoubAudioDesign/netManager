@@ -6,12 +6,13 @@ La page **Routeur** présente le routeur principal (MikroTik) : ses interfaces, 
 
 ## Ce que montre la page
 
-La page a quatre onglets :
+La page a cinq onglets :
 
 - **Interfaces** : nom, type, état, débit, et l'interface WAN (celle de la route par défaut). Le numéro de port est affiché seul ; le nom complet est dans l'infobulle (chapitre 4). En tête de l'onglet, les **liaisons Internet** (voir plus bas).
 - **Adresses IP** : chaque adresse du routeur, avec son réseau et son interface. La colonne *VLAN* indique le VLAN de l'interface, avec un lien vers la page VLAN, où cette adresse se modifie (chapitre 7). L'origine indique si l'adresse est statique ou obtenue automatiquement (client DHCP du lien Internet, par exemple). Le badge *Accès netManager* marque l'adresse par laquelle netManager joint le routeur.
 - **Routes** : la table de routage. Pour chaque route : destination, passerelle, interface de sortie, distance, origine (statique, connectée, DHCP, VPN…) et état. Une route *inactive* a une passerelle injoignable, ou elle est remplacée par une route plus prioritaire. Le badge *Par défaut* marque la route vers Internet. Des filtres permettent de n'afficher que les routes actives ou celles d'une origine.
 - **Baux DHCP** : les adresses distribuées par le routeur, regroupées par serveur DHCP (un par VLAN en général). Un bail **dynamique** est attribué pour une durée limitée et peut changer. Un bail **statique** (réservé) garantit toujours la même adresse à l'appareil. Un clic sur le nom de l'appareil ouvre sa fiche.
+- **Bande passante** : limites de débit et priorités (voir plus bas).
 
 ### Liaisons Internet
 
@@ -56,6 +57,21 @@ Les données sont lues sur le routeur à chaque collecte ; la date de la derniè
 
 Les ports du routeur se gèrent comme ceux d'un switch (chapitre 4) : renommage, état, redémarrage.
 
+Avant chaque modification du routeur, netManager enregistre une **sauvegarde complète** de sa configuration (fiche de l'équipement, Sauvegardes). Si la sauvegarde échoue, rien n'est modifié.
+
+### Bande passante
+
+L'onglet **Bande passante** limite le débit Internet d'un appareil, d'un groupe, d'un VLAN ou d'une interface, ou lui donne la priorité. Seul le trafic vers et depuis Internet est concerné.
+
+- **Nouvelle politique** : choisir la cible, puis :
+  - la limite descendante ↓ (téléchargement) et montante ↑ (envoi), en Mbit/s. Laisser vide pour ne pas limiter ;
+  - la priorité : haute, normale ou basse.
+- Les liens **Limiter / prioriser…** ouvrent la même fenêtre, déjà remplie : fiche d'un client, fenêtre d'un VLAN, fenêtre d'un groupe (Paramètres), icône jauge d'une interface.
+- **Capacité Internet** (bouton en haut de l'onglet) : le débit réel de votre abonnement, un peu en dessous du débit annoncé. La **priorité** ne fonctionne que si la capacité est définie : quand la liaison est pleine, les appareils prioritaires sont servis d'abord (la téléphonie, par exemple).
+- La colonne **État** indique si la politique est en place sur le routeur. *À réappliquer* : le routeur ne correspond plus, souvent parce que l'adresse de l'appareil a changé. Ouvrez la politique et appliquez-la de nouveau. Réserver l'adresse de l'appareil (bail statique) évite ce cas.
+- Pour un groupe, la limite est **partagée** par tous ses appareils.
+- Les files de débit faites directement sur le routeur sont listées sous *Autres files du routeur*. Elles ne sont pas modifiées.
+
 ## Routeur isolé
 
 Un routeur qui fait du NAT vers un réseau distinct peut être **isolé** depuis sa fiche (chapitre 3). Il reste visible sur cette page, mais ce qui se trouve derrière lui n'est pas intégré.
@@ -66,6 +82,6 @@ Les règles du routeur se gèrent dans la page **Pare-feu** (chapitre 10).
 
 ## Limites
 
-Pas encore disponibles : DNS local, QoS. Les options avancées d'une route (vérification de la passerelle, adresse source préférée) ne se modifient pas depuis netManager. Voir la [feuille de route](../suivi/feuille-de-route.md).
+Pas encore disponibles : DNS local. Bande passante : routeur MikroTik seulement. Les options avancées d'une route (vérification de la passerelle, adresse source préférée) ne se modifient pas depuis netManager. Voir la [feuille de route](../suivi/feuille-de-route.md).
 
 Voir aussi : [Équipements](03-equipements.md), [Pare-feu](10-pare-feu.md), [Topologie](05-topologie.md).

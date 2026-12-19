@@ -5,7 +5,7 @@ Mis à jour : 2026-12-15. Phases du [plan](../../PLAN.md).
 | Phase | Contenu restant | Priorité |
 |---|---|---|
 | 7 — Routeur | DNS local : entrées statiques, serveurs amont (baux DHCP statiques et serveurs DHCP par VLAN faits) | Moyenne |
-| 7 — Routeur | QoS (simple queues, queue tree) | Basse |
+| 7 — Routeur | Bande passante : reprise des files faites à la main (queue tree MainGW) en politiques netManager | Basse |
 | 7 — Routeur | Restauration d'une sauvegarde du pare-feu en un clic (abaissée le 15/12, après les adresses IP et les routes) | Basse |
 | Sauvegardes | Export quotidien automatique de la configuration | Moyenne |
 | Pare-feu | Autres équipements que MikroTik | Basse |

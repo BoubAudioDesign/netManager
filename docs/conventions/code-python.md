@@ -18,8 +18,10 @@ Chemin : `engine/netmanager_engine/` (moteur) et `engine/plugins/<nom>/` (plug-i
   `poe.set`, `poe.cycle`, `poe.global` ; `vlan.ensure`, `vlan.propagate`, `vlan.l3` ;
   `macvlan.set`, `macvlan.remove`, `macvlan.sync` ; `firewall.sync`, `firewall.order`, `nat.sync`, `nat.order`, `address_list.sync` ;
   `ip.address.set`, `ip.address.remove`, `route.set`, `route.remove`, `dhcp.lease.set`, `dhcp.lease.remove`, `internet.detect.set`, `internet.link.set` (ponctuelles, le routeur reste maître : [décision 0012](../decisions/0012-adresses-et-routes-routeur-maitre.md)) ;
+  `qos.policy.set`, `qos.policy.remove`, `qos.capacity.set` (files simples `nm-qos-<id>` : [décision 0013](../decisions/0013-bande-passante-files-simples.md)) ;
   `wifi.ssid.upsert`, `wifi.ssid.delete`, `wifi.ssid.expiry`, `wifi.acl.set`, `capsman.enable`, `cap.enable` ;
   `security.encryption`, `security.passphrase` ; `config.save`, `snmp.configure`.
+- Sauvegarde avant écriture : une opération qui modifie un routeur est rattachée à `BACKUP_OPS` (`jobs.py`, préfixes `qos.`, `internet.`, `ip.address.`, `route.`, `dhcp.lease.`). `handle_apply` enregistre alors un export complet avant d'appliquer ; si l'export échoue, la tâche échoue sans rien modifier.
 - Une opération nouvelle est ajoutée à `VERIFIED_OPS` (`sdk/cli.py`) si son résultat doit être relu après application.
 - Les opérations qui ne concernent qu'un port indépendant (PoE, nom, admin) peuvent être regroupées dans une même session ; voir `batchable()`.
 

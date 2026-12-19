@@ -2,11 +2,13 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Client;
 use App\Models\Device;
 use App\Models\FirewallZone;
 use App\Models\NetInterface;
 use App\Models\Vlan;
 use App\Support\Jobs;
+use App\Support\LeaseNames;
 use App\Support\VlanTopology;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -47,6 +49,54 @@ class VlanController extends Controller
 
         return Inertia::render('Vlans/Index', ['vlans' => $vlans, 'devices' => $devices, 'routers' => $routers,
             'targets' => $targets, 'zones' => $zones]);
+    }
+
+    /**
+     * Baux DHCP actifs du VLAN : baux « bound » des serveurs DHCP de son interface sur le routeur maître, lus à la
+     * dernière collecte (`facts.ip`). Chaque bail est complété par le client connu (emplacement : équipement, port).
+     */
+    public function leases(Vlan $vlan)
+    {
+        $router = $vlan->l3_device_id ? Device::find($vlan->l3_device_id, ['id', 'name', 'facts', 'last_sync_at']) : null;
+        $iface = $vlan->l3['interface'] ?? null;
+        $ip = $router?->facts['ip'] ?? [];
+        $servers = collect($ip['dhcp_servers'] ?? [])->filter(fn ($s) => $iface && ($s['interface'] ?? null) === $iface);
+        $names = $servers->pluck('name')->all();
+        $items = collect($ip['leases']['items'] ?? [])
+            ->filter(fn ($l) => in_array($l['server'] ?? null, $names, true) && ($l['status'] ?? null) === 'bound' && empty($l['disabled']))
+            ->values();
+        $clients = Client::with('device:id,name')->whereIn('mac', $items->pluck('mac')->filter()->unique()->values())
+            ->get(['id', 'mac', 'connection', 'device_id', 'interface_name', 'ssid', 'via_uplink', 'online'])->keyBy('mac');
+        $known = LeaseNames::of($items->all());
+
+        $rows = $items->map(function ($l) use ($clients, $known) {
+            $c = $l['mac'] ? $clients->get($l['mac']) : null;
+
+            return [
+                'address' => $l['active_address'] ?? $l['address'] ?? null,
+                'mac' => $l['mac'] ?? null,
+                'name' => $known[$l['mac'] ?? ''] ?? ($l['host'] ?? null),
+                'host' => $l['host'] ?? null,
+                'static' => empty($l['dynamic']),
+                'expires_after' => $l['expires_after'] ?? null,
+                'last_seen' => $l['last_seen'] ?? null,
+                'comment' => $l['comment'] ?? null,
+                'client' => $c ? [
+                    'id' => $c->id, 'online' => (bool) $c->online, 'connection' => $c->connection,
+                    'device' => $c->device?->only('id', 'name'), 'interface_name' => $c->interface_name,
+                    'ssid' => $c->ssid, 'via_uplink' => (bool) $c->via_uplink,
+                ] : null,
+            ];
+        })->sortBy(fn ($r) => ip2long((string) $r['address']) ?: PHP_INT_MAX)->values();
+
+        return response()->json([
+            'router' => $router?->only('id', 'name'),
+            'read_at' => $router?->last_sync_at?->toIso8601String(),
+            'interface' => $iface,
+            'servers' => $servers->map(fn ($s) => ['name' => $s['name'], 'disabled' => (bool) ($s['disabled'] ?? false)])->values(),
+            'truncated' => (bool) ($ip['leases']['truncated'] ?? false),
+            'items' => $rows,
+        ]);
     }
 
     private function rules(?Vlan $vlan = null): array

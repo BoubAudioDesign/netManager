@@ -26,7 +26,7 @@ Points bruts, puis agrégation par paliers. Plus les données vieillissent, plus
 Voir [décision 0010](../decisions/0010-historique-trafic-par-paliers.md).
 
 ## Graphique historique
-- **Période** : 1 h, 6 h, 24 h, 7 j, 30 j ou 1 an.
+- **Période** : 1 h, 6 h, 24 h, 7 j, 30 j ou 1 an ; **1 h** à l'ouverture de chaque graphique (page Trafic, fiche de port, fenêtre d'un port, widgets).
 - **Palier lu** : le plus fin qui couvre encore le début de la période. Les points sont regroupés pour ne pas dépasser environ 800 points (`Traffic::series`). Par exemple, 24 h donnent des points bruts regroupés par 2 min, 7 jours des tranches de 30 min et 1 an des tranches d'un jour. Le pas et le palier sont indiqués au-dessus du graphique.
 - **Zoom** :
   - molette, ou curseur sous le graphique ; dans un widget, Ctrl + molette ;

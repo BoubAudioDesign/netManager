@@ -7,6 +7,7 @@ const props = defineProps({
     title: { type: String, default: '' },
     subtitle: { type: String, default: '' },
     width: { type: String, default: 'max-w-xl' },
+    stacked: Boolean, // ouvert par-dessus une boîte de dialogue (Modal, z-50)
 });
 const emit = defineEmits(['close']);
 
@@ -16,10 +17,10 @@ useEscape(() => props.open, () => emit('close'));
 <template>
     <Teleport to="body">
         <Transition enter-from-class="opacity-0" leave-to-class="opacity-0" enter-active-class="transition-opacity duration-200" leave-active-class="transition-opacity duration-150">
-            <div v-if="open" class="fixed inset-0 z-40 bg-black/25 dark:bg-black/50" @click="emit('close')" />
+            <div v-if="open" :class="['fixed inset-0 bg-black/25 dark:bg-black/50', stacked ? 'z-[55]' : 'z-40']" @click="emit('close')" />
         </Transition>
         <Transition enter-from-class="translate-x-full" leave-to-class="translate-x-full" enter-active-class="transition-transform duration-250 ease-out" leave-active-class="transition-transform duration-200 ease-in">
-            <aside v-if="open" :class="['fixed inset-y-0 right-0 z-50 flex w-full flex-col bg-surface border-l border-line shadow-2xl', width]">
+            <aside v-if="open" :class="['fixed inset-y-0 right-0 flex w-full flex-col bg-surface border-l border-line shadow-2xl', stacked ? 'z-[60]' : 'z-50', width]">
                 <header class="flex items-start gap-3 px-5 py-4 border-b border-line">
                     <div class="min-w-0 flex-1">
                         <slot name="header">

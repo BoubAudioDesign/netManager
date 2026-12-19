@@ -22,7 +22,7 @@ const title = computed(() => (iface.value ? (iface.value.physical ? `Port ${ifac
         </template>
         <template v-if="id">
             <TrafficGauges :iface="iface" size="sm" />
-            <TrafficHistory class="mt-2" :interface-id="id" range="6h" height="h-40" compact />
+            <TrafficHistory class="mt-2" :interface-id="id" height="h-40" compact />
         </template>
         <EmptyState v-else title="Aucun port choisi" text="Personnaliser → roue dentée du widget pour choisir le port." />
     </Card>

@@ -210,7 +210,7 @@ function poeCycle() {
             </div>
             <TrafficGauges v-if="port.oper_up" :iface="live[port.id] || port" size="sm" class="mt-1" />
             <p v-else class="mt-1 text-xs text-muted">Port déconnecté.</p>
-            <TrafficHistory v-if="showHistory" :interface-id="port.id" range="6h" height="h-48" class="mt-2" />
+            <TrafficHistory v-if="showHistory" :interface-id="port.id" height="h-48" class="mt-2" />
         </section>
         <div v-if="port.mac_auth" class="text-sm text-muted">
             <AlertTriangle v-if="device.facts?.mac_auth_issue" class="mr-1 inline size-4 text-warn"

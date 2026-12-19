@@ -19,6 +19,7 @@ use App\Http\Controllers\DeviceController;
 use App\Http\Controllers\InterfaceController;
 use App\Http\Controllers\JobController;
 use App\Http\Controllers\JournalController;
+use App\Http\Controllers\QosController;
 use App\Http\Controllers\RouterController;
 use App\Http\Controllers\SettingsController;
 use App\Http\Controllers\TopologyController;
@@ -64,6 +65,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/clients/{key}/details', [ClientController::class, 'details']);
     Route::get('/wifi', [WifiController::class, 'index']);
     Route::get('/vlans', [VlanController::class, 'index']);
+    Route::get('/vlans/{vlan}/leases', [VlanController::class, 'leases']);
     Route::get('/router', [RouterController::class, 'index']);
     Route::get('/journal', [JournalController::class, 'index']);
     Route::get('/access', [AccessController::class, 'index']);
@@ -162,6 +164,9 @@ Route::middleware('auth')->group(function () {
         Route::post('/router/{device}/leases/remove', [RouterController::class, 'removeLease']);
         Route::post('/router/{device}/internet/detect', [RouterController::class, 'internetDetect']);
         Route::post('/router/{device}/internet/links', [RouterController::class, 'internetLink']);
+        Route::post('/router/{device}/qos/policies', [QosController::class, 'save']);
+        Route::post('/router/{device}/qos/policies/{id}/remove', [QosController::class, 'remove'])->whereNumber('id');
+        Route::post('/router/{device}/qos/capacity', [QosController::class, 'capacity']);
         Route::post('/firewall/{device}/apply', [FirewallController::class, 'apply']);
 
         // firmware : images et mises à jour (file dédiée du worker)

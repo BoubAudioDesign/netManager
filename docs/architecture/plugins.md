@@ -85,6 +85,7 @@ Nouveaux `facts.extra` du plug-in : `npk_arch`, `ros_packages` (paquets à mettr
 Indicateurs lus par l'interface : `mac_auth_supported`, `mac_auth_multi_vlan_supported`, `snmp_configurable`, `config_save`, `poe`, `firmware_upgrade`…
 `mac_auth_issue` : message (ou `None`) quand des ports sont en authentification MAC mais que des réglages globaux manquent
 sur l'équipement ; l'interface affiche alors une alerte et propose l'opération `mac_auth.ensure` (implémentée par `comware`).
+`qos` (`mikrotik`, module `qos.py`) : files simples et arbre de files, files `nm-qos-<id>` de netManager, file de capacité, état du fasttrack. Opérations `qos.*` : voir [bande passante](../fonctionnalites/bande-passante.md).
 
 ## Opérations
 Une opération est un dictionnaire `{"op": "domaine.action", ...}`. Liste et règles : [../conventions/code-python.md](../conventions/code-python.md).

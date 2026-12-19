@@ -2,6 +2,14 @@
 
 Une entrée par commit, la plus récente en haut, ajoutée **dans le commit lui-même** : date, version (`VERSION`) et résumé de ce que le commit apporte. Le détail de chaque version (cas d'origine, tables, opérations) se trouve dans le [journal des versions](docs/suivi/journal-des-versions.md). Règle : [conventions générales](docs/conventions/general.md#commits).
 
+## 2026-12-19 — 0.2.12191
+- Bande passante MikroTik (onglet *Bande passante* de la page Routeur) : limite ↓/↑ et priorité par client, groupe, VLAN ou interface, en files simples `nm-qos-<id>` exclues du fasttrack ; capacité Internet facultative pour la priorité ; état appliquée / à réappliquer ; débit en cours relevé en SNMP toutes les 10 s ; liens « Limiter / prioriser… » depuis les clients, VLAN, groupes et interfaces (décision 0013).
+- Sauvegarde complète automatique avant toute écriture sur un routeur (bande passante, liaisons Internet, adresses, routes, baux DHCP).
+- VLAN : onglet *Baux DHCP* (baux actifs, port du client, lien vers sa fiche).
+- Clients filaires : mini-graphique de débit mesuré sur le port du switch ; couleurs montant / descendant unifiées.
+- Graphiques de trafic ouverts sur 1 h partout ; repère du tableau de bord public aligné sur la souris.
+- Correction : clients filaires affichés par intermittence sur le port montant de SW-WiFi.
+
 ## 2026-12-16 — 0.2.12151 (non publié : liaisons Internet, clients wifi)
 - Page Routeur : liaisons Internet (liste WAN) en mode manuel ou automatique, commutateur de la détection Internet de RouterOS, ajout et retrait d'une liaison manuelle, prévisualisés, avec garde-fous ; pastille « globe A / M » sur les ports concernés (faces avant).
 - Correction : les clients wifi disparaissaient environ 5 min sur 15 ; leur présence suit désormais la relecture du contrôleur CAPsMAN, et non la collecte de la borne.
