@@ -14,3 +14,4 @@
 - Pas de secret (mot de passe, clé, phrase de passe Wi-Fi) dans le dépôt ni dans la documentation.
 - Pas de commit ni de push sans demande explicite.
 - Chaque commit ajoute son entrée en haut de [CHANGELOG.md](CHANGELOG.md) (date, version, résumé), incluse dans le commit.
+- Avant chaque commit d'une nouvelle version : régénérer le PDF du guide utilisateur (`python docs/utilisateur/genere-pdf.py`, paquet `markdown` requis) et l'inclure dans le commit.

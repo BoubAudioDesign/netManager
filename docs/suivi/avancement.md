@@ -109,7 +109,7 @@ En chiffres : 5 plug-ins (`mikrotik`, `comware`, `procurve`, `netgear`, `snmp`) 
 - **11/12** : modification de port sans relecture complète de l'équipement en fin de tâche (environ 11 s de moins sur un HP 5130).
 
 ## En cours
-- **Guide utilisateur** : chapitres 0 à 16 rédigés ([docs/utilisateur](../utilisateur/README.md)), PDF régénéré en 0.2.12151. Reste les captures d'écran signalées dans chaque chapitre.
+- **Guide utilisateur** : chapitres 0 à 16 rédigés ([docs/utilisateur](../utilisateur/README.md)), PDF régénéré en 0.2.12191. Reste les captures d'écran signalées dans chaque chapitre.
 - **Mesure de la lenteur des applications** : les temps (planification, envoi, vérification, enregistrement, synchronisation) sont enregistrés. Reste à mesurer sur la prochaine application réelle pour savoir si l'enregistrement ou la synchronisation dominent.
 - **Phase 7 (routeur)** : DNS local ; bande passante à vérifier à l'écran ; reprise des files faites à la main ; écriture des adresses et routes à vérifier à l'écran (fenêtres, confirmation renforcée) ; restauration d'une sauvegarde du pare-feu (priorité basse). Voir [feuille-de-route](feuille-de-route.md).
 

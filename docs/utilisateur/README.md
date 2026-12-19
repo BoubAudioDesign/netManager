@@ -2,7 +2,7 @@
 
 Guide destiné aux opérateurs et aux administrateurs qui utilisent netManager au quotidien : chaque écran, chaque action, avec les règles de sécurité à connaître avant de modifier un équipement réel.
 
-Version du guide : 0.2.12151 (15 décembre 2026).
+Version du guide : 0.2.12191 (19 décembre 2026).
 
 ## Chapitres
 
@@ -33,6 +33,8 @@ Le guide complet est fourni en un seul fichier, `netmanager-guide-utilisateur.pd
 ```
 python docs/utilisateur/genere-pdf.py
 ```
+
+À régénérer avant chaque commit d'une nouvelle version ([conventions](../conventions/general.md#version)). La version de la couverture est lue dans le fichier `VERSION`.
 
 Prérequis : le paquet Python `markdown` et Microsoft Edge ou Google Chrome (impression PDF en mode sans interface). Le PDF reprend les chapitres dans l'ordre et remplace les liens entre chapitres par des renvois internes.
 

@@ -16,6 +16,7 @@
 - Fichier `VERSION` au format **`0.2.MMDD`** (mois et jour de la version, ex. `0.2.1207` pour le 7 décembre), suivi d'un numéro de publication du jour si besoin (ex. `0.2.12091` : première publication du 9 décembre).
 - Le fichier `VERSION` est la seule source : l'interface (`config/netmanager.php`) et le moteur le lisent. Chaque changement de version a son entrée dans [journal-des-versions](../suivi/journal-des-versions.md).
 - Le pied de page de l'interface affiche la version et le copyright « © BoubAudioDesign ».
+- **Avant chaque commit d'une nouvelle version**, régénérer le PDF du guide utilisateur (`python docs/utilisateur/genere-pdf.py`) et l'inclure dans le commit. Le script lit la version dans `VERSION` ; mettre aussi à jour la ligne « Version du guide » de [00-introduction.md](../utilisateur/00-introduction.md) et du [README du guide](../utilisateur/README.md).
 
 ## Commits
 - Message court en français ou en anglais, préfixé par la version quand il s'agit d'une version : `v0.2.1207 : version, Netgear SNMP, doublons`.

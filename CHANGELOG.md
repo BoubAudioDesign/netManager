@@ -2,6 +2,11 @@
 
 Une entrée par commit, la plus récente en haut, ajoutée **dans le commit lui-même** : date, version (`VERSION`) et résumé de ce que le commit apporte. Le détail de chaque version (cas d'origine, tables, opérations) se trouve dans le [journal des versions](docs/suivi/journal-des-versions.md). Règle : [conventions générales](docs/conventions/general.md#commits).
 
+## 2026-12-19 — 0.2.12191 (guide utilisateur)
+- PDF du guide utilisateur régénéré en 0.2.12191 (bande passante, baux DHCP des VLAN, débit des clients filaires, graphiques sur 1 h).
+- Le script `genere-pdf.py` lit la version dans `VERSION`.
+- Règle : régénérer le PDF avant chaque commit d'une nouvelle version (CLAUDE.md, conventions générales).
+
 ## 2026-12-19 — 0.2.12191
 - Bande passante MikroTik (onglet *Bande passante* de la page Routeur) : limite ↓/↑ et priorité par client, groupe, VLAN ou interface, en files simples `nm-qos-<id>` exclues du fasttrack ; capacité Internet facultative pour la priorité ; état appliquée / à réappliquer ; débit en cours relevé en SNMP toutes les 10 s ; liens « Limiter / prioriser… » depuis les clients, VLAN, groupes et interfaces (décision 0013).
 - Sauvegarde complète automatique avant toute écriture sur un routeur (bande passante, liaisons Internet, adresses, routes, baux DHCP).

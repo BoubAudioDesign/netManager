@@ -21,6 +21,18 @@ import markdown
 
 DOSSIER = Path(__file__).resolve().parent
 SORTIE = DOSSIER / "netmanager-guide-utilisateur.pdf"
+MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre",
+        "décembre"]
+
+
+def version_du_guide() -> str:
+    """Version lue dans VERSION (0.2.MMDD[n]) et sa date : « 0.2.12191 (19 décembre 2026) »."""
+    version = (DOSSIER.parent.parent / "VERSION").read_text(encoding="utf-8").strip()
+    m = re.fullmatch(r"\d+\.\d+\.(\d{2})(\d{2})\d*", version)
+    if not m:
+        return version
+    from datetime import date
+    return f"{version} ({int(m.group(2))} {MOIS[int(m.group(1)) - 1]} {date.today().year})"
 
 PAGES = [
     "00-introduction.md",
@@ -145,7 +157,7 @@ def construire_html(pages):
     couverture = (
         '<div class="couverture">'
         '<h1 class="titre-principal">netManager — Guide utilisateur</h1>'
-        '<p>Version du guide : 0.2.12151 (15 décembre 2026).</p>'
+        f'<p>Version du guide : {version_du_guide()}.</p>'
         '<p>Public : opérateurs et administrateurs du réseau.</p>'
         "</div>"
     )
