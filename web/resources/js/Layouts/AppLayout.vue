@@ -5,6 +5,7 @@ import {
     Activity, HardDriveDownload, Laptop, Layers, LayoutDashboard, LogOut, Menu, Network, Router, ScrollText, Server, Settings, ShieldCheck, BrickWall, Wifi,
 } from 'lucide-vue-next';
 import ThemeToggle from '../Components/ThemeToggle.vue';
+import HelpBubble from '../Components/HelpBubble.vue';
 import ChartColors from '../Components/ChartColors.vue';
 import { initColors } from '../lib/colors';
 import { useEscape } from '../lib/escape';
@@ -112,11 +113,12 @@ const initials = computed(() =>
             <main class="mx-auto max-w-[1600px] p-4 md:p-6">
                 <slot />
             </main>
-            <footer class="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-3 text-xs text-muted md:px-6">
+            <footer :class="{ 'pr-14 md:pr-14': page.props.app?.bugtrack }" class="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-3 text-xs text-muted md:px-6">
                 <span>© {{ page.props.app?.year }} {{ page.props.app?.copyright }} — tous droits réservés</span>
                 <span class="tabular-nums" title="Version de netManager">netManager v{{ page.props.app?.version }}</span>
             </footer>
         </div>
+        <HelpBubble v-if="page.props.app?.bugtrack" :key="user?.id" :url="page.props.app.bugtrack" :version="page.props.app.version" />
         <JobProgress />
         <Toasts />
     </div>

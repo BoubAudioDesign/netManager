@@ -3,6 +3,7 @@
 use App\Http\Controllers\AccessController;
 use App\Http\Controllers\AddressListController;
 use App\Http\Controllers\AuthController;
+use App\Http\Controllers\BugTrackController;
 use App\Http\Controllers\EndpointController;
 use App\Http\Controllers\ListOrderController;
 use App\Http\Controllers\FirewallController;
@@ -47,6 +48,7 @@ Route::prefix('/d/{token}')->where(['token' => '[A-Za-z0-9]{40}'])->group(functi
 
 Route::middleware('auth')->group(function () {
     Route::post('/logout', [AuthController::class, 'logout']);
+    Route::get('/bugtrack/token', [BugTrackController::class, 'token']);
     Route::put('/me/theme', [AuthController::class, 'theme']);
     Route::put('/me/chart-colors', [AuthController::class, 'chartColors']);
     Route::put('/me/list-orders/{key}', [ListOrderController::class, 'update']);

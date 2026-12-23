@@ -17,5 +17,6 @@ Choix techniques, datés et numérotés. Un fichier par décision. Une décision
 | [0011](0011-tableau-de-bord-public-par-lien.md) | Tableau de bord publié par lien, sans authentification | Acceptée |
 | [0012](0012-adresses-et-routes-routeur-maitre.md) | Adresses IP et routes : le routeur reste maître, modifications ponctuelles | Acceptée |
 | [0013](0013-bande-passante-files-simples.md) | Bande passante : une file simple par politique, sauvegarde avant écriture sur un routeur | Acceptée |
+| [0014](0014-bugtrack-pannes-sans-message.md) | BugTrack : demandes et pannes, sans message d'erreur | Acceptée |
 
 Gabarit : [../modeles/decision.md](../modeles/decision.md).

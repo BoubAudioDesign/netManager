@@ -22,6 +22,8 @@ class HandleInertiaRequests extends Middleware
                 'year' => (int) date('Y'),
                 // Paramètres → Général : modifications appliquées sans étape de prévisualisation
                 'skipPreview' => fn () => (bool) \App\Models\Setting::read('skip_preview', false),
+                // adresse de BugTrack (bulle d'aide), pour les personnes connectées
+                'bugtrack' => $user && config('netmanager.bugtrack.secret') ? (config('netmanager.bugtrack.url') ?: null) : null,
             ],
             'auth' => [
                 'user' => $user ? $user->only('id', 'name', 'email', 'role', 'theme', 'chart_colors') : null,

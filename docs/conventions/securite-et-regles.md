@@ -5,6 +5,7 @@
 - Emplacements : `/etc/netmanager/secrets` (serveur), identifiants chiffrés dans la base (coffre d'identifiants, chiffrement libsodium), clé partagée `NM_SECRET_KEY` (PHP ↔ Python).
 - Le compte initial a son mot de passe dans `/etc/netmanager/secrets`, jamais dans la documentation.
 - Les identifiants saisis dans l'interface sont masqués dans l'audit.
+- Rien de ce qui part vers BugTrack ne contient de message d'erreur, de valeur ni de nom d'équipement ([décision 0014](../decisions/0014-bugtrack-pannes-sans-message.md)). Son secret est dans `/etc/netmanager/secrets`.
 
 ## Écritures sur le réseau réel
 - Une écriture sur un équipement réel (switch, routeur, borne) n'est lancée qu'avec une autorisation explicite de l'utilisateur pour cette opération précise.

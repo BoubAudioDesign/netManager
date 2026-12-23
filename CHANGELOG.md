@@ -2,6 +2,11 @@
 
 Une entrée par commit, la plus récente en haut, ajoutée **dans le commit lui-même** : date, version (`VERSION`) et résumé de ce que le commit apporte. Le détail de chaque version (cas d'origine, tables, opérations) se trouve dans le [journal des versions](docs/suivi/journal-des-versions.md). Règle : [conventions générales](docs/conventions/general.md#commits).
 
+## 2026-12-23 — 0.2.1223
+- Bulle d'aide « ? » (bas droite) : problèmes et suggestions suivis dans BugTrack, avec le compte netManager.
+- Pannes de l'interface, du site et du moteur signalées à BugTrack ; site et moteur : sans message, valeur ni équipement (décision 0014).
+- Installation : réglages `BUGTRACK_*` facultatifs dans `/etc/netmanager/secrets` ; déploiement : planificateur et worker arrêtés avant l'installation.
+
 ## 2026-12-19 — 0.2.12191 (guide utilisateur)
 - PDF du guide utilisateur régénéré en 0.2.12191 (bande passante, baux DHCP des VLAN, débit des clients filaires, graphiques sur 1 h).
 - Le script `genere-pdf.py` lit la version dans `VERSION`.

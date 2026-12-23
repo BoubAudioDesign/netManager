@@ -18,6 +18,7 @@ Une page par domaine. Chaque page décrit ce que fait la fonction, où la trouve
 | Supervision et journal | [supervision-journal.md](supervision-journal.md) |
 | Trafic : sondage, historique, liaisons, jauges | [trafic.md](trafic.md) |
 | Mise à jour du firmware (HP 5130, MikroTik RouterOS, TFTP) | [firmware.md](firmware.md) |
+| Aide et suggestions, pannes signalées (BugTrack) | [aide-suggestions.md](aide-suggestions.md) |
 
 ## Commun à toutes les listes
 - **Tri** : un clic sur un en-tête de colonne trie la liste (croissant, décroissant, puis ordre d'origine). Le tri est mémorisé dans le navigateur.

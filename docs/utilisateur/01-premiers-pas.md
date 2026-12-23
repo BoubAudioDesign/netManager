@@ -30,6 +30,7 @@ Lorsqu'une action n'est pas permise, le bouton correspondant est absent ou désa
 - **Barre supérieure** : le nom de la page en cours, et à droite le bouton des couleurs (palette), le bouton de thème (clair ou sombre), le bouton de déconnexion et le numéro de version.
 - **Fiches latérales** : un clic sur un équipement, un port ou un client ouvre une fiche à droite de l'écran. La flèche « retour » et la croix la ferment, tout comme la touche **Échap**. Plusieurs niveaux peuvent s'enchaîner (par exemple un équipement, puis un client de cet équipement).
 - **Fenêtre de suivi** : en bas de l'écran, elle affiche l'avancement des tâches longues (voir chapitre 12).
+- **Bulle d'aide « ? »** : en bas à droite, elle sert à signaler un problème, proposer une idée et suivre les réponses. Votre nom et votre adresse e-mail sont transmis avec la demande, que les autres utilisateurs de netManager peuvent lire : n'y écrivez pas de mot de passe. Une pastille rouge signale du nouveau.
 - **Touche Échap** : elle ferme la fenêtre ouverte (boîte de dialogue, fiche latérale, menu sur téléphone). Si une boîte de dialogue est ouverte au-dessus d'une fiche, seule la boîte de dialogue se ferme ; un second appui ferme la fiche.
 
 ### Thème clair et sombre

@@ -2,7 +2,7 @@
 
 Guide destiné aux opérateurs et aux administrateurs qui utilisent netManager au quotidien : chaque écran, chaque action, avec les règles de sécurité à connaître avant de modifier un équipement réel.
 
-Version du guide : 0.2.12191 (19 décembre 2026).
+Version du guide : 0.2.1223 (23 décembre 2026).
 
 ## Chapitres
 

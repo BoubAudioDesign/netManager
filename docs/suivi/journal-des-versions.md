@@ -2,6 +2,11 @@
 
 Format : `0.2.MMDD`, suivi d'un numéro de publication du jour si besoin (voir [conventions générales](../conventions/general.md)).
 
+## 0.2.1223 — 23 décembre 2026
+- **Aide et suggestions** ([fonctionnalité](../fonctionnalites/aide-suggestions.md)) : petite bulle « ? » en bas à droite pour signaler un problème ou proposer une idée, suivis dans BugTrack. Route `GET /bugtrack/token`, composant `HelpBubble.vue`.
+- **Pannes signalées à BugTrack** : interface, site et tâches du moteur. Le site et le moteur n'envoient ni message, ni valeur, ni équipement ([décision 0014](../decisions/0014-bugtrack-pannes-sans-message.md)) ; module `netmanager_engine/bugreport.py`.
+- Installation : `BUGTRACK_URL`, `BUGTRACK_APP` et `BUGTRACK_SECRET`, facultatifs, dans `/etc/netmanager/secrets`.
+
 ## 0.2.12191 — 19 décembre 2026
 - **Bande passante : débit en cours à 0** corrigé. Le débit d'une file n'est renvoyé que par `print stats`, maintenant lu à part à la collecte (files simples et arbre). Le débit est en plus relevé en SNMP par le sondeur, toutes les 10 s environ, à partir des compteurs des files (MIB MikroTik). Il est gardé dans la table `qos_rates`, et la page l'affiche à chaque rafraîchissement (15 s).
 - **Graphiques de trafic : repère décalé de la souris** sur le tableau de bord public. L'ajustement à l'écran utilisait le `zoom` CSS, que les graphiques ECharts ne prennent pas en compte pour la position de la souris : l'écart grandissait vers la droite. Il passe en `transform: scale` avec une largeur compensée. De plus, la période glissante n'avance plus pendant le survol d'un graphique, et le repère est replacé sous la souris après un rechargement.

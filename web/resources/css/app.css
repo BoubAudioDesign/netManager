@@ -133,3 +133,12 @@
         font-size: 12px;
     }
 }
+
+/* Bulle d'aide (BugTrack) : réglages de l'élément web */
+.help-bubble {
+    --bt-accent: var(--nm-primary);
+    --bt-on-accent: #fff;
+    --bt-font: var(--font-sans);
+    --bt-offset: 10px;
+    --bt-z: 25;
+}

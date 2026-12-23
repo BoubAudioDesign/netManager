@@ -48,6 +48,7 @@ Chemin : `web/`.
 - Opérations sur équipement : `useJobFlow` (aperçu puis application) ou `runJob` (tâche directe) de `lib/useJobFlow.js`.
 - Presse-papiers : toujours `copyText` (`lib/clipboard.js`), jamais `navigator.clipboard` directement. netManager est servi en HTTP, où cette API n'existe pas ; `copyText` se replie sur `execCommand('copy')`.
 - Fenêtres : `ui/Modal` (boîte de dialogue) et `ui/Drawer` (fiche latérale) se ferment avec Échap. Toute autre fenêtre ou menu superposé s'inscrit avec `useEscape(() => ouvert, fermer)` (`lib/escape.js`) : un appui ferme seulement la fenêtre ouverte en dernier.
+- **Bulle d'aide** (`Components/HelpBubble.vue`, BugTrack) : au niveau `z-25`. Une fenêtre, une fiche ou une notification doit rester au-dessus (`z-30` ou plus).
 - **Nom d'un équipement** : toujours `devices.name`, le nom donné dans netManager, jamais celui que l'équipement annonce (LLDP / CDP `remote_identity`, nom d'hôte). Voisin d'un port : `interfaces.neighbor_name` (nom netManager du voisin connu) ou `neighbors.remoteDevice->name`, et `remote_identity` seulement pour un voisin inconnu.
 - **Actions longues** : toute tâche du moteur est attendue avec `pollJob` (directement ou via `useJobFlow` / `runJob`), qui ouvre
   d'office la fenêtre de suivi (`Components/JobProgress.vue`, `lib/jobProgress.js`) si elle dure plus de 1,5 s. Ne pas écrire de boucle

@@ -24,6 +24,13 @@ return [
     // API interne du moteur Python (catalogue des plug-ins).
     'engine_url' => env('NM_ENGINE_URL', 'http://127.0.0.1:8000'),
 
+    // BugTrack : demandes des utilisateurs et pannes. Sans secret, la bulle d'aide et les signalements disparaissent.
+    'bugtrack' => [
+        'url' => rtrim((string) env('BUGTRACK_URL', ''), '/'),
+        'app' => env('BUGTRACK_APP', 'netmanager'),
+        'secret' => env('BUGTRACK_SECRET'),
+    ],
+
     // Compte administrateur créé au premier démarrage.
     'admin_email' => env('NM_ADMIN_EMAIL', 'admin@example.local'),
     'admin_password' => env('NM_ADMIN_PASSWORD', 'admin'),

@@ -59,6 +59,10 @@ setenv NM_SECRET_KEY "$NM_SECRET_KEY"
 setenv NM_ENGINE_URL "http://127.0.0.1:${API_PORT}"
 setenv NM_ADMIN_EMAIL "$ADMIN_EMAIL"
 setenv NM_ADMIN_PASSWORD "$ADMIN_PASSWORD"
+# BugTrack (facultatif) : BUGTRACK_URL, BUGTRACK_APP et BUGTRACK_SECRET, à écrire dans $ETC/secrets
+setenv BUGTRACK_URL "${BUGTRACK_URL:-}"
+setenv BUGTRACK_APP "${BUGTRACK_APP:-netmanager}"
+setenv BUGTRACK_SECRET "${BUGTRACK_SECRET:-}"
 
 step "Dépendances PHP (Composer)"
 if command -v composer >/dev/null 2>&1; then
@@ -133,6 +137,9 @@ NM_DB_USER=netmanager
 NM_DB_PASSWORD=${DB_PASSWORD}
 NM_SECRET_KEY=${NM_SECRET_KEY}
 NM_PLUGINS_DIR=${APP}/engine/plugins
+BUGTRACK_URL=${BUGTRACK_URL:-}
+BUGTRACK_APP=${BUGTRACK_APP:-netmanager}
+BUGTRACK_SECRET=${BUGTRACK_SECRET:-}
 EOF
 chown root:netmanager "$ETC/engine.env" && chmod 640 "$ETC/engine.env"
 

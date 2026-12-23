@@ -1,6 +1,6 @@
 # Avancement
 
-Point d'avancement. Mis à jour : 2026-12-19. Version : **0.2.12191** (`VERSION`), publiée le 19/12.
+Point d'avancement. Mis à jour : 2026-12-23. Version : **0.2.1223** (`VERSION`), installée le 23/12.
 
 ## Synthèse
 
@@ -11,7 +11,7 @@ Point d'avancement. Mis à jour : 2026-12-19. Version : **0.2.12191** (`VERSION`
 | 8 — finalisation | ⬜ à venir |
 | Hors plan | ✅ firmware, trafic historisé, tableaux de bord partagés et écran de contrôle public |
 
-En chiffres : 5 plug-ins (`mikrotik`, `comware`, `procurve`, `netgear`, `snmp`) ; 267 tests du moteur ; 12 décisions d'architecture ; guide utilisateur en 17 chapitres (PDF).
+En chiffres : 5 plug-ins (`mikrotik`, `comware`, `procurve`, `netgear`, `snmp`) ; 288 tests du moteur ; 14 décisions d'architecture ; guide utilisateur en 17 chapitres (PDF).
 
 ## Réalisé
 
@@ -99,6 +99,7 @@ En chiffres : 5 plug-ins (`mikrotik`, `comware`, `procurve`, `netgear`, `snmp`) 
 - **15/12** : filtre d'enregistrement du journal (réussites automatiques non gardées pour les types choisis, ex. synchronisations).
 
 ### Interface
+- **23/12** : bulle d'aide et pannes signalées dans BugTrack ([fonctionnalité](../fonctionnalites/aide-suggestions.md)).
 - Tri de toutes les listes, thème clair / sombre, version et copyright en pied de page, rafraîchissement automatique des pages concernées.
 - **15/12** : touche Échap sur toutes les fenêtres ; noms d'équipements de netManager partout (voisins LLDP / MNDP / CDP connus).
 - **11/12** : l'avancement du projet n'est plus affiché dans l'interface (bloc retiré de la page Routeur) ; il n'apparaît que dans cette page.
@@ -109,7 +110,7 @@ En chiffres : 5 plug-ins (`mikrotik`, `comware`, `procurve`, `netgear`, `snmp`) 
 - **11/12** : modification de port sans relecture complète de l'équipement en fin de tâche (environ 11 s de moins sur un HP 5130).
 
 ## En cours
-- **Guide utilisateur** : chapitres 0 à 16 rédigés ([docs/utilisateur](../utilisateur/README.md)), PDF régénéré en 0.2.12191. Reste les captures d'écran signalées dans chaque chapitre.
+- **Guide utilisateur** : chapitres 0 à 16 rédigés ([docs/utilisateur](../utilisateur/README.md)), PDF régénéré en 0.2.1223. Reste les captures d'écran signalées dans chaque chapitre.
 - **Mesure de la lenteur des applications** : les temps (planification, envoi, vérification, enregistrement, synchronisation) sont enregistrés. Reste à mesurer sur la prochaine application réelle pour savoir si l'enregistrement ou la synchronisation dominent.
 - **Phase 7 (routeur)** : DNS local ; bande passante à vérifier à l'écran ; reprise des files faites à la main ; écriture des adresses et routes à vérifier à l'écran (fenêtres, confirmation renforcée) ; restauration d'une sauvegarde du pare-feu (priorité basse). Voir [feuille-de-route](feuille-de-route.md).
 

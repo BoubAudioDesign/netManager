@@ -33,7 +33,7 @@ Chemin : `engine/netmanager_engine/` (moteur) et `engine/plugins/<nom>/` (plug-i
 
 ## Erreurs
 - `PluginError` = message destiné à l'utilisateur, en français. Il déclenche le rollback.
-- Une erreur interne inattendue est journalisée ; la tâche passe en `failed` avec un message générique.
+- Une erreur interne inattendue est journalisée ; la tâche passe en `failed` avec un message générique. Elle est aussi signalée à BugTrack par `bugreport.report`, sans message ni valeur ([décision 0014](../decisions/0014-bugtrack-pannes-sans-message.md)).
 - Un équipement qui accepte une commande sans l'appliquer est détecté par la relecture (`_verify`) : ne jamais supposer qu'un « OK » du CLI suffit.
 
 ## Secrets et sorties

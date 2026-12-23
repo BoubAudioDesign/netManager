@@ -5,7 +5,7 @@ import logging
 from dataclasses import asdict
 from typing import Any, Callable
 
-from . import crypto
+from . import bugreport, crypto
 from .db import Database, jdump, jload, utcnow
 from .plugins import Registry
 import hashlib
@@ -654,4 +654,5 @@ def _run_handler(ctx: Context, job: dict, handler: Handler, payload: dict,
         return "failed", None, str(exc)
     except Exception as exc:  # noqa: BLE001
         log.exception("Tâche %s en échec", job["id"])
+        bugreport.report(exc, job["type"])
         return "failed", None, f"Erreur interne : {exc}"

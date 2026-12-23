@@ -14,6 +14,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
+from . import bugreport
 from .config import get_settings
 from .db import Database, jdump, utcnow
 from .jobs import Context, run_job
@@ -117,6 +118,7 @@ class Runner:
             status, result, error = run_job(ctx, job)
         except Exception as exc:  # noqa: BLE001 - la tâche ne doit jamais rester « running »
             status, result, error = "failed", None, f"Erreur interne : {exc}"
+            bugreport.report(exc, job["type"])
         finally:
             progress.gauge(None)
             progress.set_reporter(None)
