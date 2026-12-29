@@ -1,6 +1,6 @@
 # 0006 — Netgear S350 : la ligne de commande comme référence, SNMP pour l'état de fonctionnement
 
-Statut : acceptée. Date : 2026-12-10.
+Statut : acceptée. Date : 2026-12-10. Complétée par la [décision 0015](0015-netgear-ssh-prioritaire.md) : SSH prioritaire, SNMP facultatif.
 
 ## Contexte
 Le plug-in `netgear` lisait la configuration des switches S350 (VLAN, appartenance des ports, PVID, nom, PoE) en SNMP et l'écrivait en ligne de commande SSH. Constaté sur SW-Info (GS308T) et SW04 (GS310TP), firmware 1.0.5.12 :

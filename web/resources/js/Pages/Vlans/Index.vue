@@ -99,12 +99,13 @@ function destroy(v) {
 }
 
 // ------------------------------------------------------------ réseau (routeur maître)
-const net = reactive({ router_id: null, address: '', dhcp_enabled: false, ranges: '', dns: '', domain: '', lease_time: '1d', ntp: '' });
+const net = reactive({ router_id: null, bridge: null, address: '', dhcp_enabled: false, ranges: '', dns: '', domain: '', lease_time: '1d', ntp: '' });
 function resetNetwork(v) {
     const l3 = v.l3 || {};
     const d = l3.dhcp || {};
     Object.assign(net, {
         router_id: v.l3_device_id || props.routers[0]?.id || null,
+        bridge: l3.bridge || null,
         address: l3.address || '', dhcp_enabled: !!(d.enabled ?? false), ranges: d.ranges || '', dns: d.dns || '',
         domain: d.domain || '', lease_time: d.lease_time || '1d', ntp: d.ntp || '',
     });
@@ -129,6 +130,13 @@ function suggest() {
     }
     if (!net.dns) net.dns = p.ip;
 }
+// bridge du VLAN sur le routeur : choix proposé s'il y en a plusieurs ; figé quand l'interface du VLAN existe déjà
+const routerBridges = computed(() => props.routers.find((r) => r.id === net.router_id)?.bridges || []);
+const bridgeLocked = computed(() => !!(editing.value?.l3?.bridge && editing.value.l3_device_id === net.router_id));
+watch([() => net.router_id, routerBridges, () => net.bridge, bridgeLocked], () => {
+    if (bridgeLocked.value) net.bridge = editing.value.l3.bridge;
+    else if (!routerBridges.value.includes(net.bridge)) net.bridge = routerBridges.value[0] || null;
+}, { immediate: true });
 const routerHasFirewall = computed(() => props.routers.find((r) => r.id === net.router_id)?.firewall);
 const routerZones = computed(() => props.zones.filter((z) => z.device_id === net.router_id));
 const currentZone = computed(() => routerZones.value.find((z) => (z.interfaces || []).includes(editing.value?.l3?.interface)));
@@ -172,7 +180,7 @@ async function previewDeploy() {
     try {
         const { data } = await http.post(`/vlans/${editing.value.id}/deploy`, {
             router_id: net.router_id, devices: dep.devices, redundant: dep.redundant,
-            l3: withL3.value ? { ...net } : null,
+            l3: withL3.value ? { ...net } : null, bridge: routerBridges.value.length > 1 ? net.bridge : null,
         });
         dep.items = data.jobs.map((j) => ({ device: j.device, job: j.job, status: 'previewing', changes: [], error: null }));
         await Promise.all(dep.items.map(async (it) => {
@@ -323,6 +331,12 @@ const STATUS = { previewing: ['gray', 'Prévisualisation…'], preview: ['blue',
                 <Field label="Routeur maître">
                     <select v-model="net.router_id" class="nm-input">
                         <option v-for="r in routers" :key="r.id" :value="r.id">{{ r.name }}{{ r.is_seed ? ' (principal)' : '' }}</option>
+                    </select>
+                </Field>
+                <Field v-if="routerBridges.length > 1" label="Bridge"
+                    :hint="bridgeLocked ? 'Bridge de l’interface du VLAN existante' : 'Bridge du routeur qui porte le VLAN'">
+                    <select v-model="net.bridge" class="nm-input" :disabled="bridgeLocked">
+                        <option v-for="(b, i) in routerBridges" :key="b" :value="b">{{ b }}{{ i === 0 ? ' (par défaut)' : '' }}</option>
                     </select>
                 </Field>
                 <Field label="Passerelle (adresse/préfixe)" :error="net.address && !parsed ? 'Format attendu : 192.168.8.1/24' : ''"

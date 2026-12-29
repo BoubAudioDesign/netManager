@@ -7,6 +7,11 @@ Avec un compte SSH dans l'identifiant (cas normal), la ligne de commande est la 
   message des commandes qu'il n'applique pas (PVID vers un VLAN absent, VLAN inexistant ajouté à un port) ;
 - SNMP (communauté de « Communauté SNMP ») gardé pour l'état de fonctionnement : liens, vitesses, compteurs,
   table MAC, état et puissance PoE, sondage temps réel et traps.
+SSH prioritaire : si SNMP ne répond pas (switch neuf, SNMP désactivé ou communauté absente), tout est lu en
+CLI (« mode SSH seul ») : identité, modèle, firmware et numéro de série d'après l'en-tête de `show running-config`,
+état et compteurs des ports (`show interfaces GigabitEthernet 1-N`), table MAC (`show mac address-table`) ;
+seuls la vitesse des liens, l'état PoE, le sondage temps réel et les traps manquent. La CLI de ces firmwares
+ne permet pas de configurer SNMP (interface web uniquement).
 Sans compte SSH (identifiant SNMP seul, ancien mode) : lecture et écriture en SNMP (Q-BRIDGE), plus lentes
 et plus limitées sur ce firmware.
 
@@ -25,8 +30,8 @@ from typing import Any, Callable
 
 from netmanager_engine.sdk import Change, ConnectionInfo, DeviceFacts, DeviceUnreachable, GuardrailError, PluginError
 from netmanager_engine.sdk import progress
-from netmanager_engine.sdk.cli import infra_vendor, norm_mac
-from netmanager_engine.sdk.models import Interface, Neighbor
+from netmanager_engine.sdk.cli import infra_vendor, norm_mac, parse_uptime_words
+from netmanager_engine.sdk.models import Interface, MacEntry, Neighbor
 from netmanager_engine.sdk.snmp import PysnmpSession, SnmpSession, SnmpSwitchPlugin, SwitchModel, VlanRow, text
 
 SFP_COUNT_RE = re.compile(r"\bwith (\d+) SFP\+? Ports?\b", re.I)
@@ -102,6 +107,8 @@ class NetgearConfig:
     vlan_names: dict[int, str] = field(default_factory=dict)
     members: dict[int, tuple[list[PortKey], list[PortKey]]] = field(default_factory=dict)
     ports: dict[PortKey, PortConfig] = field(default_factory=dict)
+    header: dict[str, str] = field(default_factory=dict)  # « ! Model: GS308T », « ! Serial Number: … »
+    system_name: str = ""
 
     def port(self, key: PortKey) -> PortConfig:
         return self.ports.get(key) or PortConfig()
@@ -116,6 +123,12 @@ def parse_running_config(text: str) -> NetgearConfig:
         line = raw.rstrip()
         if not line.strip():
             continue  # le switch insère des lignes vides dans les blocs
+        if m := re.fullmatch(r"! ([A-Za-z][\w ]*?):\s*(.*)", line):
+            cfg.header.setdefault(m.group(1), m.group(2).strip())
+            continue
+        if m := re.fullmatch(r'system name "(.*)"', line):
+            cfg.system_name = m.group(1)
+            continue
         if m := re.fullmatch(r"vlan (\d+)", line):
             vlan, port = int(m.group(1)), None
             continue
@@ -156,6 +169,37 @@ def parse_show_vlan(text: str) -> dict[int, tuple[str, list[PortKey], list[PortK
         elif not cols[0] and last is not None:
             name, u, t = out[last]
             out[last] = (name, u + parse_port_list(cols[2]), t + parse_port_list(cols[3]))
+    return out
+
+
+def parse_interfaces_detail(text: str) -> dict[int, dict[str, Any]]:
+    """`show interfaces GigabitEthernet 1-N` → {n° de port: {up, rx, tx, media}} (octets reçus / émis)."""
+    out: dict[int, dict[str, Any]] = {}
+    cur: dict[str, Any] | None = None
+    for line in (text or "").splitlines():
+        if m := re.match(r"^GigabitEthernet(\d+) is (.+?)\s*$", line):
+            cur = out.setdefault(int(m.group(1)), {"up": m.group(2).lower().startswith("up"),
+                                                   "rx": None, "tx": None, "media": None})
+        elif cur is not None:
+            if m := re.search(r"\d+ packets input, (\d+) bytes", line):
+                cur["rx"] = int(m.group(1))
+            elif m := re.search(r"\d+ packets output, (\d+) bytes", line):
+                cur["tx"] = int(m.group(1))
+            elif m := re.search(r"media type is (\w+)", line):
+                cur["media"] = m.group(1).lower()
+    return out
+
+
+MAC_ROW_RE = re.compile(r"^\s*(\d+)\s*\|\s*([0-9A-Fa-f:]{17})\s*\|\s*([^|]*?)\s*\|\s*(\S+)", re.M)
+
+
+def parse_mac_table(text: str) -> list[MacEntry]:
+    """`show mac address-table` (VID | MAC | Type | Ports) → entrées des ports (adresse du switch exclue)."""
+    out = []
+    for vid, mac, kind, port in MAC_ROW_RE.findall(text or ""):
+        if kind.lower() == "management" or not re.fullmatch(r"(g|lag)\d+", port, re.I):
+            continue
+        out.append(MacEntry(mac=norm_mac(mac) or mac.upper(), interface=port.lower(), vlan=int(vid)))
     return out
 
 
@@ -260,6 +304,9 @@ class NetgearS350Plugin(SnmpSwitchPlugin):
         self._cli_neighbors: list[Neighbor] | None = None
         self._cli_cfg: NetgearConfig | None = None
         self._verify_ops: list[dict[str, Any]] = []
+        # False : SNMP muet, tout est lu en CLI (mode SSH seul) ; motif gardé pour la fiche de l'équipement
+        self.snmp_ok: bool | None = None
+        self.snmp_error: str | None = None
 
     def close(self) -> None:
         super().close()
@@ -267,14 +314,28 @@ class NetgearS350Plugin(SnmpSwitchPlugin):
             self.cli.close()
 
     def connect(self) -> None:
+        if self.cli is None:  # identifiant SNMP seul (ancien mode)
+            super().connect()
+            self.snmp_ok = True
+            return
+        # SSH prioritaire : c'est la référence pour la configuration ; SNMP n'apporte que l'état temps réel
+        try:
+            self.cli.connect()
+        except DeviceUnreachable as exc:
+            raise DeviceUnreachable(f"{exc} — vérifier que SSH est activé sur le switch (interface web : "
+                                    "Security → Access → SSH) et le compte de l'identifiant") from exc
         try:
             super().connect()
+            self.snmp_ok = True
         except DeviceUnreachable as exc:
-            if self.conn.username and not self.conn.options.get("community"):
-                # compte SSH sans communauté : interrogé en « public », que ces switches refusent en général
-                raise DeviceUnreachable(f"{exc} — l'identifiant n'a pas de « Communauté SNMP » : y saisir celle "
-                                        "configurée sur le switch (SNMP → Community Configuration)") from exc
-            raise
+            self.snmp_ok = False
+            hint = "" if self.conn.options.get("community") else (
+                " — l'identifiant n'a pas de « Communauté SNMP » : y saisir celle configurée sur le switch")
+            self.snmp_error = f"{exc}{hint}"
+            progress.detail("SNMP sans réponse : lecture en ligne de commande uniquement (mode SSH seul)")
+
+    def w(self, key: str) -> dict[str, Any]:
+        return {} if self.snmp_ok is False else super().w(key)
 
     def invalidate(self) -> None:
         super().invalidate()
@@ -282,8 +343,20 @@ class NetgearS350Plugin(SnmpSwitchPlugin):
         self._cli_neighbors = None
 
     # ------------------------------------------------------------ lecture
+    def _cli_facts(self) -> DeviceFacts:
+        """Mode SSH seul : identité d'après l'en-tête de `show running-config`."""
+        cfg = self.cli_config()
+        h = cfg.header
+        fw = (h.get("Firmware Version") or "").split(" ")[0]
+        return DeviceFacts(
+            identity=cfg.system_name or h.get("System Name", ""), vendor=self.vendor, model=h.get("Model", ""),
+            serial=h.get("Serial Number") or None, os_version=fw,
+            uptime_seconds=parse_uptime_words(h.get("System Up Time", "")),
+            mac=norm_mac(h.get("MAC Address")), role="switch", driver=self.name,
+            extra={"sys_descr": h.get("System Description", "")})
+
     def facts(self) -> DeviceFacts:
-        f = super().facts()
+        f = self._cli_facts() if self.snmp_ok is False else super().facts()
         descr = f.extra.get("sys_descr", "")
         if m := MODEL_RE.search(f"{f.model} {descr}"):
             f.model = m.group(1)
@@ -293,6 +366,9 @@ class NetgearS350Plugin(SnmpSwitchPlugin):
         f.extra["config_save"] = self.cli is not None
         # trunk : un VLAN natif (PVID) également coché en taggé reste taggé (aucun VLAN non taggé sur le port)
         f.extra["trunk_tagged_pvid"] = self.cli is not None
+        f.extra["snmp"] = self.snmp_ok is not False
+        if self.snmp_ok is False:
+            f.extra["snmp_error"] = self.snmp_error
         return f
 
     def cli_config(self) -> NetgearConfig:
@@ -313,7 +389,11 @@ class NetgearS350Plugin(SnmpSwitchPlugin):
         return self._cli_cfg
 
     def port_maps(self) -> tuple[dict[int, str], dict[int, int]]:
-        """Les S350 exposent ifName « g1 »… ; sinon on nomme « Port N » d'après ifDescr."""
+        """Les S350 exposent ifName « g1 »… ; sinon on nomme « Port N » d'après ifDescr. Mode SSH seul : ports
+        d'après les blocs `interface gN` / `interface lagN` (port de pont = n°, agrégats à partir de 1000)."""
+        if self.snmp_ok is False:
+            names = {(n if kind == "g" else 999 + n): f"{kind}{n}" for kind, n in self.cli_config().ports}
+            return names, {k: k for k in names}
         names, bp_to_if = super().port_maps()
         for ifx, name in list(names.items()):
             if p := re.search(r"Port:?\s*(\d+)", name or "", re.IGNORECASE):
@@ -360,14 +440,19 @@ class NetgearS350Plugin(SnmpSwitchPlugin):
     def sfp_count(self) -> int:
         """Nombre de cages SFP d'après la description matérielle (ENTITY-MIB), ex. « … Smart Managed Pro Switch
         with 2 SFP Ports » (GS310TP) : ces firmwares ne donnent le type de port ni dans ifDescr ni en MAU-MIB."""
-        for v in self.w("entDescr").values():
-            if m := SFP_COUNT_RE.search(text(v)):
+        descrs = [text(v) for v in self.w("entDescr").values()]
+        if self.snmp_ok is False:
+            descrs = [self.cli_config().header.get("System Description", "")]
+        for d in descrs:
+            if m := SFP_COUNT_RE.search(d):
                 return int(m.group(1))
         return 0
 
     def interfaces(self) -> list[Interface]:
         """État de fonctionnement en SNMP ; nom, activation et PoE coupé d'après la configuration CLI.
         Les cages SFP (toujours les derniers ports de la façade sur ces modèles) sont typées « sfp »."""
+        if self.snmp_ok is False:
+            return self._cli_interfaces()
         out = super().interfaces()
         ports = [i for i in out if i.physical]
         if n := min(self.sfp_count(), len(ports)):
@@ -386,6 +471,30 @@ class NetgearS350Plugin(SnmpSwitchPlugin):
             if i.poe_supported:
                 i.poe_mode = "off" if pc.poe_off else "auto-on"
         return out
+
+    def _cli_interfaces(self) -> list[Interface]:
+        """Mode SSH seul : état et compteurs en CLI ; vitesse et PoE inconnus (SNMP uniquement)."""
+        m, cfg = self.model(), self.cli_config()
+        ports = sorted(n for kind, n in cfg.ports if kind == "g")
+        if not ports:
+            return []
+        detail = parse_interfaces_detail(self.cli.run(f"show interfaces GigabitEthernet 1-{ports[-1]}", timeout=60))
+        uplinks, nsfp = self.uplinks(m), min(self.sfp_count(), len(ports))
+        out = []
+        for pos, n in enumerate(ports):
+            pc, d, tagged = cfg.port(("g", n)), detail.get(n, {}), m.tagged(n)
+            sfp = (nsfp and pos >= len(ports) - nsfp) or d.get("media") == "fiber"
+            out.append(Interface(
+                name=f"g{n}", type="sfp" if sfp else "ether", position=pos, physical=True,
+                admin_up=not pc.shutdown, oper_up=bool(d.get("up")), comment=pc.description or None,
+                mode="trunk" if tagged else "access", pvid=m.pvid.get(n), tagged_vlans=tagged,
+                is_uplink=f"g{n}" in uplinks, rx_bytes=d.get("rx"), tx_bytes=d.get("tx")))
+        return out
+
+    def macs(self) -> list[MacEntry]:
+        if self.snmp_ok is False:
+            return parse_mac_table(self.cli.run("show mac address-table", timeout=60))
+        return super().macs()
 
     def _alias(self, name: str) -> tuple[int, str]:
         if self.cli is None:

@@ -2,6 +2,10 @@
 
 Format : `0.2.MMDD`, suivi d'un numéro de publication du jour si besoin (voir [conventions générales](../conventions/general.md)).
 
+## 0.2.1229 — 29 décembre 2026
+- **Netgear S350 : SSH prioritaire, SNMP facultatif** ([décision 0015](../decisions/0015-netgear-ssh-prioritaire.md)). Un switch neuf sans SNMP (BAD-8-02) ne pouvait être ni testé ni collecté. La connexion commence désormais par SSH ; si SNMP ne répond pas, le switch passe en mode SSH seul. Identité, ports, état et compteurs des liens, table MAC sont alors lus en ligne de commande, sans vitesse, PoE, sondage ni traps (`facts.extra.snmp` / `snmp_error`). Un SSH fermé est expliqué dans l'erreur.
+- **VLAN : choix du bridge** sur un routeur qui en a plusieurs (onglet Réseau & DHCP). Le bridge par défaut est désormais celui qui porte le plus de ports, et non le premier listé : un nouveau VLAN (VLAN 200) avait été créé sur `bridge-Audio` au lieu du bridge principal. Paramètre `bridge` des opérations `vlan.propagate` et `vlan.l3`, liste des bridges lue à la collecte (`facts.bridges`).
+
 ## 0.2.1223 — 23 décembre 2026
 - **Aide et suggestions** ([fonctionnalité](../fonctionnalites/aide-suggestions.md)) : petite bulle « ? » en bas à droite pour signaler un problème ou proposer une idée, suivis dans BugTrack. Route `GET /bugtrack/token`, composant `HelpBubble.vue`.
 - **Pannes signalées à BugTrack** : interface, site et tâches du moteur. Le site et le moteur n'envoient ni message, ni valeur, ni équipement ([décision 0014](../decisions/0014-bugtrack-pannes-sans-message.md)) ; module `netmanager_engine/bugreport.py`.

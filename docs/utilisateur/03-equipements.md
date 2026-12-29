@@ -80,7 +80,7 @@ Les boutons d'action se trouvent dans l'en-tête de la fiche :
 Un équipement ne peut être lu ou modifié que si un identifiant lui est associé :
 
 - **Identifiants de connexion** : nom d'utilisateur et mot de passe (SSH ou API selon le plug-in), utilisés pour se connecter à l'équipement.
-- **Communauté SNMP** : pour la lecture SNMP et le sondage temps réel.
+- **Communauté SNMP** : pour la lecture SNMP et le sondage temps réel. Pour un switch Netgear S350 avec compte SSH, elle est facultative : sans SNMP, le switch est synchronisé par SSH, sans vitesse des liens, état PoE ni temps réel. Sur un switch neuf, activez d'abord SSH dans son interface web.
 
 Les identifiants se saisissent dans **Paramètres → Identifiants** (administrateurs). Les mots de passe ne sont jamais affichés après enregistrement : seul un champ vide signifie « inchangé ».
 

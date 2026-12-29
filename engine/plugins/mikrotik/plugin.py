@@ -251,6 +251,10 @@ class MikrotikPlugin(RouterOsFirmware, DevicePlugin):
         )
         # couche 3 des VLAN (interfaces VLAN, adresses, DHCP) : le routeur est maître, netManager en garde une image
         # NAT source (masquerade / src-nat) : routeur à isoler du reste du réseau (proposé dans l'interface)
+        # bridges (choix du bridge d'un nouveau VLAN quand le routeur en a plusieurs ; le bridge par défaut en premier)
+        bridges = safe(getattr(drv, "bridges_info", lambda: []), [])
+        if bridges:
+            state.facts.extra["bridges"] = bridges
         state.facts.extra["nat"] = nat_rules(safe(lambda: self.ros.print("/ip/firewall/nat"), []))
         l3 = safe(lambda: VlanL3(self).state(), [])
         if l3:
@@ -298,7 +302,7 @@ class MikrotikPlugin(RouterOsFirmware, DevicePlugin):
             "capsman.enable": c.op_manager_enable,
             "cap.enable": c.op_cap_enable,
             "snmp.configure": self.op_snmp_configure,
-            "vlan.l3": lambda op: VlanL3(self).op_l3({**op, "bridge": op.get("bridge") or self._l3_bridge(d, op.get("ports"))}),
+            "vlan.l3": lambda op: VlanL3(self).op_l3({**op, "bridge": self._l3_bridge(d, op.get("ports"), op.get("bridge"))}),
             "firewall.sync": lambda op: Firewall(self).op_sync(op),
             "firewall.order": lambda op: Firewall(self).op_order(op),
             "address_list.sync": lambda op: AddressLists(self).op_sync(op),
@@ -318,9 +322,9 @@ class MikrotikPlugin(RouterOsFirmware, DevicePlugin):
         }
 
     @staticmethod
-    def _l3_bridge(d: BaseDriver, ports: list[str] | None) -> str | None:
+    def _l3_bridge(d: BaseDriver, ports: list[str] | None, bridge: str | None = None) -> str | None:
         pick = getattr(d, "bridge_for", None)
-        return pick(ports) if pick else None
+        return pick(ports, bridge) if pick else bridge
 
     def firewall_state(self) -> dict[str, Any]:
         state = Firewall(self).state()

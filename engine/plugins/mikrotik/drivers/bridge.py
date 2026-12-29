@@ -125,15 +125,44 @@ class BridgeDriver(BaseDriver):
     def _bridges(self) -> list[dict[str, Any]]:
         return safe(lambda: self.ros.print(BR), [])
 
-    def _main_bridge(self) -> str:
+    def bridges_info(self) -> list[dict[str, Any]]:
+        """Bridges de l'équipement (choix du bridge d'un VLAN quand il y en a plusieurs) ; le bridge par défaut en premier."""
         bridges = self._bridges()
         if not bridges:
-            raise PluginError("Aucun bridge sur l'équipement")
-        filtering = [b for b in bridges if ros_bool(b.get("vlan-filtering"))]
-        return (filtering or bridges)[0]["name"]
+            return []
+        count: dict[str, int] = {}
+        for r in safe(lambda: self.ros.print(BP), []):
+            count[str(r.get("bridge"))] = count.get(str(r.get("bridge")), 0) + 1
+        info = [{"name": b.get("name"), "vlan_filtering": ros_bool(b.get("vlan-filtering")), "ports": count.get(str(b.get("name")), 0)}
+                for b in bridges if b.get("name")]
+        main = self._main_bridge(bridges, count)
+        return sorted(info, key=lambda b: b["name"] != main)
 
-    def bridge_for(self, ports: list[str] | None) -> str:
-        """Bridge portant les ports donnés (un routeur peut avoir plusieurs bridges) ; à défaut le bridge principal."""
+    def _main_bridge(self, bridges: list[dict[str, Any]] | None = None, count: dict[str, int] | None = None) -> str:
+        """Bridge par défaut : parmi les bridges filtrant les VLAN (sinon tous), celui qui porte le plus de ports
+        (un routeur peut avoir un petit bridge dédié, ex. audio, avant le bridge principal dans la liste)."""
+        bridges = self._bridges() if bridges is None else bridges
+        if not bridges:
+            raise PluginError("Aucun bridge sur l'équipement")
+        if count is None:
+            count = {}
+            for r in safe(lambda: self.ros.print(BP), []):
+                count[str(r.get("bridge"))] = count.get(str(r.get("bridge")), 0) + 1
+        pool = [b for b in bridges if ros_bool(b.get("vlan-filtering"))] or bridges
+        return max(pool, key=lambda b: count.get(str(b.get("name")), 0))["name"]
+
+    def bridge_for(self, ports: list[str] | None, bridge: str | None = None) -> str:
+        """Bridge choisi (`bridge`, vérifié), sinon celui qui porte les ports donnés (un routeur peut avoir plusieurs
+        bridges), sinon le bridge par défaut."""
+        if bridge:
+            if bridge not in {b.get("name") for b in self._bridges()}:
+                raise PluginError(f"Bridge {bridge} absent de l'équipement")
+            if ports:
+                owner = {str(r.get("interface")): r.get("bridge") for r in safe(lambda: self.ros.print(BP), [])}
+                other = [p for p in ports if owner.get(p) and owner[p] != bridge]
+                if other:
+                    raise PluginError(f"Ports hors du bridge {bridge} : {', '.join(other)}")
+            return bridge
         if ports:
             owner = {str(r.get("interface")): r.get("bridge") for r in safe(lambda: self.ros.print(BP), [])}
             found = {owner[p] for p in ports if owner.get(p)}
@@ -304,7 +333,7 @@ class BridgeDriver(BaseDriver):
         """Déclare les VLAN et les ajoute en taggé : sur les ports donnés (`ports`, propagation sélective le long
         de la topologie) ou, à défaut, sur tous les ports trunk existants. `rename` : aligne le nom (commentaire)
         d'un VLAN déjà déclaré. `include_cpu` : le bridge lui-même (interface VLAN routée sur l'équipement)."""
-        bridge = self.bridge_for(op.get("ports"))
+        bridge = self.bridge_for(op.get("ports"), op.get("bridge"))
         bridges = {b.get("name") for b in self._bridges()}
         table = self._table()
         if op.get("ports") is not None:

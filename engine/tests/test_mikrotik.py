@@ -359,6 +359,24 @@ def test_multi_bridge_router_uses_bridge_of_ports(make_plugin):
         p.plan([{"op": "vlan.propagate", "vlans": [{"vid": 8}], "ports": ["ether3", "ether4"]}])
 
 
+def test_multi_bridge_default_and_chosen_bridge(make_plugin):
+    """Sans port : bridge par défaut = celui qui porte le plus de ports (pas le premier listé) ; bridge choisi respecté."""
+    t = rb4011()
+    t["/interface/bridge"] = [{"name": "bridge-Audio", "vlan-filtering": True}, {"name": "bridge", "vlan-filtering": True}]
+    t["/interface/bridge/port"][3]["bridge"] = "bridge-Audio"  # ether4
+    p, _ = make_plugin(t)
+    texts = [c.command_text() for c in p.plan([{"op": "vlan.propagate", "vlans": [{"vid": 200, "name": "BMD"}], "include_cpu": True}])]
+    assert any("vlan-ids=200" in x and "bridge=bridge " in x + " " for x in texts), texts
+    texts = [c.command_text() for c in p.plan([{"op": "vlan.propagate", "vlans": [{"vid": 200}], "bridge": "bridge-Audio",
+                                                "include_cpu": True}])]
+    assert any("vlan-ids=200" in x and "bridge=bridge-Audio" in x for x in texts), texts
+    with pytest.raises(PluginError):  # port hors du bridge choisi
+        p.plan([{"op": "vlan.propagate", "vlans": [{"vid": 200}], "bridge": "bridge-Audio", "ports": ["ether3"]}])
+    with pytest.raises(PluginError):
+        p.plan([{"op": "vlan.propagate", "vlans": [{"vid": 200}], "bridge": "bridge-X"}])
+    assert [b["name"] for b in p.driver().bridges_info()] == ["bridge", "bridge-Audio"]
+
+
 def test_port_description_renames_interface(make_plugin):
     """Nom du port porté par le nom de l'interface (« ether4-Bureau-4 »), plus par le commentaire."""
     t = rb4011()

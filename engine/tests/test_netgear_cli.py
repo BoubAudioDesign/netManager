@@ -14,6 +14,17 @@ LLDP_HEADER = """ Port |   Device ID       |     Port ID      |      SysName    
 LLDP_UPLINK = LLDP_HEADER + "\n  g10 | 00:0C:42:11:22:33 |           ether5 |       core-rb4011 | Bridge, Router |   120"
 
 
+MAC_TABLE = """ VID  | MAC Address       | Type              | Ports
+------+-------------------+-------------------+----------------
+    1 | 6C:CD:D6:00:00:01 | Management        | CPU
+    1 | 00:11:32:C2:07:9F | Dynamic           | g2
+   10 | D0:81:7A:D7:EB:3C | Dynamic           | g3
+
+    1 | 78:9A:18:16:6F:C1 | Dynamic           | g10
+
+Total number of entries: 4"""
+
+
 def expand(vids: str) -> list[int]:
     out = []
     for part in vids.split(","):
@@ -74,11 +85,26 @@ class FakeSwitchCli:
             return "\n".join(rows)
         if command == "show lldp neighbor":
             return self.lldp
+        if command == "show interfaces GigabitEthernet 1-10":
+            out = []
+            for p in range(1, 11):
+                up = p in (2, 3, 10) and not self.shut[p]
+                out += [f"GigabitEthernet{p} is {'up' if up else 'down'}", "  Hardware is Gigabit Ethernet",
+                        "  Auto-duplex, Auto-speed, media type is Copper",
+                        f"     {p * 10} packets input, {p * 1000} bytes, 0 throttles",
+                        "     Received 0 broadcasts (0 multicasts)",
+                        f"     {p * 20} packets output, {p * 2000} bytes, 0 underrun", "     0 PAUSE output"]
+            return "\n".join(out)
+        if command == "show mac address-table":
+            return MAC_TABLE
         return "Unknown command"
 
     def running(self) -> str:
-        out = ["SYSTEM CONFIG FILE ::= BEGIN", "! Model: GS310TP", "! System Up Time: 0 days, 1 hours", "!",
-               'system name "SW04"', "!"]
+        out = ["SYSTEM CONFIG FILE ::= BEGIN", "! Model: GS310TP",
+               "! System Description: S350 Series 8-Port PoE+ Gigabit Ethernet Smart Managed Pro Switch with 2 SFP Ports",
+               "! Firmware Version: 1.0.5.12 [Oct 12 2023 - 10:50:47]", "! System Name: ",
+               "! MAC Address: 6C:CD:D6:00:00:01", "! Serial Number: TEST0001",
+               "! System Up Time: 0 days, 1 hours", "!", 'system name "SW04"', "!"]
         for vid, name in sorted(self.vlans.items()):
             if vid != 1:
                 out += [f"vlan {vid}", "", f' name "{name}"']  # ligne vide comme sur le switch réel
@@ -339,14 +365,115 @@ def test_legacy_snmp_only_unchanged(registry):
     assert not p.facts().extra["trunk_tagged_pvid"]
 
 
-def test_missing_community_explained(registry):
+class SilentSnmp(NetgearFake):
+    """Switch neuf : SNMP désactivé (aucune réponse) ; toute lecture SNMP serait une erreur du plug-in."""
+
+    def connect(self):
+        from netmanager_engine.sdk import DeviceUnreachable
+        raise DeviceUnreachable("SNMP sw : No SNMP response received before timeout")
+
+    def get(self, oids):
+        raise AssertionError("lecture SNMP en mode SSH seul")
+
+    def walk(self, oid):
+        raise AssertionError("lecture SNMP en mode SSH seul")
+
+
+@pytest.fixture
+def ssh_only(registry, monkeypatch):
+    import nm_plugins.netgear.plugin as ngmod
+    monkeypatch.setattr(ngmod.time, "sleep", lambda _s: None)
+    cli = FakeSwitchCli()
+    conn = ConnectionInfo(host="sw", username="admin", password="pw")  # compte SSH, pas de communauté
+    p = registry.get("netgear").cls(conn, session=SilentSnmp(gs310tp()), cli=cli)
+    p.connect()
+    return p, cli
+
+
+def test_ssh_only_facts_when_snmp_silent(ssh_only):
+    """SSH prioritaire : un SNMP muet n'empêche plus la synchronisation, l'identité vient de la configuration."""
+    p, _ = ssh_only
+    assert p.snmp_ok is False and "Communauté SNMP" in p.snmp_error
+    f = p.facts()
+    assert (f.identity, f.model, f.serial, f.os_version, f.mac) == (
+        "SW04", "GS310TP", "TEST0001", "1.0.5.12", "6C:CD:D6:00:00:01")
+    assert f.uptime_seconds == 3600 and f.extra["cli"] and f.extra["snmp"] is False and f.extra["snmp_error"]
+
+
+def test_ssh_only_interfaces_vlans_macs(ssh_only):
+    p, _ = ssh_only
+    ifaces = {i.name: i for i in p.interfaces()}
+    assert list(ifaces) == [f"g{n}" for n in range(1, 11)]
+    assert ifaces["g9"].type == ifaces["g10"].type == "sfp" and ifaces["g8"].type == "ether"
+    assert ifaces["g2"].oper_up and (ifaces["g2"].rx_bytes, ifaces["g2"].tx_bytes) == (2000, 4000)
+    assert not ifaces["g5"].admin_up and not ifaces["g5"].oper_up
+    assert ifaces["g3"].pvid == 10 and ifaces["g3"].comment == "Bureau 12" and ifaces["g3"].mode == "access"
+    assert ifaces["g8"].mode == "trunk" and ifaces["g8"].tagged_vlans == [10, 20]
+    assert ifaces["g10"].is_uplink and ifaces["g10"].speed_mbps is None and not ifaces["g10"].poe_supported
+    assert {v.vid for v in p.vlans()} == {1, 10, 20, 130}
+    assert [(m.mac, m.interface, m.vlan) for m in p.macs()] == [
+        ("00:11:32:C2:07:9F", "g2", 1), ("D0:81:7A:D7:EB:3C", "g3", 10), ("78:9A:18:16:6F:C1", "g10", 1)]
+    assert [n.identity for n in p.neighbors()] == ["core-rb4011"]
+    state = p.collect()
+    assert state.facts.identity == "SW04" and len(state.interfaces) == 10
+
+
+def test_ssh_only_writes_and_export(ssh_only):
+    p, cli = ssh_only
+    assert p.export_config()["extension"] == "cfg"
+    res = p.apply([{"op": "port.set_access", "interface": "g4", "vlan": 10}])
+    assert res.error is None and cli.pvid[4] == 10 and cli.members[4] == {10: "u"} and cli.saved == 1
+
+
+def test_ssh_closed_explained(registry):
+    """SSH fermé (réglage d'usine de certains S350) : l'erreur dit où l'activer."""
     from netmanager_engine.sdk import DeviceUnreachable
 
-    class Silent(NetgearFake):
+    class Closed(FakeSwitchCli):
         def connect(self):
-            raise DeviceUnreachable("SNMP sw : No SNMP response received before timeout")
+            raise DeviceUnreachable("Connexion SSH impossible (sw) : Unable to connect to port 22")
 
-    conn = ConnectionInfo(host="sw", username="admin", password="pw")  # compte SSH, communauté oubliée
-    p = registry.get("netgear").cls(conn, session=Silent(gs310tp()), cli=FakeSwitchCli())
-    with pytest.raises(DeviceUnreachable, match="Communauté SNMP"):
+    conn = ConnectionInfo(host="sw", username="admin", password="pw", options={"community": "public"})
+    p = registry.get("netgear").cls(conn, session=NetgearFake(gs310tp()), cli=Closed())
+    with pytest.raises(DeviceUnreachable, match="SSH est activé"):
         p.connect()
+
+
+def test_snmp_ok_keeps_snmp_status(registry):
+    """SSH et SNMP disponibles : état de fonctionnement en SNMP, comme avant."""
+    conn = ConnectionInfo(host="sw", username="admin", password="pw", options={"community": "public"})
+    p = registry.get("netgear").cls(conn, session=NetgearFake(gs310tp()), cli=FakeSwitchCli())
+    p.connect()
+    assert p.snmp_ok is True and p.facts().extra["snmp"] is True
+
+
+def test_cli_parsers_on_real_output():
+    """Formats relevés sur GS308T 1.0.5.12 (BAD-8-01)."""
+    from nm_plugins.netgear.plugin import parse_interfaces_detail, parse_mac_table, parse_running_config
+    detail = parse_interfaces_detail("""GigabitEthernet1 is down
+  Hardware is Gigabit Ethernet
+  Auto-duplex, Auto-speed, media type is Copper
+     0 packets input, 0 bytes, 0 throttles
+     0 packets output, 0 bytes, 0 underrun
+GigabitEthernet2 is up
+  Hardware is Gigabit Ethernet
+  Auto-duplex, Auto-speed, media type is Copper
+     6458285 packets input, 3208498414 bytes, 0 throttles
+     Received 11531 broadcasts (35555 multicasts)
+     13605553 packets output, 3084270952 bytes, 0 underrun""")
+    assert detail[1] == {"up": False, "rx": 0, "tx": 0, "media": "copper"}
+    assert detail[2]["up"] and detail[2]["rx"] == 3208498414 and detail[2]["tx"] == 3084270952
+    cfg = parse_running_config("""SYSTEM CONFIG FILE ::= BEGIN
+! Model: GS308T
+! System Description: S350 Series 8-Port Gigabit Ethernet Smart Managed Pro Switch
+! Firmware Version: 1.0.5.12 [Oct 12 2023 - 10:50:47]
+! System Name: 
+! Serial Number: 5GK00000000AA
+! System Up Time: 18 days, 20 hours, 53 mins, 6 secs
+!
+interface g1
+!
+interface g2
+!""")
+    assert cfg.header["Model"] == "GS308T" and cfg.header["System Name"] == "" and set(cfg.ports) == {("g", 1), ("g", 2)}
+    assert [m.interface for m in parse_mac_table(MAC_TABLE)] == ["g2", "g3", "g10"]

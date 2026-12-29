@@ -40,7 +40,9 @@ class VlanController extends Controller
         // routeurs MikroTik pouvant porter la couche 3 (routeur principal en premier)
         $routers = Device::where('adoption_state', 'managed')->where('isolated', false)->where('role', 'router')->where('plugin', 'mikrotik')
             ->orderByDesc('is_seed')->orderBy('name')->get(['id', 'name', 'is_seed', 'facts'])
-            ->map(fn ($d) => ['id' => $d->id, 'name' => $d->name, 'is_seed' => (bool) $d->is_seed, 'firewall' => (bool) ($d->facts['firewall'] ?? false)]);
+            ->map(fn ($d) => ['id' => $d->id, 'name' => $d->name, 'is_seed' => (bool) $d->is_seed, 'firewall' => (bool) ($d->facts['firewall'] ?? false),
+                // bridges du routeur, le bridge par défaut en premier (choix proposé s'il y en a plusieurs)
+                'bridges' => collect($d->facts['bridges'] ?? [])->pluck('name')->filter()->values()]);
         // cibles de propagation : routeurs, switches et bornes adoptés
         $targets = Device::where('adoption_state', 'managed')->whereIn('role', ['router', 'switch', 'ap'])
             ->orderByRaw("FIELD(role, 'router', 'switch', 'ap')")->orderBy('name')->get(['id', 'name', 'role', 'model', 'plugin', 'status']);
@@ -177,6 +179,7 @@ class VlanController extends Controller
             'l3.domain' => ['nullable', 'string', 'max:64'],
             'l3.lease_time' => ['nullable', 'string', 'max:16'],
             'l3.ntp' => ['nullable', 'string', 'max:255'],
+            'bridge' => ['nullable', 'string', 'max:64'],
         ]);
         $root = $this->root($data['router_id'] ?? null);
         $plan = VlanTopology::plan($root, $data['devices'] ?? [], (bool) ($data['redundant'] ?? true));
@@ -193,13 +196,14 @@ class VlanController extends Controller
             if ($d['root'] && ($l3['address'] ?? null)) {
                 abort_unless($root->plugin === 'mikrotik', 422, 'Couche 3 et DHCP : routeur MikroTik uniquement.');
                 $ops[] = ['op' => 'vlan.l3', 'vid' => $vlan->vid, 'name' => $vlan->name, 'address' => $l3['address'], 'ports' => $d['ports'],
+                    'bridge' => $data['bridge'] ?? null,
                     'dhcp' => ['enabled' => (bool) ($l3['dhcp_enabled'] ?? false), 'ranges' => $l3['ranges'] ?? '',
                         'dns' => $l3['dns'] ?? '', 'domain' => $l3['domain'] ?? '', 'lease_time' => $l3['lease_time'] ?? '1d',
                         'ntp' => $l3['ntp'] ?? '']];
             }
             if ($d['ports'] || $d['root']) {
                 $ops[] = ['op' => 'vlan.propagate', 'vlans' => [$item], 'ports' => $d['ports'], 'rename' => true,
-                    'include_cpu' => $d['root'] && $routed];
+                    'include_cpu' => $d['root'] && $routed] + ($d['root'] && ($data['bridge'] ?? null) ? ['bridge' => $data['bridge']] : []);
             }
             if ($ops) {
                 $device = Device::find($d['id']);

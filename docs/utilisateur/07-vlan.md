@@ -9,7 +9,7 @@ La page **VLAN** gère les réseaux locaux virtuels : leur numéro, leur nom, le
 Cliquez sur **Nouveau VLAN**. Le formulaire comporte trois onglets, et un quatrième quand le VLAN a un serveur DHCP actif :
 
 - **Général** : numéro, nom et couleur. Le nom est le même sur le routeur et sur les switches (par exemple VLAN 8 = « Vlan domotique »).
-- **Réseau & DHCP** (en modification) : adresse, pool DHCP et options DNS, pour le routeur MikroTik. Le serveur DHCP existant est désactivé, pas supprimé.
+- **Réseau & DHCP** (en modification) : adresse, pool DHCP et options DNS, pour le routeur MikroTik. Le serveur DHCP existant est désactivé, pas supprimé. Si le routeur a plusieurs bridges (par exemple un bridge principal et un bridge audio), choisissez celui qui portera le VLAN. Le bridge principal est proposé par défaut. Pour un VLAN déjà créé sur le routeur, son bridge est affiché sans pouvoir être changé.
 - **Baux DHCP** (serveur DHCP actif) : les appareils qui ont une adresse attribuée par le serveur DHCP du VLAN. Pour chacun : adresse IP, nom, adresse MAC, équipement et port où il est branché (ou SSID pour le Wi-Fi), bail statique ou échéance du bail. Un clic sur la ligne ouvre la fiche détail du client. Les baux sont ceux de la dernière collecte du routeur (indiquée en haut de l'onglet) ; **Actualiser** les relit.
 - **Déploiement** (en modification) : les équipements concernés, et le plan de déploiement.
 
