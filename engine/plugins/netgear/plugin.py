@@ -36,7 +36,8 @@ from netmanager_engine.sdk.snmp import PysnmpSession, SnmpSession, SnmpSwitchPlu
 
 SFP_COUNT_RE = re.compile(r"\bwith (\d+) SFP\+? Ports?\b", re.I)
 MODEL_RE = re.compile(r"\b((?:GS|GC|MS|XS|JGS)\d{3}[A-Z]*(?:v\d)?)\b")
-PROMPT_RE = re.compile(r"(?:^|\n)[\w.\-]+(?:\([\w\-]+\))?# ?$")
+# le nom d'hôte peut contenir des espaces (« SW MIX LIVE# »)
+PROMPT_RE = re.compile(r"(?:^|\n)[\w.\-]+(?: [\w.\-]+)*(?:\([\w\-]+\))?# ?$")
 ERROR_RE = re.compile(r"^(Unknown command|Bad parameter.*|Invalid.*|Incomplete.*|Error.*|.*[Ff]ail(ed|ure).*|%.*)$", re.M)
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\r|\x08")
 

@@ -1,6 +1,6 @@
 # Avancement
 
-Point d'avancement. Mis à jour : 2026-12-29. Version : **0.2.1229** (`VERSION`), installée le 29/12.
+Point d'avancement. Mis à jour : 2027-01-01. Version : **0.3.0101** (`VERSION`), installée le 01/01/2027.
 
 ## Synthèse
 
@@ -11,7 +11,7 @@ Point d'avancement. Mis à jour : 2026-12-29. Version : **0.2.1229** (`VERSION`)
 | 8 — finalisation | ⬜ à venir |
 | Hors plan | ✅ firmware, trafic historisé, tableaux de bord partagés et écran de contrôle public |
 
-En chiffres : 5 plug-ins (`mikrotik`, `comware`, `procurve`, `netgear`, `snmp`) ; 294 tests du moteur ; 15 décisions d'architecture ; guide utilisateur en 17 chapitres (PDF).
+En chiffres : 5 plug-ins (`mikrotik`, `comware`, `procurve`, `netgear`, `snmp`) ; 295 tests du moteur ; 15 décisions d'architecture ; guide utilisateur en 17 chapitres (PDF).
 
 ## Réalisé
 
@@ -65,6 +65,8 @@ En chiffres : 5 plug-ins (`mikrotik`, `comware`, `procurve`, `netgear`, `snmp`) 
 - **15/12 (non publié)** : page Routeur en onglets *Interfaces*, *Adresses IP* et *Routes* (lecture seule) ; choix du routeur ; VLAN de chaque adresse, adresse d'accès de netManager, route par défaut, filtres par table, origine et état ([fonctionnalité](../fonctionnalites/routeur.md)). Déployée sur le serveur de test le 15/12.
 - **27/12** : VLAN : choix du bridge sur un routeur qui en a plusieurs ; bridge par défaut = celui qui porte le plus de ports ([fonctionnalité](../fonctionnalites/vlans.md)).
 - **29/12** : Netgear S350 : SSH prioritaire, SNMP facultatif ; un switch neuf sans SNMP est collecté en ligne de commande ([décision 0015](../decisions/0015-netgear-ssh-prioritaire.md)).
+- **30/12** : Netgear : invite SSH reconnue quand le nom du switch contient des espaces (SW MIX LIVE injoignable en SSH).
+- **31/12** : liste des équipements : pannes acquittées regroupées dans une section repliable en bas du tableau.
 - **19/12 (non publié)** : bande passante MikroTik : limites et priorités par client, groupe, VLAN ou interface (files simples `nm-qos-<id>`, exclusion du fasttrack, capacité Internet facultative), onglet *Bande passante* de la page Routeur ([fonctionnalité](../fonctionnalites/bande-passante.md)). Sauvegarde complète automatique avant toute écriture sur un routeur.
 - **19/12 (non publié)** : fiche VLAN : onglet *Baux DHCP* (baux actifs, port du client, lien vers sa fiche) quand un serveur DHCP est actif ([fonctionnalité](../fonctionnalites/vlans.md)).
 - **19/12 (non publié)** : liste des clients : pour un client filaire, mini-graphique de débit de la dernière heure et débit actuel, mesurés sur le port du switch ; clic → historique du port ([fonctionnalité](../fonctionnalites/clients.md)).

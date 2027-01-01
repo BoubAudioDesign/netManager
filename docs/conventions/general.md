@@ -13,7 +13,7 @@
 - Exceptions existantes : `NetInterface` (table `interfaces`) et `NetJob` (table `net_jobs`) portent le préfixe `Net`. Ne pas généraliser ce préfixe aux nouveaux modèles.
 
 ## Version
-- Fichier `VERSION` au format **`0.2.MMDD`** (mois et jour de la version, ex. `0.2.1207` pour le 7 décembre), suivi d'un numéro de publication du jour si besoin (ex. `0.2.12091` : première publication du 9 décembre).
+- Fichier `VERSION` au format **`0.2.MMDD`** (mois et jour de la version, ex. `0.2.1207` pour le 7 décembre), suivi d'un numéro de publication du jour si besoin (ex. `0.2.12091` : première publication du 9 décembre). Le chiffre du milieu augmente à chaque nouvelle année pour que les numéros restent croissants : `0.2.MMDD` en 2026, `0.3.MMDD` en 2027 (`0.3.0101` : 1er janvier 2027).
 - Le fichier `VERSION` est la seule source : l'interface (`config/netmanager.php`) et le moteur le lisent. Chaque changement de version a son entrée dans [journal-des-versions](../suivi/journal-des-versions.md).
 - Le pied de page de l'interface affiche la version et le copyright « © BoubAudioDesign ».
 - **Avant chaque commit d'une nouvelle version**, régénérer le PDF du guide utilisateur (`python docs/utilisateur/genere-pdf.py`) et l'inclure dans le commit. Le script lit la version dans `VERSION` ; mettre aussi à jour la ligne « Version du guide » de [00-introduction.md](../utilisateur/00-introduction.md) et du [README du guide](../utilisateur/README.md).

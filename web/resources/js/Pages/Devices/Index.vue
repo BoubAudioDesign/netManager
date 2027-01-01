@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue';
 import { Head, useForm, usePage } from '@inertiajs/vue3';
-import { Plus, Radar, Search, Server } from 'lucide-vue-next';
+import { BellOff, ChevronDown, ChevronRight, Plus, Radar, Search, Server } from 'lucide-vue-next';
 import Button from '../../Components/ui/Button.vue';
 import Card from '../../Components/ui/Card.vue';
 import Badge from '../../Components/ui/Badge.vue';
@@ -60,6 +60,22 @@ const sort = useSort(filtered, 'devices', {
     ports: (d) => d.ports_total ? d.ports_up : null,
 }, { reorder: true });
 
+// équipements hors ligne dont la panne est acquittée : section à part, en bas du tableau (repliable)
+const isAcked = (d) => d.adoption_state === 'managed' && d.status === 'offline' && !!d.offline_ack;
+const ackedOpen = ref(localStorage.getItem('nm.devices.ackedOpen') !== '0');
+function toggleAcked() {
+    ackedOpen.value = !ackedOpen.value;
+    localStorage.setItem('nm.devices.ackedOpen', ackedOpen.value ? '1' : '0');
+}
+const sections = computed(() => {
+    const acked = sort.rows.value.filter(isAcked);
+    return [
+        { key: 'main', rows: sort.rows.value.filter((d) => !isAcked(d)) },
+        ...(acked.length ? [{ key: 'acked', rows: ackedOpen.value ? acked : [], count: acked.length }] : []),
+    ];
+});
+const reload = () => router.reload({ only: ['devices'] });
+
 function discover() {
     discovering.value = true;
     runJob(() => http.post('/discovery/run'), {
@@ -114,8 +130,16 @@ function restore(d) {
                         <SortTh :sort="sort" k="clients_count">Clients</SortTh><SortTh :sort="sort" k="uptime_seconds">Uptime</SortTh><th />
                     </tr>
                 </thead>
-                <tbody>
-                    <tr v-for="d in sort.rows.value" :key="d.id" v-bind="sort.dragRow(d)" class="clickable" @click="drawer = d.id">
+                <tbody v-for="sec in sections" :key="sec.key">
+                    <tr v-if="sec.key === 'acked'" class="clickable" :title="ackedOpen ? 'Replier' : 'Déplier'" @click="toggleAcked">
+                        <td colspan="9" class="bg-surface-2 py-2 text-xs font-medium text-muted">
+                            <span class="inline-flex items-center gap-1.5">
+                                <component :is="ackedOpen ? ChevronDown : ChevronRight" class="size-3.5" /><BellOff class="size-3.5" />
+                                Pannes acquittées <span class="tabular-nums">({{ sec.count }})</span>
+                            </span>
+                        </td>
+                    </tr>
+                    <tr v-for="d in sec.rows" :key="d.id" v-bind="sec.key === 'main' ? sort.dragRow(d) : {}" :class="['clickable', sec.key === 'acked' && 'opacity-60']" @click="drawer = d.id">
                         <td>
                             <div class="flex items-center gap-3">
                                 <DeviceIcon :role="d.role" size="sm" />
@@ -127,7 +151,7 @@ function restore(d) {
                         </td>
                         <td>
                             <Badge v-if="d.adoption_state !== 'managed'" :tone="d.adoption_state === 'pending' ? 'blue' : 'gray'">{{ ADOPTION_LABELS[d.adoption_state] }}</Badge>
-                            <span v-else class="inline-flex items-center gap-1.5"><StatusDot :status="d.status" label /><OfflineAck :device="d" /></span>
+                            <span v-else class="inline-flex items-center gap-1.5"><StatusDot :status="d.status" label /><OfflineAck :device="d" @change="reload" /></span>
                         </td>
                         <td>{{ d.model || '—' }}</td>
                         <td class="nm-mono">{{ d.host || '—' }}</td>

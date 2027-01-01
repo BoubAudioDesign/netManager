@@ -11,6 +11,7 @@ import { toastError } from '../lib/toasts';
  * comme défaut dans la synthèse. L'acquittement tombe tout seul quand l'équipement est revu en ligne.
  */
 const props = defineProps({ device: { type: Object, required: true } });
+const emit = defineEmits(['change']);
 const page = usePage();
 const canOperate = computed(() => ['operator', 'admin'].includes(page.props.auth?.user?.role));
 const ack = ref(props.device.offline_ack);
@@ -27,6 +28,7 @@ async function toggle() {
     try {
         const url = `/devices/${props.device.id}/offline-ack`;
         ack.value = (ack.value ? await http.delete(url) : await http.post(url)).data.offline_ack;
+        emit('change', ack.value);
     } catch (e) {
         toastError(e);
     } finally {

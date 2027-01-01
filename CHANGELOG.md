@@ -2,6 +2,11 @@
 
 Une entrée par commit, la plus récente en haut, ajoutée **dans le commit lui-même** : date, version (`VERSION`) et résumé de ce que le commit apporte. Le détail de chaque version (cas d'origine, tables, opérations) se trouve dans le [journal des versions](docs/suivi/journal-des-versions.md). Règle : [conventions générales](docs/conventions/general.md#commits).
 
+## 2027-01-01 — 0.3.0101
+- Équipements : pannes acquittées regroupées dans une section repliable en bas de la liste.
+- Netgear : invite SSH reconnue quand le nom du switch contient des espaces (« SW MIX LIVE »).
+- Version : `0.3.MMDD` à partir de 2027 ; guide utilisateur : PDF régénéré en 0.3.0101.
+
 ## 2026-12-29 — 0.2.1229
 - VLAN : choix du bridge sur un routeur qui en a plusieurs ; bridge par défaut = celui qui porte le plus de ports (`facts.bridges`, paramètre `bridge` de `vlan.propagate` / `vlan.l3`).
 - Netgear S350 : SSH prioritaire, SNMP facultatif ; un switch neuf sans SNMP est collecté en ligne de commande (décision 0015).

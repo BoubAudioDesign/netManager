@@ -1,6 +1,11 @@
 # Journal des versions
 
-Format : `0.2.MMDD`, suivi d'un numéro de publication du jour si besoin (voir [conventions générales](../conventions/general.md)).
+Format : `0.2.MMDD` en 2026, `0.3.MMDD` en 2027, suivi d'un numéro de publication du jour si besoin (voir [conventions générales](../conventions/general.md)).
+
+## 0.3.0101 — 1er janvier 2027
+- Numérotation : `0.3.MMDD` à partir de 2027 (chiffre du milieu = année, voir [conventions générales](../conventions/general.md)).
+- **Équipements : section « Pannes acquittées »**. Les équipements hors ligne dont la panne est acquittée sont regroupés en bas de la liste, en grisé, dans une section repliable.
+- **Netgear : invite avec espaces** corrigée. Un switch dont le nom contient des espaces (« SW MIX LIVE ») n'était jamais joignable en SSH : l'invite `SW MIX LIVE#` n'était pas reconnue, d'où « Pas de réponse de la CLI Netgear … dans les 10 s ».
 
 ## 0.2.1229 — 29 décembre 2026
 - **Netgear S350 : SSH prioritaire, SNMP facultatif** ([décision 0015](../decisions/0015-netgear-ssh-prioritaire.md)). Un switch neuf sans SNMP (BAD-8-02) ne pouvait être ni testé ni collecté. La connexion commence désormais par SSH ; si SNMP ne répond pas, le switch passe en mode SSH seul. Identité, ports, état et compteurs des liens, table MAC sont alors lus en ligne de commande, sans vitesse, PoE, sondage ni traps (`facts.extra.snmp` / `snmp_error`). Un SSH fermé est expliqué dans l'erreur.

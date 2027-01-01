@@ -300,6 +300,15 @@ def test_vid_list():
     assert vid_list({1, 2, 3, 7, 10, 11}) == "1-3,7,10-11" and vid_list([5]) == "5"
 
 
+def test_prompt_with_spaces_in_hostname():
+    """Invite d'un switch nommé avec des espaces (constaté : « SW MIX LIVE# »)."""
+    from nm_plugins.netgear.plugin import PROMPT_RE
+    for out in ("\x1b[H\x1b[JSW MIX LIVE# ", "\r\nSW MIX LIVE# ", "GS308T# ", "\nSW MIX LIVE(Config)# ", "\nGS308T(Config)#"):
+        assert PROMPT_RE.search(out.replace("\x1b[H\x1b[J", "")), out
+    assert not PROMPT_RE.search("\nSW MIX LIVE> ")
+    assert not PROMPT_RE.search("\nVLAN 1 tagged ports g1 g2")
+
+
 def test_parsers_on_real_output():
     from nm_plugins.netgear.plugin import parse_port_list, parse_running_config, parse_show_vlan
     assert parse_port_list("g3-6,lag1-2") == [("g", 3), ("g", 4), ("g", 5), ("g", 6), ("lag", 1), ("lag", 2)]

@@ -22,6 +22,7 @@ Un équipement débranché volontairement (équipement temporaire, matériel en 
 - Cliquez sur la cloche barrée à droite de « Hors ligne », dans la liste des équipements ou dans le panneau de l'équipement (opérateurs et administrateurs).
 - La mention « acquitté » remplace la cloche. Survolez-la pour voir qui l'a acquitté et quand ; cliquez dessus pour annuler.
 - Dès que l'équipement revient en ligne, l'acquittement est oublié : une nouvelle panne sera de nouveau signalée.
+- Dans la liste des équipements, les pannes acquittées sont regroupées en bas, sous la ligne **Pannes acquittées (n)**, en grisé. Un clic sur cette ligne replie ou déplie la section ; le choix est retenu par le navigateur.
 
 ## Découvrir les équipements
 
